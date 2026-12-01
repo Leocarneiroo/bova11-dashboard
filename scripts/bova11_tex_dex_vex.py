@@ -159,13 +159,13 @@ def parse_num(s):
     except:
         return None
 
-def parse_csv(fp):
+def parse_csv(fp, *, ref_date=None):
     """Lê CSV B3 23-colunas (fechamento com Greeks)."""
     filename = os.path.basename(fp)
     match = re.match(r'venc_(.+?)_fechamento__', filename) or re.match(r'venc (.+?) fechamento', filename)
     label = match.group(1).replace('_', ' ') if match else ""
     results = []
-    for parsed in parse_b3_close_csv(fp):
+    for parsed in parse_b3_close_csv(fp, ref_date=ref_date):
         if not matches_expiry_label(parsed['call_ticker'], parsed['put_ticker'], label):
             continue
         strike = parsed['strike']

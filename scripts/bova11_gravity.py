@@ -35,8 +35,8 @@ def _p(raw):
     return finite_number(parse_br_number(raw, none_on_blank=True))
 
 
-def load_b3(path: Path) -> pd.DataFrame:
-    rows = [row for row in parse_b3_close_csv(str(path)) if row["strike"] and row["strike"] > 0]
+def load_b3(path: Path, *, ref_date=None) -> pd.DataFrame:
+    rows = [row for row in parse_b3_close_csv(str(path), ref_date=ref_date) if row["strike"] and row["strike"] > 0]
     return pd.DataFrame(rows)
 
 
@@ -494,7 +494,7 @@ def analyze_all(data_dir: Path, ref: date, ref_tag: str, spot_override: Optional
         if not f.exists():
             print(f"  ⚠ {f} não encontrado"); continue
         print(f"  → {cfg['label']}...")
-        df_raw = load_b3(f)
+        df_raw = load_b3(f, ref_date=ref.isoformat())
         if df_raw.empty:
             missing.append(_label_from_filename(cfg["file"]))
             print(f"    ⚠ Sem dados, pulando...")

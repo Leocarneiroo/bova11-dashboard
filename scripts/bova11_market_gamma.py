@@ -161,9 +161,9 @@ def summarize_gamma_profiles(expiries, tag, spot):
                                  if summary.get("regime") == "Expirado"]}
 
 
-def parse_gamma_curve(path: str, label: str, spot: float) -> Dict[float, dict]:
+def parse_gamma_curve(path: str, label: str, spot: float, *, ref_date=None) -> Dict[float, dict]:
     curve: Dict[float, dict] = {}
-    for row in parse_b3_close_csv(path):
+    for row in parse_b3_close_csv(path, ref_date=ref_date):
         if not matches_expiry_label(row["call_ticker"], row["put_ticker"], label):
             continue
         strike = row["strike"]
@@ -475,8 +475,8 @@ def main() -> None:
         if gamma_model._resolve_session_and_expiry_t(e["label"], args.ref_tag) == 0:
             expired_expiries.append(e["label"])
             continue
-        c = parse_gamma_curve(e["path"], e["label"], float(spot))
-        model_rows = gamma_model.parse_csv(e["path"])
+        c = parse_gamma_curve(e["path"], e["label"], float(spot), ref_date=ref_iso)
+        model_rows = gamma_model.parse_csv(e["path"], ref_date=ref_iso)
         model_expiries.append((e["label"], model_rows))
         model = gamma_model.gamma_profile_summary(model_rows, e["label"], args.ref_tag, float(spot))
         payload = to_curve_payload(c, float(spot), model, strike_min, strike_max)

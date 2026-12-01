@@ -32,6 +32,24 @@ python3 bova11_runner.py
 
 O runner detecta as datas D-1 e D pelos CSVs em `data/`, pede os spots, roda os módulos em sequência, gera o `index.html` e pergunta se deve publicar no Pages.
 
+### Planilha complementar de opções
+
+Para usar o XLSX de cotações no fechamento, instale `openpyxl` no Python do
+runner e salve o arquivo local como `data/bova11_options_AAAA-MM-DD.xlsx`,
+com a data do pregão (por exemplo, `bova11_options_2026-11-30.xlsx`).
+
+```bash
+python3 -m pip install 'openpyxl>=3.1,<4'
+```
+
+O cruzamento usa ticker, vencimento, lado e strike. Último preço e IV são
+preenchidos quando ausentes nos CSVs e o último negócio na planilha é do mesmo
+pregão. A Chain OI Changes mostra data do último negócio, fonte da IV e volume
+financeiro do XLSX quando compatível com o arredondamento do CSV. Fluxo
+identificado como antigo fica indisponível em D. Negócios exclusivos do XLSX
+aparecem na Chain com OI ausente. Os cálculos de exposição usam o universo dos
+CSVs. Sem planilha da sessão, o runner usa os CSVs normalmente.
+
 Módulo individual:
 
 ```bash

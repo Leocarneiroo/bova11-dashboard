@@ -29,8 +29,9 @@ SPOT_HISTORY_FILE = os.path.join(HISTORY_DIR, 'bova11_spot_history.json')
 if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
-from bova11_shared import discover_date_tags, tag_to_iso_nearest, upsert_spot_history
+from bova11_shared import discover_date_tags, normalize_tag, tag_to_iso_nearest, upsert_spot_history
 from bova11_prune_site import prune_site
+from bova11_xlsx import load_options_snapshot
 
 # ═══════════════════════════════════════
 # LISTA DE SCRIPTS (em ordem de execução)
@@ -1055,6 +1056,16 @@ def main():
         print("\n  ⚠️  Apenas uma data encontrada. São necessários D-1 e D.")
         sys.exit(1)
 
+    ref_date = tag_to_iso_date(TAG_D)
+    if TAG_D.lower() == normalize_tag(TAG_D):
+        try:
+            quotes = load_options_snapshot(DATA_DIR, ref_date)
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"  ❌ Erro na planilha de cotações: {exc}")
+            sys.exit(1)
+        if quotes:
+            print(f"  📗 XLSX de {ref_date}: {len(quotes)} contratos no arquivo.")
+
     missing_deps = find_missing_deps()
     if missing_deps:
         print()
@@ -1104,7 +1115,6 @@ def main():
     }
 
     # Scripts que usam argparse CLI (não stdin)
-    ref_date = tag_to_iso_date(TAG_D)
     args_map = {
         "bova11_oi_stats_light.py": [
             f"--data-dir={DATA_DIR}",

@@ -37,7 +37,7 @@ def _parse_br_number(raw):
     return finite_number(parse_br_number(raw, none_on_blank=True))
 
 
-def load_b3_options(path: str | Path) -> pd.DataFrame:
+def load_b3_options(path: str | Path, *, ref_date=None) -> pd.DataFrame:
     """
     Lê CSV de opções B3 (fechamento) e retorna DataFrame normalizado com
     colunas: strike, call_oi, put_oi, call_delta, put_delta,
@@ -45,7 +45,7 @@ def load_b3_options(path: str | Path) -> pd.DataFrame:
              call_last, put_last, call_bid, call_ask, put_bid, put_ask,
              call_trades, put_trades, call_ticker, put_ticker.
     """
-    rows = parse_b3_close_csv(str(path))
+    rows = parse_b3_close_csv(str(path), ref_date=ref_date)
     return pd.DataFrame(rows)
 
 
@@ -399,7 +399,7 @@ def infer_spot(df: pd.DataFrame) -> float:
 
 def analyze_expiration(data_dir: Path, exp_cfg: dict, ref_date: date, spot: float = None) -> Optional[ExpirationAnalysis]:
     """Análise completa de uma expiração. Se spot=None, infere do delta ATM."""
-    df_raw = load_b3_options(data_dir / exp_cfg["file"])
+    df_raw = load_b3_options(data_dir / exp_cfg["file"], ref_date=ref_date.isoformat())
     if df_raw.empty:
         return None
     df_raw = filter_expiry_family(df_raw, exp_cfg["exp_date"], exp_cfg["exp_type"])
