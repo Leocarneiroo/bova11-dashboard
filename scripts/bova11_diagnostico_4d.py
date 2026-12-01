@@ -69,14 +69,14 @@ def _p(raw) -> float:
         return 0.0
 
 
-def load_b3(path: str, label: str = "") -> list:
+def load_b3(path: str, label: str = "", *, ref_date=None) -> list:
     """Lê CSV B3 (fechamento com Greeks) e retorna lista de dicts por strike."""
     if not label:
         filename = os.path.basename(path)
         match = re.match(r'venc_(.+?)_fechamento__', filename) or re.match(r'venc (.+?) fechamento', filename)
         label = match.group(1).replace('_', ' ') if match else ""
     rows = []
-    for parsed in parse_b3_close_csv(path):
+    for parsed in parse_b3_close_csv(path, ref_date=ref_date):
         if not matches_expiry_label(parsed["call_ticker"], parsed["put_ticker"], label):
             continue
         strike = parsed["strike"]
@@ -2027,10 +2027,10 @@ def main():
                 print(f"    AVISO: {venc} sem arquivo de fechamento. Pulando.")
                 continue
 
-            rows = load_b3(close_fp, venc)
+            rows = load_b3(close_fp, venc, ref_date=args.ref_date)
             vol_rows = load_volume_csv(files.get("volume"), venc)
             all_rows.extend(rows)
-            model_expiries.append((venc, gamma_model.parse_csv(close_fp)))
+            model_expiries.append((venc, gamma_model.parse_csv(close_fp, ref_date=args.ref_date)))
             print(f"    {venc}: {len(rows)} strikes carregados")
             market_expiries.append(_build_expiry_market(venc, rows, vol_rows, args.ref_date))
         except Exception as e:

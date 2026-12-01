@@ -294,9 +294,12 @@ def calc_trade_scores(d1_rows, d_rows, d1_vol, d_vol, spot_d1, spot_d, venc_name
             # Bid/Ask tightness (0-5)
             bid = r_d[f'{side}_bid']
             ask = r_d[f'{side}_ask']
-            mid = (bid + ask) / 2 if (bid + ask) > 0 else 0
-            spread_pct = ((ask - bid) / mid * 100) if mid > 0 else 100
-            ba_sc = max(0, 5 * (1 - spread_pct / 15))
+            spread_pct = None
+            ba_sc = 0.0
+            if bid is not None and ask is not None and 0 < bid <= ask and math.isfinite(ask):
+                mid = (bid + ask) / 2
+                spread_pct = (ask - bid) / mid * 100
+                ba_sc = max(0, 5 * (1 - spread_pct / 15))
 
             conv_score = iv_sc + gamma_sc + ba_sc
 
@@ -387,7 +390,7 @@ def calc_trade_scores(d1_rows, d_rows, d1_vol, d_vol, spot_d1, spot_d, venc_name
                 'bias': bias, 'conviction': conviction, 'driver': driver,
                 'd_oi': d_oi, 'd_vol': d_vol_v, 'vol_d': vol_d,
                 'd_iv': round(d_iv, 2) if d_iv is not None else None,
-                'oi_d': oi_d, 'spread_pct': round(spread_pct, 1),
+                'oi_d': oi_d, 'spread_pct': round(spread_pct, 1) if spread_pct is not None else None,
                 'delta': round(delta_d, 4), 'gamma': round(gamma_d, 6),
                 'gamma_contrib': round(decomp['gamma_contrib'], 6),
                 'vanna_contrib': round(decomp['vanna_contrib'], 6),
@@ -483,6 +486,7 @@ def gen_html(all_results, filename, data_d1, data_d, spot_d1, spot_d):
         sc = score_color(r['score'])
         div_str = f"{r['d_iv']:+.2f}" if r['d_iv'] is not None else "N/A"
         div_col = '#f85149' if (r['d_iv'] and r['d_iv'] < 0) else '#3fb950' if (r['d_iv'] and r['d_iv'] > 0) else '#8b949e'
+        spread = f"{r['spread_pct']:.0f}%" if r['spread_pct'] is not None else "N/A"
         side_col = '#38bdf8' if r['side'] == 'CALL' else '#f472b6'
         tbl += f'''<tr>
 <td>{i}</td><td><strong>K{r['k']:.0f}</strong></td>
@@ -494,7 +498,7 @@ def gen_html(all_results, filename, data_d1, data_d, spot_d1, spot_d):
 <td style="color:{'#3fb950' if r['d_oi']>0 else '#f85149' if r['d_oi']<0 else '#8b949e'}">{fmt_oi(r['d_oi'])}</td>
 <td>{fmt_oi(r['vol_d']) if r['vol_d'] else '0'}</td>
 <td style="color:{div_col}">{div_str}</td>
-<td>{r['spread_pct']:.0f}%</td></tr>'''
+<td>{spread}</td></tr>'''
 
     html = f'''<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">

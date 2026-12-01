@@ -23,6 +23,7 @@ import json
 import math
 from datetime import datetime, timedelta
 from bova11_expiry_family import matches_expiry_label
+from bova11_shared import merge_b3_close_quotes
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # CONFIG
@@ -174,10 +175,13 @@ def read_fechamento_iv(filepath):
         records.append({
             'strike': strike,
             'call_iv': call_iv,
-            'put_iv': put_iv
+            'put_iv': put_iv,
+            'call_ticker': parts[0].strip(),
+            'put_ticker': parts[-1].strip(),
         })
-    
-    return records
+
+    merge_b3_close_quotes(filepath, records)
+    return [{key: row[key] for key in ('strike', 'call_iv', 'put_iv')} for row in records]
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

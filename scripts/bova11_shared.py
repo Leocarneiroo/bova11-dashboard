@@ -20,6 +20,8 @@ import glob
 from datetime import datetime
 from typing import Callable, Dict, Optional, Tuple
 
+from bova11_xlsx import load_options_snapshot
+
 
 MESES_NUM = {
     "jan": 1, "fev": 2, "mar": 3, "abr": 4, "mai": 5, "jun": 6,
@@ -151,7 +153,44 @@ def merge_b3_close_open_interest(rows, volume_path: Optional[str]):
     return rows
 
 
-def parse_b3_close_csv(path: str, merge_volume: bool = True):
+def merge_b3_close_quotes(path, rows, ref_date=None):
+    """Fill missing close fields from the workbook for the matching session."""
+    filename = os.path.basename(path)
+    match = re.fullmatch(r"venc (.+) fechamento \((\d{1,2}[a-z]{3})\)\.csv", filename, re.I)
+    if not match:
+        match = re.fullmatch(r"venc_(.+)_fechamento__(\d{1,2}[a-z]{3})_\.csv", filename, re.I)
+    if not match:
+        return
+
+    label, tag = match.groups()
+    reference = ref_date or datetime.fromtimestamp(os.path.getmtime(path)).date()
+    session = tag_to_iso_nearest(tag, reference)
+    if not session or (ref_date and session != ref_date):
+        return
+    expiry = expiry_label_to_iso_nearest(label.replace("_", " "), session)
+    if not expiry or expiry < session:
+        return
+
+    quotes = load_options_snapshot(os.path.dirname(path), session)
+    if not quotes:
+        return
+    for row in rows:
+        for side in ("call", "put"):
+            quote = quotes.get((expiry, row.get(f"{side}_ticker", "").upper()))
+            if not quote or quote.side != side or quote.strike != row["strike"]:
+                continue
+            row[f"{side}_xlsx_quote"] = quote
+            if quote.trade_date != session:
+                continue
+            if row.get(f"{side}_last") is None:
+                row[f"{side}_last"] = quote.last
+            iv = f"{side}_iv"
+            if (row[iv] is None or row[iv] <= 0) and quote.iv is not None:
+                row[iv] = quote.iv
+                row[f"{iv}_source"] = "XLSX"
+
+
+def parse_b3_close_csv(path: str, merge_volume: bool = True, *, ref_date: Optional[str] = None):
     """Read a B3 close export using either supported schema."""
     path = os.fspath(path)
     try:
@@ -176,6 +215,7 @@ def parse_b3_close_csv(path: str, merge_volume: bool = True):
             elif path.endswith("_.csv"):
                 volume_path = path[:-5] + "_Volume_.csv"
         merge_b3_close_open_interest(rows, volume_path)
+    merge_b3_close_quotes(path, rows, ref_date)
     return rows
 
 def normalize_tag(tag: str) -> str:

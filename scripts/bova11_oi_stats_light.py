@@ -39,8 +39,8 @@ def _p(raw) -> Optional[float]:
     return value if value is not None and math.isfinite(value) else None
 
 
-def load_b3(path: Path) -> pd.DataFrame:
-    rows = [row for row in parse_b3_close_csv(str(path)) if row["strike"] and row["strike"] > 0]
+def load_b3(path: Path, *, ref_date=None) -> pd.DataFrame:
+    rows = [row for row in parse_b3_close_csv(str(path), ref_date=ref_date) if row["strike"] and row["strike"] > 0]
     return pd.DataFrame(rows)
 
 
@@ -358,7 +358,7 @@ def analyze_one(data_dir: Path, cfg: dict, ref: date, spot_override: Optional[fl
     path = Path(cfg["file"]) if cfg["file"] else None
     if path is not None and not path.is_absolute():
         path = data_dir / path
-    df = load_b3(path) if path is not None and path.exists() else pd.DataFrame()
+    df = load_b3(path, ref_date=ref.isoformat()) if path is not None and path.exists() else pd.DataFrame()
     if not df.empty:
         df = filter_expiry_family(df, cfg["exp_date"], cfg["type"])
     if df.empty:
