@@ -617,10 +617,13 @@ def main():
     profile, roots = aggregate_model['profile'], aggregate_model['flips']
     agg_gex = []
     for sk in all_sk:
-        c = sum(gex_by_exp[k].get(sk, {}).get('c', 0) for k in gex_by_exp)
-        p = sum(gex_by_exp[k].get(sk, {}).get('p', 0) for k in gex_by_exp)
-        complete = all(not gex_by_exp[k].get(sk, {}).get('partial', False) for k in gex_by_exp)
-        agg_gex.append({'s': sk, 'c': round(c) if complete else None, 'p': round(p) if complete else None, 'n': round(c+p) if complete else None})
+        contributions = [gex[sk] for gex in gex_by_exp.values() if sk in gex]
+        if any(row['partial'] for row in contributions):
+            agg_gex.append({'s': sk, 'c': None, 'p': None, 'n': None})
+            continue
+        c = sum(row['c'] for row in contributions)
+        p = sum(row['p'] for row in contributions)
+        agg_gex.append({'s': sk, 'c': round(c), 'p': round(p), 'n': round(c+p)})
     flip = min(roots, key=lambda x: abs(x-SPOT)) if roots else None
     known_strikes = [row for row in agg_gex if row['n'] is not None]
     dominant = max(known_strikes, key=lambda x: abs(x['n'])) if known_strikes else {'s': 0, 'n': None}

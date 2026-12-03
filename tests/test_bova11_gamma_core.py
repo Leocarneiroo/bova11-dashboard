@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import sys
@@ -104,6 +105,24 @@ class GammaCoreTests(unittest.TestCase):
         result=dashboard.calc_gex(100,[{'strike':100,'c_gamma':.01,'c_oi':1000,'p_gamma':0,'p_oi':0},
             {'strike':100,'c_gamma':.1,'c_oi':1,'p_gamma':0,'p_oi':0}])
         self.assertAlmostEqual(result[100]['n'],1010)
+
+    def test_dashboard_generates_static_gex_with_missing_open_interest(self):
+        expiries = [{'label': '4 dez W1', 'fech_d': 'close.csv', 'vol_d': None,
+                     'fech_d1': None, 'vol_d1': None}]
+        rows = [{'strike': 170, 'c_oi': None, 'p_oi': 0},
+                {'strike': 171, 'c_oi': 100, 'c_gamma': .01, 'p_oi': 0}]
+        with patch.object(dashboard, 'discover_dates', return_value=('1dez', '30nov')), \
+             patch.object(dashboard, 'discover_expirations', return_value=expiries), \
+             patch.object(dashboard, 'ask_spot', return_value=170), \
+             patch.object(dashboard, 'parse_fech_csv', return_value=rows), \
+             patch.object(dashboard, 'generate_html1'), \
+             patch.object(dashboard, 'generate_html2') as render:
+            dashboard.main()
+
+        self.assertEqual(json.loads(render.call_args.args[1]), [
+            {'s': 170, 'c': None, 'p': None, 'n': None},
+            {'s': 171, 'c': 289, 'p': 0, 'n': 289},
+        ])
 
     def test_dashboard_same_strike_compares_contracts_and_counts_volume_once(self):
         def row(ticker, oi):
