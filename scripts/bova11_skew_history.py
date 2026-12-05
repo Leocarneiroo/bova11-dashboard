@@ -208,7 +208,7 @@ def calc_iv_stats(records, strike_min, strike_max):
         'put_iv_max': round(max(put_ivs), 2) if put_ivs else None,
     }
     
-    if stats['put_iv_mean'] and stats['call_iv_mean']:
+    if stats['put_iv_mean'] is not None and stats['call_iv_mean'] is not None:
         stats['skew'] = round(stats['put_iv_mean'] - stats['call_iv_mean'], 2)
     else:
         stats['skew'] = None
@@ -310,11 +310,11 @@ def generate_html(history_data, all_dates, filter_type, filter_value, strike_ran
                 elif filter_type == 'specific' and venc != filter_value:
                     continue
                 
-                if stats['call_iv_mean']:
+                if stats['call_iv_mean'] is not None:
                     day_call_ivs.append(stats['call_iv_mean'])
-                if stats['put_iv_mean']:
+                if stats['put_iv_mean'] is not None:
                     day_put_ivs.append(stats['put_iv_mean'])
-                if stats['skew']:
+                if stats['skew'] is not None:
                     day_skews.append(stats['skew'])
         
         call_mean = round(sum(day_call_ivs)/len(day_call_ivs), 2) if day_call_ivs else None
