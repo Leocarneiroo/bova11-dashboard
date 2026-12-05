@@ -528,33 +528,33 @@
             const last = data[data.length - 1];
             const prev = data.length > 1 ? data[data.length - 2] : null;
             
-            document.getElementById('statCallIv').textContent = last.call_iv ? last.call_iv.toFixed(2) + '%' : 'N/A';
-            document.getElementById('statPutIv').textContent = last.put_iv ? last.put_iv.toFixed(2) + '%' : 'N/A';
-            document.getElementById('statSkew').textContent = last.skew ? last.skew.toFixed(2) + '%' : 'N/A';
+            document.getElementById('statCallIv').textContent = last.call_iv != null ? last.call_iv.toFixed(2) + '%' : 'N/A';
+            document.getElementById('statPutIv').textContent = last.put_iv != null ? last.put_iv.toFixed(2) + '%' : 'N/A';
+            document.getElementById('statSkew').textContent = last.skew != null ? last.skew.toFixed(2) + '%' : 'N/A';
             
             // Variações
-            if (prev && last.call_iv && prev.call_iv) {
+            if (prev && last.call_iv != null && prev.call_iv != null) {
                 const change = last.call_iv - prev.call_iv;
                 const el = document.getElementById('statCallChange');
                 el.textContent = (change >= 0 ? '+' : '') + change.toFixed(2) + '%';
                 el.className = 'sub ' + (change >= 0 ? 'positive' : 'negative');
             }
             
-            if (prev && last.put_iv && prev.put_iv) {
+            if (prev && last.put_iv != null && prev.put_iv != null) {
                 const change = last.put_iv - prev.put_iv;
                 const el = document.getElementById('statPutChange');
                 el.textContent = (change >= 0 ? '+' : '') + change.toFixed(2) + '%';
                 el.className = 'sub ' + (change >= 0 ? 'positive' : 'negative');
             }
             
-            if (prev && last.skew && prev.skew) {
+            if (prev && last.skew != null && prev.skew != null) {
                 const change = last.skew - prev.skew;
                 const el = document.getElementById('statSkewChange');
                 el.textContent = (change >= 0 ? '+' : '') + change.toFixed(2) + '%';
                 el.className = 'sub ' + (change >= 0 ? 'positive' : 'negative');
             }
             
-            if (prev && last.skew && prev.skew) {
+            if (prev && last.skew != null && prev.skew != null) {
                 const delta = last.skew - prev.skew;
                 const el = document.getElementById('statSkewDelta');
                 el.textContent = (delta >= 0 ? '+' : '') + delta.toFixed(2) + '%';
@@ -701,17 +701,17 @@
                 let cCall = '', cPut = '', cSkew = '';
 
                 if (prev) {
-                    if (row.call_iv && prev.call_iv) {
+                    if (row.call_iv != null && prev.call_iv != null) {
                         const d = row.call_iv - prev.call_iv;
                         dCall = (d >= 0 ? '+' : '') + d.toFixed(2) + '%';
                         cCall = d >= 0 ? 'positive' : 'negative';
                     }
-                    if (row.put_iv && prev.put_iv) {
+                    if (row.put_iv != null && prev.put_iv != null) {
                         const d = row.put_iv - prev.put_iv;
                         dPut = (d >= 0 ? '+' : '') + d.toFixed(2) + '%';
                         cPut = d >= 0 ? 'positive' : 'negative';
                     }
-                    if (row.skew && prev.skew) {
+                    if (row.skew != null && prev.skew != null) {
                         const d = row.skew - prev.skew;
                         dSkew = (d >= 0 ? '+' : '') + d.toFixed(2) + '%';
                         cSkew = d >= 0 ? 'positive' : 'negative';
@@ -720,9 +720,9 @@
 
                 tr.innerHTML = `
                     <td><strong>${row.label}</strong></td>
-                    <td>${row.call_iv ? row.call_iv.toFixed(2) : '-'}</td>
-                    <td>${row.put_iv ? row.put_iv.toFixed(2) : '-'}</td>
-                    <td>${row.skew ? row.skew.toFixed(2) : '-'}</td>
+                    <td>${row.call_iv != null ? row.call_iv.toFixed(2) : '-'}</td>
+                    <td>${row.put_iv != null ? row.put_iv.toFixed(2) : '-'}</td>
+                    <td>${row.skew != null ? row.skew.toFixed(2) : '-'}</td>
                     <td class="${cCall}">${dCall}</td>
                     <td class="${cPut}">${dPut}</td>
                     <td class="${cSkew}">${dSkew}</td>
