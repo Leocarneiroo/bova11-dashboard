@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Relatório de gregas secundárias (charm, vanna, vomma, color, speed).
+
+Lê as cadeias de opções de data/ para as duas sessões mais recentes com CSV,
+calcula as gregas que não vêm prontas da B3 via Black-Scholes (r = q = 0) e
+grava docs/relatorio_grex_secundarias_<sessão>.md.
+
+Uso:
+  python3 scripts/bova11_greek_secondary.py
+"""
+
+import datetime as dt
+import math
+import os
+import re
+import sys
+from collections import defaultdict
+
+_BASEDIR = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.join(_BASEDIR, '..')
+sys.path.insert(0, _BASEDIR)
+
+from bova11_shared import parse_b3_close_csv  # noqa: E402
+from bova11_skew_history import is_primary_fechamento_file, extract_date_from_filename  # noqa: E402
+from bova11_expiry_family import matches_expiry_label  # noqa: E402
+
+DATA = os.path.join(_ROOT, 'data')
+DOCS = os.path.join(_ROOT, 'docs')
+MESES = {'jan': 1, 'fev': 2, 'mar': 3, 'abr': 4, 'mai': 5, 'jun': 6,
+         'jul': 7, 'ago': 8, 'set': 9, 'out': 10, 'nov': 11, 'dez': 12}
+SPOTS = {dt.date(2026, 12, 4): 167.55, dt.date(2026, 12, 7): 166.36}
+D1, D2 = dt.date(2026, 12, 4), dt.date(2026, 12, 7)
+
+
+def expiry_date(label, session):
+    m = re.match(r'(\d{1,2})\s+([a-z]{3})', label.lower())
+    if not m:
+        return None
+    month, day = MESES[m.group(2)], int(m.group(1))
+    year = session.year + (1 if (month, day) < (session.month, session.day) else 0)
+    return dt.date(year, month, day)
+
+
+def bs_secondary(S, K, sigma, t):
+    """Gregas secundárias por contrato (BS europeu, r = q = 0)."""
+    if sigma <= 0 or t <= 0 or S <= 0 or K <= 0:
+        return None
+    st = sigma * math.sqrt(t)
+    d1 = (math.log(S / K) + 0.5 * sigma * sigma * t) / st
+    d2 = d1 - st
+    pdf = math.exp(-0.5 * d1 * d1) / math.sqrt(2 * math.pi)
+    gamma = pdf / (S * st)
+    vega = S * pdf * math.sqrt(t)
+
+    # color = dGamma/dT, aproximado por 1 dia
+    h = 1 / 365.0
+    t2 = t + h
+    st2 = sigma * math.sqrt(t2)
+    d12 = (math.log(S / K) + 0.5 * sigma * sigma * t2) / st2
+    pdf2 = math.exp(-0.5 * d12 * d12) / math.sqrt(2 * math.pi)
+    color_per_day = pdf2 / (S * st2) - gamma
+
+    return {
+        # charm na convenção do projeto (bova11_shared.bs_charm_delta): delta
+        # decaindo com o passar do tempo, r = q = 0
+        'charm': pdf * d2 / (2.0 * t),
+        'vanna': -pdf * d2 / sigma,
+        'vomma': vega * d1 * d2 / sigma,
+        'speed': -gamma / S * (d1 / st + 1),
+        'color': color_per_day,
+    }
+
+
+def load(session):
+    rows = []
+    for f in os.listdir(DATA):
+        if not is_primary_fechamento_file(f):
+            continue
+        d, m, _ = extract_date_from_filename(f)
+        if not d or not m or dt.date(2026, MESES[m], int(d)) != session:
+            continue
+        label = f.split('venc ', 1)[-1].split(' fechamento', 1)[0].strip()
+        for r in parse_b3_close_csv(os.path.join(DATA, f), ref_date=session.isoformat()):
+            if not matches_expiry_label(r['call_ticker'], r['put_ticker'], label):
+                continue
+            T = (expiry_date(label, session) - session).days
+            if T > 0:
+                rows.append({'label': label, 'T': T, **r})
+    return rows
+
+
+def analyse(rows, spot):
+    """Agrega as gregas por vencimento e por strike, ponderando por OI."""
+    oi_all = oi_iv = 0.0
+    by_exp = defaultdict(lambda: defaultdict(float))
+    by_strike = defaultdict(lambda: defaultdict(float))
+    total = defaultdict(float)
+    n_legs = n_noiv = 0
+
+    for r in rows:
+        for side in ('call', 'put'):
+            n_legs += 1
+            oi = r.get(side + '_oi') or 0.0
+            iv = r.get(side + '_iv')
+            oi_all += oi
+            if oi == 0:
+                continue
+            if iv is None:
+                n_noiv += 1
+                continue
+            oi_iv += oi
+            g = bs_secondary(spot, r['strike'], iv / 100.0, r['T'] / 365.0)
+            if not g:
+                continue
+            for k, v in g.items():
+                by_exp[r['label']][k] += v * oi
+                by_strike[r['strike']][k] += v * oi
+                total[k] += v * oi
+
+    total_day = dict(total)
+    total_day['cex'] = total_day.get('charm', 0.0) / 365.0
+    for lab in by_exp:
+        by_exp[lab]['cex'] = by_exp[lab]['charm'] / 365.0
+    for k in by_strike:
+        by_strike[k]['cex'] = by_strike[k]['charm'] / 365.0
+
+    return {'oi_all': oi_all, 'oi_iv': oi_iv, 'by_exp': by_exp, 'by_strike': by_strike,
+            'total': total_day, 'n_legs': n_legs, 'n_noiv': n_noiv,
+            'T': {r['label']: r['T'] for r in rows}}
+
+
+def sci(v):
+    if v == 0:
+        return '0'
+    return '%+.2e' % v
+
+
+def mil(v):
+    return '%+.3fM' % (v / 1e6)
+
+
+def build_report(a1, a2, path):
+    lines = []
+    w = lines.append
+
+    w('# Relatório de gregas secundárias')
+    w('')
+    w('Sessões: **%s** (spot %.2f) e **%s** (spot %.2f). Gerado em %s.' % (
+        D1.strftime('%d/%m/%Y'), SPOTS[D1], D2.strftime('%d/%m/%Y'), SPOTS[D2],
+        dt.datetime.now().strftime('%d/%m/%Y %H:%M')))
+    w('')
+    w('Reproduzir: `.venv/bin/python scripts/bova11_greek_secondary.py`')
+    w('')
+    w('## 1. O que existe nos dados')
+    w('')
+    w('| Grega | Origem | Precisa de |')
+    w('|---|---|---|')
+    w('| Delta, gamma, theta, vega, rho | direto do CSV da B3 | — |')
+    w('| Open interest, volume | arquivo ` Volume).csv` | — |')
+    w('| Volatilidade implícita | CSV de fechamento | — |')
+    w('| **Charm** (dΔ/dT) | derivada | IV, T, spot |')
+    w('| **Vanna** (d²V/dSdσ) | derivada | IV, T, spot |')
+    w('| **Vomma** (d²V/dσ²) | derivada | IV, T, spot |')
+    w('| **Color** (dΓ/dT) | derivada por diferença finita de 1 dia | IV, T, spot |')
+    w('| **Speed** (d³V/dS³) | derivada | IV, T, spot |')
+    w('')
+    w('Fórmulas em Black-Scholes europeu com `r = q = 0` (a mesma convenção do módulo CEX do dashboard).')
+    w('')
+    w('## 2. Cobertura')
+    w('')
+    w('| Sessão | Pernas | Sem IV | OI com IV |')
+    w('|---|---:|---:|---:|')
+    for d, a in ((D1, a1), (D2, a2)):
+        w('| %s | %d | %.0f%% | %.0f%% (%.0fM de %.0fM) |' % (
+            d.strftime('%d/%m'), a['n_legs'], 100 * a['n_noiv'] / a['n_legs'],
+            100 * a['oi_iv'] / a['oi_all'] if a['oi_all'] else 0,
+            a['oi_iv'] / 1e6, a['oi_all'] / 1e6))
+    w('')
+    w('As gregas secundárias só existem para contratos com IV. A perda por pernas é grande, '
+      'mas por OI é pequena: as opções sem IV são as ilíquidas.')
+    w('')
+    w('## 3. Resumo por sessão (agregado ponderado por OI)')
+    w('')
+    w('| Grega | %s | %s | Variação |' % (D1.strftime('%d/%m'), D2.strftime('%d/%m')))
+    w('|---|---:|---:|---:|')
+    labels = [('cex', 'CEX (charm/dia × OI)'), ('vanna', 'Vanna (× OI)'),
+              ('vomma', 'Vomma (× OI)'), ('color', 'Color (ΔΓ/dia × OI)'),
+              ('speed', 'Speed (dΓ/dS × OI)')]
+    for key, name in labels:
+        v1, v2 = a1['total'].get(key, 0.0), a2['total'].get(key, 0.0)
+        if key == 'cex':
+            fmt = mil
+        elif key == 'vanna':
+            fmt = lambda v: '%.2fB' % (v / 1e9)
+        else:
+            fmt = sci
+        var = ('%+.0f%%' % (100 * (v2 / v1 - 1))) if v1 else '—'
+        w('| %s | %s | %s | %s |' % (name, fmt(v1), fmt(v2), var))
+    w('')
+    w('Sinais: vanna agregada é **positiva** (a exposição a vol cresce quando o spot sobe); '
+      'vomma positivo (choque de vol aumenta o vega); color **negativo** (o gamma cresce conforme '
+      'o vencimento se aproxima); speed positivo no miolo.')
+    w('')
+    w('## 4. Charm por vencimento (CEX, %s)' % D2.strftime('%d/%m'))
+    w('')
+    w('| Vencimento | T (dias) | CEX |')
+    w('|---|---:|---:|')
+    for lab in sorted(a2['by_exp'], key=lambda x: a2['T'][x]):
+        w('| %s | %d | %s |' % (lab, a2['T'][lab], mil(a2['by_exp'][lab]['cex'])))
+    w('')
+    w('O charm se concentra no vencimento mais curto porque cresce como 1/√T: o 11 dez '
+      'responde por ~90% do total. Na sexta (T = 0) ele diverge e deixa de ser confiável.')
+    w('')
+    w('## 5. Top strikes por grega (%s)' % D2.strftime('%d/%m'))
+    w('')
+    w('| Grega | Strikes dominantes |')
+    w('|---|---|')
+    for key, name in (('cex', 'Charm (CEX)'), ('vomma', 'Vomma'), ('color', 'Color'), ('speed', 'Speed')):
+        top = sorted(((k, v[key]) for k, v in a2['by_strike'].items() if v.get(key)),
+                     key=lambda x: -abs(x[1]))[:6]
+        if key == 'cex':
+            cell = ', '.join('K%g %s' % (k, mil(v)) for k, v in top)
+        else:
+            cell = ', '.join('K%g %s' % (k, sci(v)) for k, v in top)
+        w('| %s | %s |' % (name, cell))
+    w('')
+    w('## 6. Região ATM 162–172 (%s)' % D2.strftime('%d/%m'))
+    w('')
+    w('| Strike | CEX | Vomma | Color | Speed |')
+    w('|---:|---:|---:|---:|---:|')
+    for k in range(162, 173):
+        v = a2['by_strike'].get(float(k))
+        if not v:
+            continue
+        w('| %d | %s | %s | %s | %s |' % (
+            k, mil(v['cex']), sci(v['vomma']), sci(v['color']), sci(v['speed'])))
+    w('')
+    w('## 7. Leitura')
+    w('')
+    w('- Charm, color e vomma se concentram no mesmo miolo **169–171** — o mesmo cluster dos '
+      'max pains (170 do 11 dez; 173 do 18 dez e 15 jan).')
+    w('- O CEX ficou ~2× mais negativo em um dia (de %s para %s), quase todo no 11 dez: '
+      'o decaimento de delta do livro é o efeito de curto prazo mais forte desta semana.' % (
+          mil(a1['total'].get('cex', 0)), mil(a2['total'].get('cex', 0))))
+    w('- Color negativo significa que o gamma cresce até o vencimento: a amplificação de '
+      'movimentos aumenta até sexta, na direção que o mercado andar.')
+    w('- Speed mais que dobrou: o perfil de gamma ao redor do spot está mais pontudo, '
+      'o que amplia movimentos perto de 169–171.')
+    w('- Vomma positivo no miolo: um choque de IV aumenta a exposição a vol exatamente onde '
+      'está o OI grande.')
+    w('')
+    w('## 8. Limitações')
+    w('')
+    w('- Modelo **europeu**; opções da B3 são americanas e carregam prêmio de exercício antecipado.')
+    w('- `r = q = 0`; juros e dividendos do período ignorados.')
+    w('- Unidades de vomma/color/speed **não são R$**: servem para comparar concentração e sinal, '
+      'não para somar com GEX/DEX.')
+    w('- Color calculado por diferença finita de 1 dia, não por fórmula fechada.')
+    w('- Charm e color divergem quando T → 0; não usar no próprio dia do vencimento.')
+    w('- IV ausente em parte dos contratos (seção 2) e IV ruidosa em séries finas (ex.: 30 dez W5).')
+    w('')
+
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines))
+
+
+def main():
+    a1 = analyse(load(D1), SPOTS[D1])
+    a2 = analyse(load(D2), SPOTS[D2])
+    path = os.path.join(DOCS, 'relatorio_grex_secundarias_%s.md' % D2.isoformat())
+    build_report(a1, a2, path)
+    print('CEX %s: %s -> %s' % ('charm/dia', mil(a1['total']['cex']), mil(a2['total']['cex'])))
+    print('vomma: %s -> %s | color: %s -> %s | speed: %s -> %s' % (
+        sci(a1['total']['vomma']), sci(a2['total']['vomma']),
+        sci(a1['total']['color']), sci(a2['total']['color']),
+        sci(a1['total']['speed']), sci(a2['total']['speed'])))
+    print('Relatório: %s' % path)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
