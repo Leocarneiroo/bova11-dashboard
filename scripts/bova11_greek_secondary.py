@@ -30,8 +30,28 @@ DATA = os.path.join(_ROOT, 'data')
 DOCS = os.path.join(_ROOT, 'docs')
 MESES = {'jan': 1, 'fev': 2, 'mar': 3, 'abr': 4, 'mai': 5, 'jun': 6,
          'jul': 7, 'ago': 8, 'set': 9, 'out': 10, 'nov': 11, 'dez': 12}
-SPOTS = {dt.date(2026, 12, 4): 167.55, dt.date(2026, 12, 7): 166.36}
-D1, D2 = dt.date(2026, 12, 4), dt.date(2026, 12, 7)
+def discover_sessions():
+    """As duas sessões mais recentes com CSV em data/ e seus spots."""
+    import json
+
+    found = set()
+    for f in os.listdir(DATA):
+        if not is_primary_fechamento_file(f):
+            continue
+        d, m, _ = extract_date_from_filename(f)
+        if d and m in MESES:
+            found.add(dt.date(2026, MESES[m], int(d)))
+    found = sorted(found)
+    if len(found) < 2:
+        raise SystemExit('preciso de pelo menos duas sessões com CSV em data/')
+    d1, d2 = found[-2], found[-1]
+    with open(os.path.join(_ROOT, 'history', 'bova11_spot_history.json'), encoding='utf-8') as f:
+        hist = json.load(f)
+    spots = {d: hist.get(d.isoformat(), {}).get('spot') for d in (d1, d2)}
+    return d1, d2, spots
+
+
+D1, D2, SPOTS = discover_sessions()
 
 
 def expiry_date(label, session):
@@ -199,9 +219,9 @@ def build_report(a1, a2, path):
         var = ('%+.0f%%' % (100 * (v2 / v1 - 1))) if v1 else '—'
         w('| %s | %s | %s | %s |' % (name, fmt(v1), fmt(v2), var))
     w('')
-    w('Sinais: vanna agregada é **positiva** (a exposição a vol cresce quando o spot sobe); '
-      'vomma positivo (choque de vol aumenta o vega); color **negativo** (o gamma cresce conforme '
-      'o vencimento se aproxima); speed positivo no miolo.')
+    w('Como ler o sinal: vanna positiva = a exposição a vol cresce quando o spot sobe; '
+      'vomma positivo = choque de vol aumenta o vega; color é dΓ/dT por dia (negativo = o gamma '
+      'cresce conforme o vencimento se aproxima, positivo = diminui); speed é dΓ/dS.')
     w('')
     w('## 4. Charm por vencimento (CEX, %s)' % D2.strftime('%d/%m'))
     w('')
