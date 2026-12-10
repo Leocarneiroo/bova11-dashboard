@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>BOVA11 — GEX 9/Dez/2026</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<script src="shared.js"></script>
+<style>
+:root{
+  --bg:#f3f5f7; --surface:#ffffff; --surface-2:#f7f9fb; --surface-3:#eef3f8;
+  --border:#dce2e8; --border-strong:#c9d3dd; --text:#111827; --muted:#5f6b7a;
+  --soft:#7a8696; --accent:#2563eb; --accent-soft:rgba(37,99,235,.08);
+  --positive:#15803d; --negative:#c2413b; --warning:#b7791f; --cyan:#0f7b9b;
+  --font:'Instrument Sans',system-ui,sans-serif; --mono:'JetBrains Mono',monospace;
+  --shadow:0 18px 45px rgba(17,24,39,.06);
+}
+[data-theme="dark"]{
+  --bg:#0f141b; --surface:#141b23; --surface-2:#19212b; --surface-3:#1f2933;
+  --border:#273240; --border-strong:#334155; --text:#e5ebf3; --muted:#a3afbf;
+  --soft:#7d8a9b; --accent:#6ea8ff; --accent-soft:rgba(110,168,255,.12);
+  --positive:#4ade80; --negative:#f87171; --warning:#f6c768; --cyan:#67e8f9;
+  --shadow:0 22px 50px rgba(0,0,0,.28);
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14px;-webkit-font-smoothing:antialiased}
+button{font:inherit}
+.page{max-width:1440px;margin:0 auto;padding:28px 24px 44px}
+.page-header{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;margin-bottom:18px}
+.page-kicker{font:.72rem var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--soft);margin-bottom:10px}
+.page-header h1{font-size:1.7rem;letter-spacing:-.05em;line-height:1.05}
+.page-desc{margin-top:8px;color:var(--muted);line-height:1.55;max-width:70ch}
+.theme-toggle{border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:999px;padding:9px 14px;cursor:pointer;transition:border-color .2s,color .2s}
+.theme-toggle:hover{border-color:var(--accent);color:var(--accent)}
+.theme-toggle.hidden{display:none}
+.scope{background:var(--surface);border:1px solid var(--border);border-radius:22px;padding:18px 20px;box-shadow:var(--shadow);display:flex;justify-content:space-between;gap:20px;align-items:flex-start}
+.scope-copy{max-width:70ch}
+.scope-label{font:.72rem var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--soft);margin-bottom:8px}
+.scope h2{font-size:1.2rem;letter-spacing:-.03em;margin-bottom:6px}
+.scope p{color:var(--muted);line-height:1.55}
+.view-switch,.tabs{margin-top:14px;display:flex;gap:8px;flex-wrap:wrap}
+.tab,.view-btn{border:1px solid var(--border);background:var(--surface);color:var(--muted);border-radius:999px;padding:10px 14px;cursor:pointer;transition:border-color .2s,background .2s,color .2s}
+.tab:hover,.view-btn:hover{border-color:var(--accent);color:var(--text)}
+.tab.active,.view-btn.active{background:var(--accent-soft);border-color:rgba(37,99,235,.2);color:var(--accent)}
+.summary-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin:16px 0}
+.kpi{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:14px 16px;box-shadow:var(--shadow)}
+.kpi .label{font:.68rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--soft)}
+.kpi .value{margin-top:8px;font-size:1.3rem;font-weight:700;letter-spacing:-.04em}
+.kpi .detail{margin-top:6px;color:var(--muted);font-size:.8rem;line-height:1.45}
+.view-panel{display:none}
+.view-panel.active{display:block}
+.layout{display:grid;grid-template-columns:1.05fr .95fr;gap:14px;margin-bottom:14px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:22px;padding:18px;box-shadow:var(--shadow)}
+.panel + .panel{margin-top:14px}
+.panel-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:14px}
+.panel-head h3{font-size:1.02rem;letter-spacing:-.03em}
+.panel-kicker{font:.72rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--soft)}
+.panel-sub{color:var(--muted);font-size:.84rem;line-height:1.45}
+.signal-list{display:grid;gap:10px}
+.signal-row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--border)}
+.signal-row:first-child{padding-top:0;border-top:none}
+.signal-row strong{display:block;font-size:.92rem;letter-spacing:-.01em}
+.signal-row span{display:block;margin-top:3px;color:var(--muted);font-size:.79rem;line-height:1.45}
+.signal-value{text-align:right;white-space:nowrap;font:600 .9rem var(--mono)}
+.pos{color:var(--positive)} .neg{color:var(--negative)} .neut{color:var(--muted)} .warn{color:var(--warning)} .cyn{color:var(--cyan)}
+.bar-list{display:grid;gap:10px}
+.bar-item{display:grid;gap:6px;padding:12px 14px;border:1px solid var(--border);border-radius:16px;background:var(--surface-2)}
+.bar-top{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.bar-meta{font-size:.78rem;color:var(--muted);line-height:1.45}
+.bar-track{height:10px;border-radius:999px;background:var(--surface-3);overflow:hidden}
+.bar-fill{height:100%;border-radius:999px}
+.table-wrap{overflow:auto;max-height:600px;border-top:1px solid var(--border)}
+table{width:100%;border-collapse:collapse}
+th,td{padding:11px 10px;border-bottom:1px solid var(--border);text-align:right;white-space:nowrap;font-size:.83rem}
+th{position:sticky;top:0;background:var(--surface);z-index:2;color:var(--soft);font:500 .68rem var(--mono);letter-spacing:.08em;text-transform:uppercase}
+th:first-child,td:first-child{text-align:left}
+tr.focus{background:var(--accent-soft)}
+@media(max-width:1180px){.summary-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:960px){.layout{grid-template-columns:1fr}}
+@media(max-width:720px){
+  .page{padding:20px 14px 32px}
+  .page-header,.scope{flex-direction:column}
+  .summary-grid{grid-template-columns:1fr 1fr}
+}
+@media(max-width:520px){.summary-grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="page-header">
+    <div>
+      <div class="page-kicker">Hoje / GEX</div>
+      <h1>GEX & MaxPain</h1>
+      <p class="page-desc">Comparativo 8/Dez → 9/Dez/2026 · Spot 165.88 · abertura em regime agregado, com detalhe por vencimento apenas quando necessário.</p>
+    </div>
+    <div>
+      <button id="theme-toggle" class="theme-toggle" onclick="toggleTheme()">Tema</button>
+    </div>
+  </header>
+
+  <section class="scope">
+    <div class="scope-copy">
+      <div class="scope-label" id="scopeLabel">Agregado do dia</div>
+      <h2 id="scopeTitle">Regime gamma consolidado</h2>
+      <p id="scopeDesc">Visão inicial do flip, do strike dominante e do balanço líquido de exposição antes do detalhe por vencimento.</p>
+    </div>
+    <div class="view-switch" id="viewSel"></div>
+  </section>
+
+  <div class="tabs" id="gexTabs"></div>
+  <div class="summary-grid" id="gexKpis"></div>
+
+  <div id="gexSummary" class="view-panel"></div>
+  <div id="gexDetail" class="view-panel"></div>
+</div>
+
+<script>
+const EXP = [{"key": "V1", "name": "15 jan Mensal", "color": "red", "gex": 19884013, "iv_c_atm": 17.51, "div_c_atm": -2.22, "iv_p_atm": 21.03, "div_p_atm": 0.62, "mp": 172.0, "pcr_oi": 0.88, "dpcr_oi": null, "pcr_vol": 0.9, "dpcr_vol": null, "coi": 25954000.0, "poi": 22719000.0, "dcoi": null, "dpoi": null, "cvol": 22629130.0, "pvol": 20292701.62, "d_cvol": null, "d_pvol": null, "d_tvol": null}, {"key": "V2", "name": "11 dez W2", "color": "blu", "gex": -25166087, "iv_c_atm": 16.17, "div_c_atm": -6.58, "iv_p_atm": 26.03, "div_p_atm": 5.23, "mp": 170.0, "pcr_oi": 1.06, "dpcr_oi": null, "pcr_vol": 0.99, "dpcr_vol": null, "coi": 33527076.0, "poi": 35461720.0, "dcoi": null, "dpoi": null, "cvol": 4749395.289999998, "pvol": 4712838.08, "d_cvol": null, "d_pvol": null, "d_tvol": null}, {"key": "V3", "name": "18 dez Mensal", "color": "grn", "gex": -25482647, "iv_c_atm": 19.69, "div_c_atm": -2.28, "iv_p_atm": 23.04, "div_p_atm": 2.51, "mp": 172.0, "pcr_oi": 1.09, "dpcr_oi": null, "pcr_vol": 1.15, "dpcr_vol": null, "coi": 44615000.0, "poi": 48491000.0, "dcoi": null, "dpoi": null, "cvol": 22158203.19, "pvol": 25442350.0, "d_cvol": null, "d_pvol": null, "d_tvol": null}, {"key": "V4", "name": "23 dez W4", "color": "yel", "gex": 4796812, "iv_c_atm": 14.56, "div_c_atm": -6.77, "iv_p_atm": 22.29, "div_p_atm": 1.41, "mp": 167.0, "pcr_oi": 0.63, "dpcr_oi": null, "pcr_vol": 0.26, "dpcr_vol": null, "coi": 2183102.0, "poi": 1379880.0, "dcoi": null, "dpoi": null, "cvol": 4174001.99, "pvol": 1081297.6, "d_cvol": null, "d_pvol": null, "d_tvol": null}, {"key": "V5", "name": "30 dez W5", "color": "pur", "gex": 3726410, "iv_c_atm": 17.4, "div_c_atm": -2.71, "iv_p_atm": 21.09, "div_p_atm": 0.73, "mp": 166.0, "pcr_oi": 0.56, "dpcr_oi": 0.27, "pcr_vol": 0.53, "dpcr_vol": -2.06, "coi": 983705.0, "poi": 552170.0, "dcoi": 124037.0, "dpoi": 306576.0, "cvol": 839814.9299999999, "pvol": 447524.38, "d_cvol": 497026.44, "d_pvol": -441739.52, "d_tvol": 55286.92}];
+const AGG = [{"s": 142.0, "c": 0, "p": 0, "n": 0}, {"s": 143.0, "c": 0, "p": 0, "n": 0}, {"s": 144.0, "c": 158328, "p": -97077, "n": 61251}, {"s": 145.0, "c": 0, "p": -163721, "n": -163721}, {"s": 146.0, "c": 244454, "p": -1943082, "n": -1698628}, {"s": 147.0, "c": 308444, "p": -1292292, "n": -983847}, {"s": 148.0, "c": 217983, "p": -1477729, "n": -1259745}, {"s": 149.0, "c": 1277933, "p": -2680708, "n": -1402774}, {"s": 150.0, "c": 3326939, "p": -8291779, "n": -4964840}, {"s": 151.0, "c": 593056, "p": -3111887, "n": -2518831}, {"s": 152.0, "c": 1663133, "p": -3424195, "n": -1761063}, {"s": 153.0, "c": 1590215, "p": -5287062, "n": -3696847}, {"s": 154.0, "c": 967172, "p": -6058071, "n": -5090900}, {"s": 155.0, "c": 4839638, "p": -8226676, "n": -3387037}, {"s": 156.0, "c": 2739208, "p": -11395879, "n": -8656671}, {"s": 157.0, "c": 1447874, "p": -7498378, "n": -6050504}, {"s": 158.0, "c": 4551478, "p": -12226639, "n": -7675161}, {"s": 159.0, "c": 3318345, "p": -9221551, "n": -5903205}, {"s": 160.0, "c": 11856458, "p": -31321056, "n": -19464598}, {"s": 161.0, "c": 6847341, "p": -14305907, "n": -7458566}, {"s": 162.0, "c": 8919404, "p": -15050412, "n": -6131008}, {"s": 163.0, "c": 6770707, "p": -15118927, "n": -8348220}, {"s": 164.0, "c": 8910122, "p": -38434757, "n": -29524635}, {"s": 165.0, "c": 17776158, "p": -34178501, "n": -16402343}, {"s": 166.0, "c": 17290449, "p": -19915519, "n": -2625071}, {"s": 167.0, "c": 15583565, "p": -11698694, "n": 3884871}, {"s": 168.0, "c": 21932455, "p": -31109374, "n": -9176919}, {"s": 169.0, "c": 209260506, "p": -205518692, "n": 3741814}, {"s": 170.0, "c": 158066224, "p": -158031333, "n": 34891}, {"s": 171.0, "c": 136911293, "p": -133785776, "n": 3125517}, {"s": 172.0, "c": 39391715, "p": -15540805, "n": 23850910}, {"s": 173.0, "c": 17057607, "p": -12864775, "n": 4192832}, {"s": 174.0, "c": 16412765, "p": -11049234, "n": 5363531}, {"s": 175.0, "c": 72478401, "p": -54203574, "n": 18274828}, {"s": 176.0, "c": 21002711, "p": -7131710, "n": 13871000}, {"s": 177.0, "c": 21337445, "p": -8745125, "n": 12592320}, {"s": 178.0, "c": 18568602, "p": -8845812, "n": 9722790}, {"s": 179.0, "c": 10232963, "p": -4663084, "n": 5569879}, {"s": 180.0, "c": 30773649, "p": -30146693, "n": 626956}, {"s": 181.0, "c": 7435338, "p": -2152778, "n": 5282560}, {"s": 182.0, "c": 9236987, "p": -4129407, "n": 5107580}, {"s": 183.0, "c": 7103744, "p": -2756851, "n": 4346893}, {"s": 184.0, "c": 7312341, "p": -2171521, "n": 5140819}, {"s": 185.0, "c": 9816313, "p": -5396476, "n": 4419837}, {"s": 186.0, "c": 5306026, "p": -2500532, "n": 2805494}, {"s": 187.0, "c": 3522, "p": 0, "n": 3522}, {"s": 189.0, "c": 35991, "p": 0, "n": 35991}, {"s": 191.0, "c": 0, "p": -240, "n": -240}, {"s": 193.0, "c": 25095, "p": -418, "n": 24677}, {"s": 195.0, "c": 3467, "p": 0, "n": 3467}, {"s": 197.0, "c": 19647, "p": 0, "n": 19647}, {"s": 198.0, "c": 0, "p": 0, "n": 0}];
+const GEX_EXP = {"V1": {"strikes": [{"s": 146.0, "c": 118980, "p": -1048036, "n": -929056}, {"s": 147.0, "c": 152550, "p": -615647, "n": -463097}, {"s": 148.0, "c": 137086, "p": -539592, "n": -402507}, {"s": 149.0, "c": 220762, "p": -671615, "n": -450853}, {"s": 150.0, "c": 1360400, "p": -3301941, "n": -1941541}, {"s": 151.0, "c": 129299, "p": -964497, "n": -835198}, {"s": 152.0, "c": 1154083, "p": -641567, "n": 512516}, {"s": 153.0, "c": 950546, "p": -1047541, "n": -96995}, {"s": 154.0, "c": 301357, "p": -1099546, "n": -798189}, {"s": 155.0, "c": 1019337, "p": -2234864, "n": -1215527}, {"s": 156.0, "c": 1794192, "p": -2015697, "n": -221505}, {"s": 157.0, "c": 312474, "p": -1470464, "n": -1157991}, {"s": 158.0, "c": 466509, "p": -4760298, "n": -4293789}, {"s": 159.0, "c": 568154, "p": -2419552, "n": -1851398}, {"s": 160.0, "c": 2834964, "p": -5035460, "n": -2200496}, {"s": 161.0, "c": 1044541, "p": -1312109, "n": -267567}, {"s": 162.0, "c": 1581932, "p": -1261341, "n": 320591}, {"s": 163.0, "c": 2376985, "p": -1797494, "n": 579491}, {"s": 164.0, "c": 1481911, "p": -2304590, "n": -822679}, {"s": 165.0, "c": 3130405, "p": -4137002, "n": -1006597}, {"s": 166.0, "c": 2211970, "p": -1893581, "n": 318390}, {"s": 167.0, "c": 2537211, "p": -1532431, "n": 1004781}, {"s": 168.0, "c": 2008130, "p": -3886522, "n": -1878392}, {"s": 169.0, "c": 2244659, "p": -1995253, "n": 249407}, {"s": 170.0, "c": 11281632, "p": -11281632, "n": 0}, {"s": 171.0, "c": 4343428, "p": -3931649, "n": 411780}, {"s": 172.0, "c": 5096876, "p": -2946982, "n": 2149894}, {"s": 173.0, "c": 4807901, "p": -2790250, "n": 2017651}, {"s": 174.0, "c": 4000852, "p": -1579428, "n": 2421423}, {"s": 175.0, "c": 27103432, "p": -21682745, "n": 5420686}, {"s": 176.0, "c": 3616451, "p": -987280, "n": 2629170}, {"s": 177.0, "c": 5097922, "p": -1692300, "n": 3405622}, {"s": 178.0, "c": 5007503, "p": -2514098, "n": 2493406}, {"s": 179.0, "c": 4020003, "p": -561990, "n": 3458013}, {"s": 180.0, "c": 4925395, "p": -4925395, "n": 0}, {"s": 181.0, "c": 2224683, "p": -664516, "n": 1560167}, {"s": 182.0, "c": 4677750, "p": -2114343, "n": 2563407}, {"s": 183.0, "c": 4540169, "p": -1738885, "n": 2801284}, {"s": 184.0, "c": 4283718, "p": -515103, "n": 3768615}, {"s": 185.0, "c": 4237491, "p": -2754369, "n": 1483122}, {"s": 186.0, "c": 2734640, "p": -1586665, "n": 1147975}], "net": 19884013, "flip": null, "dom_s": 175.0, "dom_n": 5420686, "regime": "Indisponível", "iv_coverage": 0.825015922585417, "gamma_coverage": 1.0, "oi_total": 48673000.0}, "V2": {"strikes": [{"s": 142.0, "c": 0, "p": 0, "n": 0}, {"s": 144.0, "c": 0, "p": 0, "n": 0}, {"s": 146.0, "c": 0, "p": 0, "n": 0}, {"s": 148.0, "c": 0, "p": -21848, "n": -21848}, {"s": 150.0, "c": 41, "p": -46557, "n": -46517}, {"s": 151.0, "c": 0, "p": -72037, "n": -72037}, {"s": 152.0, "c": 0, "p": -399535, "n": -399535}, {"s": 153.0, "c": 908, "p": -111688, "n": -110780}, {"s": 154.0, "c": 143, "p": -217488, "n": -217345}, {"s": 155.0, "c": 8805, "p": -484285, "n": -475479}, {"s": 156.0, "c": 0, "p": -3246909, "n": -3246909}, {"s": 157.0, "c": 23114, "p": -374440, "n": -351327}, {"s": 158.0, "c": 31506, "p": -982988, "n": -951482}, {"s": 159.0, "c": 24765, "p": -1609696, "n": -1584932}, {"s": 160.0, "c": 324141, "p": -8845900, "n": -8521759}, {"s": 161.0, "c": 521211, "p": -3801029, "n": -3279818}, {"s": 162.0, "c": 702240, "p": -3556025, "n": -2853785}, {"s": 163.0, "c": 643053, "p": -2826049, "n": -2182996}, {"s": 164.0, "c": 1222213, "p": -14444341, "n": -13222127}, {"s": 165.0, "c": 3814980, "p": -6377864, "n": -2562884}, {"s": 166.0, "c": 3196279, "p": -6272697, "n": -3076418}, {"s": 167.0, "c": 3141302, "p": -2983249, "n": 158053}, {"s": 168.0, "c": 8620047, "p": -5217397, "n": 3402650}, {"s": 169.0, "c": 192805834, "p": -192805834, "n": 0}, {"s": 170.0, "c": 125914014, "p": -125914014, "n": 0}, {"s": 171.0, "c": 109624439, "p": -109624439, "n": 0}, {"s": 172.0, "c": 5490963, "p": -3011920, "n": 2479042}, {"s": 173.0, "c": 2268846, "p": -778433, "n": 1490414}, {"s": 174.0, "c": 3851577, "p": -991270, "n": 2860306}, {"s": 175.0, "c": 4366404, "p": -550929, "n": 3815475}, {"s": 176.0, "c": 1699399, "p": -572336, "n": 1127063}, {"s": 177.0, "c": 692169, "p": -103021, "n": 589149}, {"s": 178.0, "c": 984336, "p": -139314, "n": 845022}, {"s": 179.0, "c": 248966, "p": -4788, "n": 244179}, {"s": 180.0, "c": 583783, "p": -43998, "n": 539785}, {"s": 181.0, "c": 188156, "p": -5723, "n": 182432}, {"s": 182.0, "c": 211324, "p": -36101, "n": 175223}, {"s": 183.0, "c": 29717, "p": -198, "n": 29519}, {"s": 184.0, "c": 32029, "p": -991, "n": 31038}, {"s": 185.0, "c": 23994, "p": -550, "n": 23444}, {"s": 186.0, "c": 19426, "p": -330, "n": 19096}], "net": -25166087, "flip": null, "dom_s": 164.0, "dom_n": -13222127, "regime": "Indisponível", "iv_coverage": 0.9963827459751581, "gamma_coverage": 1.0, "oi_total": 68988796.0}, "V3": {"strikes": [{"s": 146.0, "c": 125474, "p": -895046, "n": -769572}, {"s": 147.0, "c": 155852, "p": -594349, "n": -438498}, {"s": 148.0, "c": 80898, "p": -916289, "n": -835391}, {"s": 149.0, "c": 1056566, "p": -2008681, "n": -952115}, {"s": 150.0, "c": 1966498, "p": -4897879, "n": -2931381}, {"s": 151.0, "c": 463758, "p": -2065034, "n": -1601276}, {"s": 152.0, "c": 509049, "p": -2036197, "n": -1527148}, {"s": 153.0, "c": 638760, "p": -4017361, "n": -3378601}, {"s": 154.0, "c": 665671, "p": -4622717, "n": -3957046}, {"s": 155.0, "c": 3809119, "p": -5283105, "n": -1473986}, {"s": 156.0, "c": 945015, "p": -5943494, "n": -4998478}, {"s": 157.0, "c": 1109452, "p": -4285919, "n": -3176467}, {"s": 158.0, "c": 4053463, "p": -6436143, "n": -2382681}, {"s": 159.0, "c": 2724514, "p": -5101554, "n": -2377040}, {"s": 160.0, "c": 8502498, "p": -17004996, "n": -8502498}, {"s": 161.0, "c": 5277795, "p": -9043769, "n": -3765974}, {"s": 162.0, "c": 6626390, "p": -9548113, "n": -2921722}, {"s": 163.0, "c": 3725360, "p": -9960855, "n": -6235495}, {"s": 164.0, "c": 5495420, "p": -20582098, "n": -15086678}, {"s": 165.0, "c": 10511179, "p": -21022357, "n": -10511179}, {"s": 166.0, "c": 10648759, "p": -10648759, "n": 0}, {"s": 167.0, "c": 7697595, "p": -6523204, "n": 1174390}, {"s": 168.0, "c": 10621243, "p": -21242487, "n": -10621243}, {"s": 169.0, "c": 10456146, "p": -10456146, "n": 0}, {"s": 170.0, "c": 20417001, "p": -20417001, "n": 0}, {"s": 171.0, "c": 19756613, "p": -19756613, "n": 0}, {"s": 172.0, "c": 28396692, "p": -9465564, "n": 18931128}, {"s": 173.0, "c": 8997789, "p": -8997789, "n": 0}, {"s": 174.0, "c": 8474982, "p": -8474982, "n": 0}, {"s": 175.0, "c": 39623291, "p": -31698633, "n": 7924658}, {"s": 176.0, "c": 14693637, "p": -5568888, "n": 9124749}, {"s": 177.0, "c": 13537958, "p": -6768979, "n": 6768979}, {"s": 178.0, "c": 12382278, "p": -6191139, "n": 6191139}, {"s": 179.0, "c": 5585783, "p": -4032936, "n": 1552848}, {"s": 180.0, "c": 25177300, "p": -25177300, "n": 0}, {"s": 181.0, "c": 4485136, "p": -1480095, "n": 3005041}, {"s": 182.0, "c": 3989845, "p": -1978963, "n": 2010882}, {"s": 183.0, "c": 2058292, "p": -1016915, "n": 1041377}, {"s": 184.0, "c": 2880201, "p": -1655428, "n": 1224772}, {"s": 185.0, "c": 5283105, "p": -2641553, "n": 2641553}, {"s": 186.0, "c": 2283842, "p": -913537, "n": 1370305}], "net": -25482647, "flip": null, "dom_s": 172.0, "dom_n": 18931128, "regime": "Indisponível", "iv_coverage": 0.8462290292784568, "gamma_coverage": 1.0, "oi_total": 93106000.0}, "V4": {"strikes": [{"s": 144.0, "c": 158328, "p": -97077, "n": 61251}, {"s": 145.0, "c": 0, "p": -14033, "n": -14033}, {"s": 147.0, "c": 43, "p": -82053, "n": -82010}, {"s": 149.0, "c": 605, "p": -412, "n": 193}, {"s": 150.0, "c": 0, "p": -45402, "n": -45402}, {"s": 151.0, "c": 0, "p": -10319, "n": -10319}, {"s": 152.0, "c": 0, "p": -7760, "n": -7760}, {"s": 153.0, "c": 0, "p": -1782, "n": -1782}, {"s": 154.0, "c": 0, "p": -48153, "n": -48153}, {"s": 155.0, "c": 2377, "p": -174342, "n": -171965}, {"s": 156.0, "c": 0, "p": -189779, "n": -189779}, {"s": 157.0, "c": 0, "p": -1361886, "n": -1361886}, {"s": 158.0, "c": 0, "p": -46612, "n": -46612}, {"s": 159.0, "c": 7, "p": -28287, "n": -28280}, {"s": 160.0, "c": 194594, "p": -134719, "n": 59875}, {"s": 161.0, "c": 3137, "p": -149000, "n": -145863}, {"s": 162.0, "c": 8145, "p": -545701, "n": -537556}, {"s": 163.0, "c": 25260, "p": -176819, "n": -151559}, {"s": 164.0, "c": 51840, "p": -708486, "n": -656646}, {"s": 165.0, "c": 316986, "p": -2306956, "n": -1989970}, {"s": 166.0, "c": 106653, "p": -897660, "n": -791007}, {"s": 167.0, "c": 2199918, "p": -312996, "n": 1886922}, {"s": 168.0, "c": 463593, "p": -641897, "n": -178305}, {"s": 169.0, "c": 2321375, "p": -186064, "n": 2135310}, {"s": 170.0, "c": 453577, "p": -418686, "n": 34891}, {"s": 171.0, "c": 2088037, "p": -470664, "n": 1617373}, {"s": 172.0, "c": 407184, "p": -116338, "n": 290846}, {"s": 173.0, "c": 266054, "p": -298303, "n": -32249}, {"s": 174.0, "c": 85355, "p": -3554, "n": 81801}, {"s": 175.0, "c": 414504, "p": -266467, "n": 148037}, {"s": 176.0, "c": 993224, "p": -3205, "n": 990019}, {"s": 177.0, "c": 1658070, "p": -179791, "n": 1478279}, {"s": 178.0, "c": 194484, "p": -1261, "n": 193223}, {"s": 179.0, "c": 234438, "p": -5861, "n": 228577}, {"s": 180.0, "c": 87171, "p": 0, "n": 87171}, {"s": 181.0, "c": 511361, "p": 0, "n": 511361}, {"s": 182.0, "c": 358068, "p": 0, "n": 358068}, {"s": 183.0, "c": 473416, "p": -853, "n": 472563}, {"s": 184.0, "c": 116393, "p": 0, "n": 116393}, {"s": 185.0, "c": 267677, "p": 0, "n": 267677}, {"s": 186.0, "c": 268118, "p": 0, "n": 268118}], "net": 4796812, "flip": null, "dom_s": 169.0, "dom_n": 2135310, "regime": "Indisponível", "iv_coverage": 0.9165465893456661, "gamma_coverage": 1.0, "oi_total": 3562982.0}, "V5": {"strikes": [{"s": 143.0, "c": 0, "p": 0, "n": 0}, {"s": 145.0, "c": 0, "p": -149688, "n": -149688}, {"s": 147.0, "c": 0, "p": -242, "n": -242}, {"s": 149.0, "c": 0, "p": 0, "n": 0}, {"s": 150.0, "c": 0, "p": 0, "n": 0}, {"s": 151.0, "c": 0, "p": 0, "n": 0}, {"s": 152.0, "c": 0, "p": -339137, "n": -339137}, {"s": 153.0, "c": 0, "p": -108689, "n": -108689}, {"s": 154.0, "c": 0, "p": -70166, "n": -70166}, {"s": 155.0, "c": 0, "p": -50079, "n": -50079}, {"s": 156.0, "c": 0, "p": 0, "n": 0}, {"s": 157.0, "c": 2834, "p": -5668, "n": -2834}, {"s": 158.0, "c": 0, "p": -597, "n": -597}, {"s": 159.0, "c": 906, "p": -62462, "n": -61556}, {"s": 160.0, "c": 261, "p": -299981, "n": -299720}, {"s": 161.0, "c": 657, "p": 0, "n": 657}, {"s": 162.0, "c": 696, "p": -139232, "n": -138536}, {"s": 163.0, "c": 50, "p": -357710, "n": -357660}, {"s": 164.0, "c": 658737, "p": -395242, "n": 263495}, {"s": 165.0, "c": 2608, "p": -334322, "n": -331714}, {"s": 166.0, "c": 1126787, "p": -202822, "n": 923966}, {"s": 167.0, "c": 7539, "p": -346814, "n": -339274}, {"s": 168.0, "c": 219441, "p": -121071, "n": 98370}, {"s": 169.0, "c": 1432492, "p": -75394, "n": 1357098}, {"s": 170.0, "c": 0, "p": 0, "n": 0}, {"s": 171.0, "c": 1098776, "p": -2411, "n": 1096364}, {"s": 173.0, "c": 717016, "p": 0, "n": 717016}, {"s": 175.0, "c": 970771, "p": -4800, "n": 965971}, {"s": 177.0, "c": 351327, "p": -1035, "n": 350291}, {"s": 179.0, "c": 143772, "p": -57509, "n": 86263}, {"s": 181.0, "c": 26003, "p": -2444, "n": 23559}, {"s": 183.0, "c": 2150, "p": 0, "n": 2150}, {"s": 185.0, "c": 4045, "p": -4, "n": 4041}, {"s": 187.0, "c": 3522, "p": 0, "n": 3522}, {"s": 189.0, "c": 35991, "p": 0, "n": 35991}, {"s": 191.0, "c": 0, "p": -240, "n": -240}, {"s": 193.0, "c": 25095, "p": -418, "n": 24677}, {"s": 195.0, "c": 3467, "p": 0, "n": 3467}, {"s": 197.0, "c": 19647, "p": 0, "n": 19647}, {"s": 198.0, "c": 0, "p": 0, "n": 0}], "net": 3726410, "flip": null, "dom_s": 169.0, "dom_n": 1357098, "regime": "Indisponível", "iv_coverage": 0.9797913241637503, "gamma_coverage": 1.0, "oi_total": 1535875.0}, "AGG": {"iv_coverage": 0.8915444758389801, "gamma_coverage": 1.0, "regime": "Indisponível", "missing_expiries": [], "flips": []}};
+const KEYS = ["V1", "V2", "V3", "V4", "V5"];
+const NAMES = ["15 jan Mensal", "11 dez W2", "18 dez Mensal", "23 dez W4", "30 dez W5"];
+const SPOT = parseFloat('165.88');
+let gexCur = 'AGG';
+let gexView = 'summary';
+
+const cc = c => ({red:'var(--negative)', blu:'var(--accent)', grn:'var(--positive)', yel:'var(--warning)', pur:'var(--accent)', org:'var(--warning)', cyn:'var(--cyan)'}[c] || 'var(--accent)');
+const pc = n => n == null ? 'neut' : n >= 0 ? 'pos' : 'neg';
+const nullableSum = values => values.every(value => value != null) ? values.reduce((a, b) => a + b, 0) : null;
+const fI = n => { if(n == null) return '–'; const a = Math.abs(n); return a >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : a >= 1e3 ? (n / 1e3).toFixed(0) + 'k' : String(Math.round(n)); };
+const fG = n => n == null ? '–' : `${n >= 0 ? '+' : '−'}${fI(Math.abs(n))}`;
+const signalRow = (label, value, detail, tone = '') => `<div class="signal-row"><div><strong>${label}</strong><span>${detail}</span></div><div class="signal-value ${tone}">${value}</div></div>`;
+const currentMeta = () => GEX_EXP[gexCur];
+const currentRows = () => gexCur === 'AGG' ? AGG : GEX_EXP[gexCur].strikes;
+
+function renderTabs() {
+  const el = document.getElementById('gexTabs');
+  const tabs = [`<button class="tab ${gexCur === 'AGG' ? 'active' : ''}" data-k="AGG">Agregado</button>`];
+  KEYS.forEach((key, index) => {
+    const exp = EXP.find(item => item.key === key);
+    tabs.push(`<button class="tab ${gexCur === key ? 'active' : ''}" data-k="${key}" style="${gexCur === key ? `border-color:${cc(exp.color)};color:${cc(exp.color)}` : ''}">${NAMES[index]}</button>`);
+  });
+  el.innerHTML = tabs.join('');
+  el.querySelectorAll('.tab').forEach(tab => {
+    tab.onclick = () => {
+      gexCur = tab.dataset.k;
+      renderAll();
+    };
+  });
+}
+
+function renderViewSel() {
+  const el = document.getElementById('viewSel');
+  const views = [{id:'summary', label:'Resumo'}, {id:'detail', label:'Detalhe por strike'}];
+  el.innerHTML = views.map(view => `<button class="view-btn ${gexView === view.id ? 'active' : ''}" data-view="${view.id}">${view.label}</button>`).join('');
+  el.querySelectorAll('.view-btn').forEach(btn => {
+    btn.onclick = () => {
+      gexView = btn.dataset.view;
+      renderAll();
+    };
+  });
+}
+
+function renderScope() {
+  const label = document.getElementById('scopeLabel');
+  const title = document.getElementById('scopeTitle');
+  const desc = document.getElementById('scopeDesc');
+  if (gexCur === 'AGG') {
+    label.textContent = 'Agregado do dia';
+    title.textContent = 'Regime gamma consolidado';
+    desc.textContent = 'Resumo operacional do flip agregado, do strike dominante e da distribuição líquida de GEX.';
+    return;
+  }
+  const exp = EXP.find(item => item.key === gexCur);
+  const g = GEX_EXP[gexCur];
+  const regime = g.regime || 'Indisponível';
+  label.textContent = exp.name;
+  title.textContent = `Leitura de ${exp.name}`;
+  desc.textContent = `${regime} com dominante em K${g.dom_s} e exposição líquida ${fG(g.net)}.`;
+}
+
+function renderKpis() {
+  const el = document.getElementById('gexKpis');
+  if (gexCur === 'AGG') {
+    el.innerHTML = [
+      ['GEX agregado', '−22.2M', 'Exposição líquida consolidada', 'neg', ''],
+      ['Regime', 'Indisponível', 'Leitura do flip agregado', 'neut', ''],
+      ['Flip agregado', '–', 'Referência versus spot 165.88', 'warn', ''],
+      ['Dominante', 'K164', 'Net −29.5M no strike dominante', '', ''],
+      ['Vencimentos', KEYS.length, 'Cobertura agregada do dia', 'cyn', ''],
+    ].map(([label, value, detail, tone, style]) => `<div class="kpi"><div class="label">${label}</div><div class="value ${tone}" style="${style}">${value}</div><div class="detail">${detail}</div></div>`).join('');
+    return;
+  }
+  const exp = EXP.find(item => item.key === gexCur);
+  const g = GEX_EXP[gexCur];
+  const regime = g.regime || 'Indisponível';
+  const regClass = regime === 'Long Gamma' ? 'pos' : regime === 'Short Gamma' ? 'neg' : 'neut';
+  el.innerHTML = [
+    ['Vencimento', exp.name, `Max pain K${exp.mp}`, '', `color:${cc(exp.color)}`],
+    ['Net GEX', fG(g.net), `Dominante K${g.dom_s} (${fG(g.dom_n)})`, pc(g.net), ''],
+    ['Flip', g.flip == null ? '–' : g.flip, regime, 'warn', ''],
+    ['Regime', regime, `Spot ${SPOT.toFixed(2)}`, regClass, ''],
+    ['IV Call ATM', exp.iv_c_atm == null ? 'N/A' : `${exp.iv_c_atm == null ? 'N/A' : exp.iv_c_atm + '%'}`, `Δ ${exp.div_c_atm == null ? 'N/A' : (exp.div_c_atm >= 0 ? '+' : '') + exp.div_c_atm.toFixed(2) + 'pp'}`, pc(exp.div_c_atm), ''],
+  ].map(([label, value, detail, tone, style]) => `<div class="kpi"><div class="label">${label}</div><div class="value ${tone}" style="${style}">${value}</div><div class="detail">${detail}</div></div>`).join('');
+}
+
+function renderBarList(rows) {
+  const maxAbs = Math.max(...rows.map(row => Math.abs(row.n)), 1);
+  return rows.map(row => {
+    const width = Math.max(4, Math.round(Math.abs(row.n) / maxAbs * 100));
+    const tone = row.n >= 0 ? 'pos' : 'neg';
+    return `
+      <div class="bar-item">
+        <div class="bar-top"><strong>K${row.s}</strong><span class="${tone}">${fG(row.n)}</span></div>
+        <div class="bar-track"><div class="bar-fill" style="width:${width}%;background:${row.n >= 0 ? 'var(--positive)' : 'var(--negative)'}"></div></div>
+        <div class="bar-meta">Call ${fG(row.c)} · Put ${fG(row.p)}</div>
+      </div>`;
+  }).join('');
+}
+
+function renderSummary() {
+  const rows = currentRows().filter(row => row.n != null);
+  const topAbs = [...rows].sort((a, b) => Math.abs(b.n) - Math.abs(a.n)).slice(0, 6);
+  const topPositive = [...rows].sort((a, b) => b.n - a.n)[0];
+  const topNegative = [...rows].sort((a, b) => a.n - b.n)[0];
+  const summaryRows = EXP.map(exp => {
+    const g = GEX_EXP[exp.key];
+    return `
+      <tr>
+        <td style="color:${cc(exp.color)}">${exp.name}</td>
+        <td class="${pc(g.net)}">${fG(g.net)}</td>
+        <td>${g.flip == null ? '–' : g.flip}</td>
+        <td>K${g.dom_s}</td>
+        <td>${exp.iv_c_atm == null ? 'N/A' : exp.iv_c_atm + '%'}</td>
+        <td class="${pc(exp.div_c_atm)}">${exp.div_c_atm == null ? 'N/A' : (exp.div_c_atm >= 0 ? '+' : '') + exp.div_c_atm.toFixed(2) + 'pp'}</td>
+        <td>${exp.pcr_oi}</td>
+      </tr>`;
+  }).join('');
+
+  let html = `
+    <div class="layout">
+      <section class="panel">
+        <div class="panel-head">
+          <div><div class="panel-kicker">Resumo</div><h3>Leitura do regime</h3></div>
+          <div class="panel-sub">Use este bloco antes de abrir o detalhe por strike.</div>
+        </div>
+        <div class="signal-list">
+          ${gexCur === 'AGG' ? signalRow('Regime agregado', 'Indisponível', `Flip – versus spot 165.88`, 'neut') : signalRow('Regime do vencimento', GEX_EXP[gexCur].regime || 'Indisponível', `Flip ${GEX_EXP[gexCur].flip == null ? '–' : GEX_EXP[gexCur].flip}`, GEX_EXP[gexCur].regime === 'Long Gamma' ? 'pos' : GEX_EXP[gexCur].regime === 'Short Gamma' ? 'neg' : 'neut')}
+          ${topPositive ? signalRow('Maior GEX positivo', `K${topPositive.s} · ${fG(topPositive.n)}`, `Call ${fG(topPositive.c)} · Put ${fG(topPositive.p)}`, pc(topPositive.n)) : ''}
+          ${topNegative ? signalRow('Maior GEX negativo', `K${topNegative.s} · ${fG(topNegative.n)}`, `Call ${fG(topNegative.c)} · Put ${fG(topNegative.p)}`, pc(topNegative.n)) : ''}
+          ${signalRow('Cobertura das gregas', (100 * (currentMeta().gamma_coverage || 0)).toFixed(1) + '% gamma · ' + (100 * (currentMeta().iv_coverage || 0)).toFixed(1) + '% IV', 'Percentual do OI com dados disponíveis. Exposição parcial não define regime.', '')}
+          ${signalRow('Hipótese de inventário', 'Call + / Put −', 'GEX estimado em R$ por movimento de 1%; posições dos dealers não são observadas.', '')}
+          ${gexCur === 'AGG' && currentMeta().missing_expiries.length ? signalRow('Vencimentos ausentes versus D-1', currentMeta().missing_expiries.join(', '), 'Comparação diária com cobertura diferente.', 'warn') : ''}
+          ${signalRow('Spot monitorado', SPOT.toFixed(2), 'Referência usada na leitura de regime', 'cyn')}
+          ${signalRow('Range útil', 'Todos os strikes–sem corte', 'Janela usada para o mapa de GEX por strike', '')}
+        </div>
+      </section>
+      <section class="panel">
+        <div class="panel-head">
+          <div><div class="panel-kicker">Mapa</div><h3>Strikes dominantes</h3></div>
+          <div class="panel-sub">Os níveis com maior impacto líquido na exposição.</div>
+        </div>
+        <div class="bar-list">${renderBarList(topAbs)}</div>
+      </section>
+    </div>
+    <section class="panel">
+      <div class="panel-head">
+        <div><div class="panel-kicker">Cobertura</div><h3>Resumo por vencimento</h3></div>
+        <div class="panel-sub">Comparação rápida para decidir qual vencimento merece aprofundamento.</div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Vencimento</th><th>Net GEX</th><th>Flip</th><th>Dominante</th><th>IV C ATM</th><th>ΔIV C</th><th>PCR OI</th></tr></thead>
+          <tbody>${summaryRows}</tbody>
+        </table>
+      </div>
+    </section>`;
+
+  document.getElementById('gexSummary').innerHTML = html;
+}
+
+function renderDetail() {
+  const rows = [...currentRows()].sort((a, b) => a.s - b.s);
+  const title = gexCur === 'AGG' ? 'Mapa agregado por strike' : `Mapa por strike — ${EXP.find(item => item.key === gexCur).name}`;
+  const body = rows.map(row => `
+    <tr class="${Math.abs(row.s - SPOT) < 1.5 ? 'focus' : ''}">
+      <td>K${row.s}</td>
+      <td class="${pc(row.c)}">${fG(row.c)}</td>
+      <td class="${pc(row.p)}">${fG(row.p)}</td>
+      <td class="${pc(row.n)}">${fG(row.n)}</td>
+      <td>${Math.abs(row.s - SPOT).toFixed(1)}</td>
+    </tr>`).join('');
+  document.getElementById('gexDetail').innerHTML = `
+    <section class="panel">
+      <div class="panel-head">
+        <div><div class="panel-kicker">Detalhe</div><h3>${title}</h3></div>
+        <div class="panel-sub">Tabela completa por strike disponível sob demanda.</div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Strike</th><th>Call GEX</th><th>Put GEX</th><th>Net</th><th>Distância do spot</th></tr></thead>
+          <tbody>${body}</tbody>
+        </table>
+      </div>
+    </section>`;
+}
+
+function showView() {
+  document.querySelectorAll('.view-panel').forEach(panel => panel.classList.remove('active'));
+  document.getElementById(gexView === 'summary' ? 'gexSummary' : 'gexDetail').classList.add('active');
+}
+
+function renderAll() {
+  renderScope();
+  renderTabs();
+  renderViewSel();
+  renderKpis();
+  renderSummary();
+  renderDetail();
+  showView();
+}
+
+renderAll();
+</script>
+</body>
+</html>
