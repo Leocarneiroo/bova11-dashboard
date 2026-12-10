@@ -259,17 +259,41 @@ def build_report(a1, a2, path):
     w('')
     w('## 7. Leitura')
     w('')
+    cex1, cex2 = a1['total'].get('cex', 0.0), a2['total'].get('cex', 0.0)
+    if cex1 and cex2 and cex1 * cex2 > 0:
+        if abs(cex2) > abs(cex1):
+            cex_change = 'ficou %.1f× mais intenso' % (abs(cex2 / cex1))
+        else:
+            cex_change = 'recuou para %.0f%% do valor anterior' % (100 * abs(cex2 / cex1))
+    else:
+        cex_change = 'passou de %s para %s' % (mil(cex1), mil(cex2))
+    front = max(a2['by_exp'], key=lambda lab: abs(a2['by_exp'][lab].get('cex', 0.0)))
+    front_share = 0.0
+    if cex2:
+        front_share = 100 * abs(a2['by_exp'][front].get('cex', 0.0)) / abs(cex2)
+
     w('- Charm, color e vomma se concentram no mesmo miolo **169–171** — o mesmo cluster dos '
-      'max pains (170 do 11 dez; 173 do 18 dez e 15 jan).')
-    w('- O CEX ficou ~2× mais negativo em um dia (de %s para %s), quase todo no 11 dez: '
-      'o decaimento de delta do livro é o efeito de curto prazo mais forte desta semana.' % (
-          mil(a1['total'].get('cex', 0)), mil(a2['total'].get('cex', 0))))
-    w('- Color negativo significa que o gamma cresce até o vencimento: a amplificação de '
-      'movimentos aumenta até sexta, na direção que o mercado andar.')
-    w('- Speed mais que dobrou: o perfil de gamma ao redor do spot está mais pontudo, '
-      'o que amplia movimentos perto de 169–171.')
-    w('- Vomma positivo no miolo: um choque de IV aumenta a exposição a vol exatamente onde '
-      'está o OI grande.')
+      'max pains de curto prazo (170/172).')
+    w('- O CEX %s em um dia (de %s para %s), com %.0f%% no vencimento %s: o decaimento de '
+      'delta do livro é o efeito de curto prazo mais forte.' % (
+          cex_change, mil(cex1), mil(cex2), front_share, front))
+    color2 = a2['total'].get('color', 0.0)
+    if color2 < 0:
+        w('- Color negativo: o gamma **cresce** conforme o vencimento se aproxima, amplificando '
+          'movimentos até a data de exercício.')
+    else:
+        w('- Color positivo: o gamma **diminui** conforme o vencimento se aproxima — a '
+          'amplificação está cedendo, não aumentando.')
+    sp1, sp2 = a1['total'].get('speed', 0.0), a2['total'].get('speed', 0.0)
+    if sp1:
+        w('- Speed %s (de %s para %s): o perfil de gamma ao redor do spot está %s.' % (
+            'mais que dobrou' if abs(sp2) > 2 * abs(sp1) else 'variou',
+            sci(sp1), sci(sp2),
+            'mais pontudo' if abs(sp2) > abs(sp1) else 'menos pontudo'))
+    vom2 = a2['total'].get('vomma', 0.0)
+    w('- Vomma %s no miolo: um choque de IV %s a exposição a vol onde está o OI grande.' % (
+        'positivo' if vom2 > 0 else 'negativo',
+        'aumenta' if vom2 > 0 else 'reduz'))
     w('')
     w('## 8. Limitações')
     w('')
