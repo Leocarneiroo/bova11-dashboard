@@ -117,7 +117,7 @@ def analyse(rows, spot):
     by_exp = defaultdict(lambda: defaultdict(float))
     by_strike = defaultdict(lambda: defaultdict(float))
     total = defaultdict(float)
-    n_legs = n_noiv = 0
+    n_legs = n_noiv = n_noiv_all = 0
 
     for r in rows:
         for side in ('call', 'put'):
@@ -125,6 +125,8 @@ def analyse(rows, spot):
             oi = r.get(side + '_oi') or 0.0
             iv = r.get(side + '_iv')
             oi_all += oi
+            if iv is None:
+                n_noiv_all += 1
             if oi == 0:
                 continue
             if iv is None:
@@ -148,6 +150,7 @@ def analyse(rows, spot):
 
     return {'oi_all': oi_all, 'oi_iv': oi_iv, 'by_exp': by_exp, 'by_strike': by_strike,
             'total': total_day, 'n_legs': n_legs, 'n_noiv': n_noiv,
+            'n_noiv_all': n_noiv_all,
             'T': {r['label']: r['T'] for r in rows}}
 
 
@@ -190,7 +193,7 @@ def build_report(a1, a2, path):
     w('')
     w('## 2. Cobertura')
     w('')
-    w('| Sessão | Pernas | Sem IV | OI com IV |')
+    w('| Sessão | Pernas | Sem IV (com OI) | OI com IV |')
     w('|---|---:|---:|---:|')
     for d, a in ((D1, a1), (D2, a2)):
         w('| %s | %d | %.0f%% | %.0f%% (%.0fM de %.0fM) |' % (
@@ -198,8 +201,10 @@ def build_report(a1, a2, path):
             100 * a['oi_iv'] / a['oi_all'] if a['oi_all'] else 0,
             a['oi_iv'] / 1e6, a['oi_all'] / 1e6))
     w('')
-    w('As gregas secundárias só existem para contratos com IV. A perda por pernas é grande, '
-      'mas por OI é pequena: as opções sem IV são as ilíquidas.')
+    w('As gregas secundárias só existem para contratos com IV. Além das pernas com OI sem IV '
+      'na tabela, %.0f%% e %.0f%% de todas as pernas também não têm IV — mas a perda por OI é '
+      'pequena: as opções sem IV são as ilíquidas.' % (
+          100 * a1['n_noiv_all'] / a1['n_legs'], 100 * a2['n_noiv_all'] / a2['n_legs']))
     w('')
     w('## 3. Resumo por sessão (agregado ponderado por OI)')
     w('')

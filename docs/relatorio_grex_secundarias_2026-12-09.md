@@ -21,12 +21,12 @@ Fórmulas em Black-Scholes europeu com `r = q = 0` (a mesma convenção do módu
 
 ## 2. Cobertura
 
-| Sessão | Pernas | Sem IV | OI com IV |
+| Sessão | Pernas | Sem IV (com OI) | OI com IV |
 |---|---:|---:|---:|
 | 08/12 | 410 | 16% | 71% (147M de 207M) |
 | 09/12 | 408 | 16% | 89% (192M de 216M) |
 
-As gregas secundárias só existem para contratos com IV. A perda por pernas é grande, mas por OI é pequena: as opções sem IV são as ilíquidas.
+As gregas secundárias só existem para contratos com IV. Além das pernas com OI sem IV na tabela, 29% e 28% de todas as pernas também não têm IV — mas a perda por OI é pequena: as opções sem IV são as ilíquidas.
 
 ## 3. Resumo por sessão (agregado ponderado por OI)
 
