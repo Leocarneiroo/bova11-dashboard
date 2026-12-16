@@ -419,6 +419,18 @@ def gen_html(all_results, filename, data_d1, data_d, spot_d1, spot_d):
 
     top60 = [r for r in all_r if r['score'] >= 50][:12]
 
+    note_html = ''
+    if total == 0:
+        note_html = (
+            '<div class="sec" style="border-color:#cf222e">'
+            '<h2>⚠️ Trade Score indisponível nesta sessão</h2>'
+            f'<p>O fechamento de D-1 ({data_d1}) não traz delta, gamma e IV '
+            '(arquivo no schema de volume, 11 colunas). Sem esses campos, as variações '
+            'necessárias ao score, ao driver e ao viés institucional não podem ser '
+            'calculadas. Nenhum valor foi estimado ou preenchido.</p>'
+            '</div>'
+        )
+
     def bias_badge(b):
         cls = {
             'SELL_VOL':    'bias-sell-vol',
@@ -544,6 +556,8 @@ tr:hover{{background:var(--bg3)}}
 <div class="hdr"><h1>📊 BOVA11 Trade Score & Institutional Bias</h1>
 <div class="meta">{data_d1} vs {data_d} | Spot: <strong style="color:#38bdf8">{spot_d1:.2f} → {spot_d:.2f}</strong> (Δ{spot_d-spot_d1:+.2f})</div></div>
 
+{note_html}
+
 <div class="sg">
 <div class="sc"><div class="l">Total</div><div class="v" style="color:#7dd3fc">{total}</div></div>
 <div class="sc"><div class="l">SELL VOL</div><div class="v" style="color:#3fb950">{sell_n}</div></div>
@@ -632,6 +646,8 @@ if __name__ == '__main__':
         vol_d1 = parse_vol(vol_fp_d1) if vol_fp_d1 else {}
         vol_d  = parse_vol(vol_fp_d)  if vol_fp_d  else {}
 
+        if fp_d1 and not rows_d1:
+            print(f"  ⚠️  Vencimento '{name}': fechamento D-1 sem gregas (schema de volume); Trade Score indisponível.")
         results = calc_trade_scores(rows_d1, rows_d, vol_d1, vol_d, SPOT_D1, SPOT_D, name, TAG_D1, TAG_D)
         all_results[name] = results
 

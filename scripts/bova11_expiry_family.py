@@ -37,10 +37,21 @@ TICKER_FAMILY_RE = re.compile(
 )
 
 
+def week_from_label(label: str) -> str:
+    """Sufixo semanal declarado no rótulo do arquivo (W1..W5), se houver."""
+    match = re.search(r"\bW([1-5])\b", str(label), re.IGNORECASE)
+    return f"W{match.group(1)}" if match else ""
+
+
 def expected_ticker_family(
     exp_date: str, exp_type: str, option_side: str = "call"
 ) -> Tuple[str, str]:
-    """Retorna código de mês B3 e sufixo semanal esperado."""
+    """Retorna código de mês B3 e sufixo semanal esperado.
+
+    Quando o tipo traz a semana declarada no rótulo ("Semanal W1"), ela manda:
+    o calendário de vencimentos desloca a semana em meses com feriado na
+    primeira sexta (ex.: 8 jan W1), e aí ``ceil(dia/7)`` erraria.
+    """
     if not exp_date:
         return "", ""
     try:
@@ -55,12 +66,13 @@ def expected_ticker_family(
         month_code = chr(ord(month_code) + 12)
 
     if exp_type and exp_type.lower().startswith("semanal"):
-        return month_code, f"W{math.ceil(exp.day / 7)}"
+        declared = week_from_label(exp_type)
+        return month_code, declared or f"W{math.ceil(exp.day / 7)}"
     return month_code, "MENSAL"
 
 
 def expiry_from_label(label: str) -> Tuple[str, str]:
-    """Deriva data-base e tipo do rótulo; semana vem do dia real do vencimento."""
+    """Deriva data-base e tipo do rótulo; a semana declarada prevalece."""
     match = re.search(r"(\d{1,2})\s+([a-z]{3})", str(label).lower())
     if not match:
         return "", ""
@@ -75,7 +87,8 @@ def expiry_from_label(label: str) -> Tuple[str, str]:
         exp_date = datetime(2000, month, day).date().isoformat()
     except ValueError:
         return "", ""
-    exp_type = "Semanal" if re.search(r"\bW[1-5]\b", label, re.IGNORECASE) else "Mensal"
+    week = week_from_label(label)
+    exp_type = f"Semanal {week}" if week else "Mensal"
     return exp_date, exp_type
 
 

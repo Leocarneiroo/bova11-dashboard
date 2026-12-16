@@ -30,8 +30,24 @@ DATA = os.path.join(_ROOT, 'data')
 DOCS = os.path.join(_ROOT, 'docs')
 MESES = {'jan': 1, 'fev': 2, 'mar': 3, 'abr': 4, 'mai': 5, 'jun': 6,
          'jul': 7, 'ago': 8, 'set': 9, 'out': 10, 'nov': 11, 'dez': 12}
+def _session_files(session):
+    for f in os.listdir(DATA):
+        if not is_primary_fechamento_file(f):
+            continue
+        d, m, _ = extract_date_from_filename(f)
+        if not d or not m or dt.date(2026, MESES[m], int(d)) != session:
+            continue
+        yield os.path.join(DATA, f)
+
+
+def _session_has_greeks(session):
+    """Só serve sessão cujo fechamento traz delta/gamma/IV (não a tabela de volume)."""
+    return any(parse_b3_close_csv(path, ref_date=session.isoformat())
+               for path in _session_files(session))
+
+
 def discover_sessions():
-    """As duas sessões mais recentes com CSV em data/ e seus spots."""
+    """As duas sessões mais recentes com fechamento completo (com gregas) e seus spots."""
     import json
 
     found = set()
@@ -44,7 +60,10 @@ def discover_sessions():
     found = sorted(found)
     if len(found) < 2:
         raise SystemExit('preciso de pelo menos duas sessões com CSV em data/')
-    d1, d2 = found[-2], found[-1]
+    complete = [d for d in reversed(found) if _session_has_greeks(d)][:2]
+    if len(complete) < 2:
+        raise SystemExit('preciso de pelo menos duas sessões com gregas em data/')
+    d1, d2 = complete[1], complete[0]
     with open(os.path.join(_ROOT, 'history', 'bova11_spot_history.json'), encoding='utf-8') as f:
         hist = json.load(f)
     spots = {d: hist.get(d.isoformat(), {}).get('spot') for d in (d1, d2)}
@@ -201,10 +220,11 @@ def build_report(a1, a2, path):
             100 * a['oi_iv'] / a['oi_all'] if a['oi_all'] else 0,
             a['oi_iv'] / 1e6, a['oi_all'] / 1e6))
     w('')
-    w('As gregas secundárias só existem para contratos com IV. Além das pernas com OI sem IV '
-      'na tabela, %.0f%% e %.0f%% de todas as pernas também não têm IV — mas a perda por OI é '
-      'pequena: as opções sem IV são as ilíquidas.' % (
-          100 * a1['n_noiv_all'] / a1['n_legs'], 100 * a2['n_noiv_all'] / a2['n_legs']))
+    w('As gregas secundárias só existem para contratos com IV. As pernas sem IV (com ou sem OI) '
+      'são %.0f%% em %s e %.0f%% em %s; a cobertura de OI da tabela mostra o peso que isso tem '
+      'no agregado.' % (
+          100 * a1['n_noiv_all'] / a1['n_legs'], D1.strftime('%d/%m'),
+          100 * a2['n_noiv_all'] / a2['n_legs'], D2.strftime('%d/%m')))
     w('')
     w('## 3. Resumo por sessão (agregado ponderado por OI)')
     w('')
@@ -235,8 +255,15 @@ def build_report(a1, a2, path):
     for lab in sorted(a2['by_exp'], key=lambda x: a2['T'][x]):
         w('| %s | %d | %s |' % (lab, a2['T'][lab], mil(a2['by_exp'][lab]['cex'])))
     w('')
-    w('O charm se concentra no vencimento mais curto porque cresce como 1/√T: o 11 dez '
-      'responde por ~90% do total. Na sexta (T = 0) ele diverge e deixa de ser confiável.')
+    front_exp = max(a2['by_exp'], key=lambda lab: abs(a2['by_exp'][lab].get('cex', 0.0)))
+    front_share_exp = 0.0
+    cex_gross = sum(abs(a2['by_exp'][lab].get('cex', 0.0)) for lab in a2['by_exp'])
+    if cex_gross:
+        front_share_exp = 100 * abs(a2['by_exp'][front_exp].get('cex', 0.0)) / cex_gross
+    w('O maior |CEX| está em **%s** (T = %d dias), com %.0f%% da soma dos módulos por '
+      'vencimento. A magnitude depende do OI com IV de cada série — não só de T — e no '
+      'próprio dia do vencimento (T = 0) o charm diverge e deixa de ser confiável.' % (
+          front_exp, a2['T'][front_exp], front_share_exp))
     w('')
     w('## 5. Top strikes por grega (%s)' % D2.strftime('%d/%m'))
     w('')
@@ -251,11 +278,13 @@ def build_report(a1, a2, path):
             cell = ', '.join('K%g %s' % (k, sci(v)) for k, v in top)
         w('| %s | %s |' % (name, cell))
     w('')
-    w('## 6. Região ATM 162–172 (%s)' % D2.strftime('%d/%m'))
+    spot_ref = int(round(SPOTS[D2]))
+    w('## 6. Região em torno do spot (%d–%d, %s)' % (
+        spot_ref - 8, spot_ref + 8, D2.strftime('%d/%m')))
     w('')
     w('| Strike | CEX | Vomma | Color | Speed |')
     w('|---:|---:|---:|---:|---:|')
-    for k in range(162, 173):
+    for k in range(spot_ref - 8, spot_ref + 9):
         v = a2['by_strike'].get(float(k))
         if not v:
             continue
@@ -274,14 +303,22 @@ def build_report(a1, a2, path):
         cex_change = 'passou de %s para %s' % (mil(cex1), mil(cex2))
     front = max(a2['by_exp'], key=lambda lab: abs(a2['by_exp'][lab].get('cex', 0.0)))
     front_share = 0.0
-    if cex2:
-        front_share = 100 * abs(a2['by_exp'][front].get('cex', 0.0)) / abs(cex2)
+    cex_gross2 = sum(abs(a2['by_exp'][lab].get('cex', 0.0)) for lab in a2['by_exp'])
+    if cex_gross2:
+        front_share = 100 * abs(a2['by_exp'][front].get('cex', 0.0)) / cex_gross2
 
-    w('- Charm, color e vomma se concentram no mesmo miolo **169–171** — o mesmo cluster dos '
-      'max pains de curto prazo (170/172).')
-    w('- O CEX %s em um dia (de %s para %s), com %.0f%% no vencimento %s: o decaimento de '
-      'delta do livro é o efeito de curto prazo mais forte.' % (
-          cex_change, mil(cex1), mil(cex2), front_share, front))
+    top_color = sorted(((k, v.get('color', 0.0)) for k, v in a2['by_strike'].items()),
+                       key=lambda x: -abs(x[1]))[:3]
+    top_charm = sorted(((k, v.get('cex', 0.0)) for k, v in a2['by_strike'].items()),
+                       key=lambda x: -abs(x[1]))[:3]
+    w('- Color (dΓ/dT) se concentra em %s; charm (CEX) em %s — o miolo em volta do spot %.2f.' % (
+        ', '.join('K%g (%s)' % (k, sci(v)) for k, v in top_color),
+        ', '.join('K%g (%s)' % (k, mil(v)) for k, v in top_charm),
+        SPOTS[D2]))
+    w('- O CEX %s entre as sessões (de %s para %s); o maior módulo por vencimento é **%s** '
+      '(%.0f%% da soma dos módulos). Charm é o decaimento de delta do livro por dia e é '
+      'amplificado pelo OI com IV, não apenas pelo prazo.' % (
+          cex_change, mil(cex1), mil(cex2), front, front_share))
     color2 = a2['total'].get('color', 0.0)
     if color2 < 0:
         w('- Color negativo: o gamma **cresce** conforme o vencimento se aproxima, amplificando '

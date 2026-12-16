@@ -10,7 +10,7 @@ Dependência: pandas
 from __future__ import annotations
 
 from bova11_shared import parse_br_number, parse_b3_close_csv
-from bova11_expiry_family import finite_number, deduplicate_option_rows, raw_exposures_by_strike, weighted_atm_iv
+from bova11_expiry_family import finite_number, deduplicate_option_rows, raw_exposures_by_strike, weighted_atm_iv, week_from_label
 
 import json
 import math
@@ -379,7 +379,8 @@ def _discover_expirations(data_dir: Path, ref_tag: str) -> list:
         if not label_raw or label_raw in seen: continue
         seen.add(label_raw)
         exp_date = _resolve_exp_date(label_raw)
-        exp_type = "Mensal" if "mensal" in label_raw else "Semanal"
+        week = week_from_label(label_raw)
+        exp_type = f"Semanal {week}" if week else "Mensal"
         vol_fname = fname.replace(f"({ref_tag}).csv", f"({ref_tag} Volume).csv") \
                         .replace(f"__{ref_tag}_.csv", f"__{ref_tag}_Volume_.csv")
         result.append({"label": _fmt_label(label_raw), "exp_date": exp_date,

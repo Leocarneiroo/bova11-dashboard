@@ -10,7 +10,7 @@ Dependências: pandas, numpy, scipy
 from __future__ import annotations
 
 from bova11_shared import parse_br_number, parse_b3_close_csv
-from bova11_expiry_family import finite_number, deduplicate_option_rows, raw_exposures_by_strike, weighted_atm_iv
+from bova11_expiry_family import finite_number, deduplicate_option_rows, raw_exposures_by_strike, weighted_atm_iv, week_from_label
 import glob, json, math, re, sys
 from dataclasses import dataclass, field
 from datetime import datetime, date
@@ -407,7 +407,8 @@ def _label_from_filename(fname: str) -> str:
 
 
 def _exp_type(label: str) -> str:
-    return "Mensal" if "mensal" in label.lower() else "Semanal"
+    week = week_from_label(label)
+    return f"Semanal {week}" if week else "Mensal"
 
 
 def _fmt_label(raw: str) -> str:
@@ -622,7 +623,7 @@ def build_card(a: FullAnalysis, idx: int) -> str:
       <div class="exp-top">
         <div>
           <h2>{a.label}</h2>
-          <span class="tag {'tw' if a.exp_type=='Semanal' else 'tm'}">{a.exp_type}</span>
+          <span class="tag {'tw' if 'Semanal' in a.exp_type else 'tm'}">{a.exp_type}</span>
           <span class="tag tg">{a.dte} DTE</span>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">

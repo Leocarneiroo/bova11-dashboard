@@ -1173,7 +1173,10 @@ def main():
             
             if records:
                 stats = calc_iv_stats(records, strike_min, strike_max)
-                if stats:
+                has_iv = stats and (
+                    stats['call_iv_mean'] is not None or stats['put_iv_mean'] is not None
+                )
+                if has_iv:
                     update_history(history, date_key, vencimento, stats)
                     vencimentos_processados.add(vencimento)
                     call_str = f"{stats['call_iv_mean']:.2f}" if stats['call_iv_mean'] is not None else "N/A"

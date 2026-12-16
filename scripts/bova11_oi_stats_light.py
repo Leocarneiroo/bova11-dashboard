@@ -25,9 +25,9 @@ from scipy.optimize import curve_fit
 from bova11_shared import parse_br_number, tag_to_iso, parse_b3_close_csv
 
 try:
-    from .bova11_expiry_family import collapse_option_rows_by_strike, filter_expiry_family, expiration_inventory, deduplicate_option_rows
+    from .bova11_expiry_family import collapse_option_rows_by_strike, filter_expiry_family, expiration_inventory, deduplicate_option_rows, week_from_label
 except ImportError:
-    from bova11_expiry_family import collapse_option_rows_by_strike, filter_expiry_family, expiration_inventory, deduplicate_option_rows
+    from bova11_expiry_family import collapse_option_rows_by_strike, filter_expiry_family, expiration_inventory, deduplicate_option_rows, week_from_label
 
 
 # ─────────────────────────────────────────────────────────────
@@ -324,8 +324,9 @@ def _discover_expirations(data_dir: Path, ref_tag: str, ref: Optional[date] = No
     reference = ref.isoformat() if ref else tag_to_iso(ref_tag)
     result = []
     for entry in expiration_inventory(data_dir.resolve(), ref_tag, reference):
+        week = week_from_label(entry["label"])
         result.append({"label": _fmt_label(entry["label"]), "exp_date": entry["exp_date"] or "",
-                       "type": "Mensal" if "mensal" in entry["label"].lower() else "Semanal",
+                       "type": f"Semanal {week}" if week else "Mensal",
                        "file": entry["close"], "vol": entry["volume"]})
     return sorted(result, key=lambda item: item["exp_date"] or "9999-99-99")
 
@@ -457,7 +458,7 @@ def build_exp_html(r: ExpResult, idx: int) -> str:
       <div class="exp-top">
         <div>
           <h2>{r.label}</h2>
-          <span class="tag {'tw' if r.exp_type=='Semanal' else 'tm'}">{r.exp_type}</span>
+          <span class="tag {'tw' if 'Semanal' in r.exp_type else 'tm'}">{r.exp_type}</span>
           <span class="tag tg">{r.dte} DTE</span>
         </div>
         <div class="grade-pill" style="--gc:{grade_color}">
