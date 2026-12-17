@@ -41,9 +41,15 @@ def prune_site(output_dir, keep_sessions: int = KEEP_SESSIONS) -> list:
             path.unlink()
             removed.append(path.name)
 
+    # A ordem mês/dia sozinha apagaria o relatório de janeiro antes de dezembro.
+    index = root / "index.html"
+    active = set(re.findall(r'"file"\s*:\s*"([^"]+)"', index.read_text(encoding="utf-8"))) if index.is_file() else set()
     for family in DATED_FAMILIES:
-        files = sorted(root.glob(f"bova11_{family}_*.html"), key=session_key, reverse=True)
+        files = sorted(root.glob(f"bova11_{family}_*.html"),
+                       key=lambda p: (p.name in active, session_key(p)), reverse=True)
         for path in files[keep_sessions:]:
+            if path.name in active:
+                continue
             path.unlink()
             removed.append(path.name)
 

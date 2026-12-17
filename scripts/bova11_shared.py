@@ -17,6 +17,7 @@ import math
 import os
 import re
 import glob
+import tempfile
 from datetime import datetime
 from typing import Callable, Dict, Optional, Tuple
 
@@ -358,7 +359,23 @@ def upsert_spot_history(
     source: str = "runner_manual",
     timestamp: Optional[str] = None,
 ) -> Dict[str, dict]:
-    history = load_spot_history(path)
+    history = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as source_file:
+            history = json.load(source_file)
+        if not isinstance(history, dict):
+            raise ValueError("Histórico de spot inválido. Arquivo preservado.")
+    if not math.isfinite(spot) or spot <= 0:
+        raise ValueError("Spot deve ser positivo e finito.")
+    previous = history.get(str(ref_date))
+    revisions = []
+    if previous is not None:
+        if not isinstance(previous, dict):
+            raise ValueError(f"Registro inválido em {ref_date}. Arquivo preservado.")
+        if (previous.get("spot"), previous.get("tag"), previous.get("source")) == (spot, ref_tag, source):
+            return history
+        revisions = previous.pop("revisions", [])
+        revisions.append(previous)
     now_iso = timestamp or datetime.now().isoformat(timespec="seconds")
     history[str(ref_date)] = {
         "date": str(ref_date),
@@ -367,7 +384,18 @@ def upsert_spot_history(
         "source": str(source),
         "timestamp": now_iso,
     }
-    save_json(path, history)
+    if revisions:
+        history[str(ref_date)]["revisions"] = revisions
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=folder, delete=False) as tmp:
+        try:
+            json.dump(history, tmp, ensure_ascii=False, indent=2, allow_nan=False)
+            tmp.close()
+            os.replace(tmp.name, path)
+        finally:
+            if os.path.exists(tmp.name):
+                os.unlink(tmp.name)
     return history
 
 
@@ -378,8 +406,7 @@ def get_spot_record(
 ) -> Optional[dict]:
     if ref_date:
         rec = history.get(str(ref_date))
-        if isinstance(rec, dict):
-            return rec
+        return rec if isinstance(rec, dict) else None
 
     if ref_tag:
         tag_norm = normalize_tag(ref_tag)
