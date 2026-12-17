@@ -190,5 +190,6 @@ def generate_daily(data_dir, history_dir, output_dir, ref_date, ref_tag, spot, p
         original = max(candidates, key=lambda r: r["origin"] in ("live", "late"), default=None)
         if original:
             forecast.update(origin=original["origin"], issued_at=original["issued_at"])
-    render_views(output_dir, forecast, scoreboard_rows(results, settled, ref_date))
+    if output_dir is not None:
+        render_views(output_dir, forecast, scoreboard_rows(results, settled, ref_date))
     return forecast

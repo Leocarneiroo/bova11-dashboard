@@ -18,7 +18,7 @@ class DailyIntegrationTests(unittest.TestCase):
     def test_partial_run_cannot_open_old_or_failed_report(self):
         with TemporaryDirectory() as tmp, patch.object(runner, "OUTPUT_DIR", tmp):
             modules = runner.build_dashboard_modules("15dez", "16dez", "15/Dez", "16/Dez")
-            self.assertEqual(len(modules), 15)
+            self.assertEqual(len(modules), 13)
             old = "bova11_skew_history.html"
             (Path(tmp) / old).write_text("antigo")
             removed = "bova11_max_pain.html"
@@ -30,7 +30,7 @@ class DailyIntegrationTests(unittest.TestCase):
                     (Path(tmp) / m["file"]).write_text("novo")
             stale = runner.stale_reports(modules, before, ["bova11_auto.py", "bova11_daily_forecast.py"])
             self.assertCountEqual(stale, [
-                old, removed, "bova11_next.html", "bova11_scoreboard.html",
+                old, removed,
                 "bova11_rankings_pro_15dez_vs_16dez.html", "bova11_gex_pro_15dez_vs_16dez.html",
             ])
 
@@ -99,8 +99,9 @@ class DailyIntegrationTests(unittest.TestCase):
             with patch.object(daily, "prepare_rows", return_value=([row], row, "hash")), \
                     patch.object(daily, "walk_forward", return_value=[row]):
                 for hour, origin in [(14, "pre_close"), (20, "live")]:
-                    result = daily.generate_daily(tmp, tmp, tmp, ref, "16dez", 161.05, 160.3, p,
+                    result = daily.generate_daily(tmp, tmp, None, ref, "16dez", 161.05, 160.3, p,
                                                   now=f"{ref}T{hour}:00:00-03:00")
+                    self.assertFalse(list(Path(tmp).glob("*.html")))
                     self.assertEqual(result["origin"], origin)
                     self.assertIn(f"T{hour}:", result["issued_at"])
 

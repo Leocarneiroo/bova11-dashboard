@@ -17,11 +17,9 @@ import bova11_navigation as nav
 
 EXPECTED_DESTINATIONS = [
     "Hoje",
-    "Próximo pregão",
     "Posições",
     "Exposições",
     "Volatilidade",
-    "Placar",
 ]
 
 BASE_FILES = {
@@ -38,8 +36,6 @@ BASE_FILES = {
     "bova11_quant_institucional.html",
     "bova11_diagnostico_4d.html",
     "bova11_chain_oi_changes.html",
-    "bova11_next.html",
-    "bova11_scoreboard.html",
 }
 
 
@@ -54,8 +50,8 @@ class DashboardModulesTests(unittest.TestCase):
     def setUp(self):
         self.modules = nav.build_dashboard_modules("27mai", "28mai", "27/Mai", "28/Mai")
 
-    def test_returns_15_modules_with_runner_compatible_keys(self):
-        self.assertEqual(len(self.modules), 15)
+    def test_returns_13_modules_with_runner_compatible_keys(self):
+        self.assertEqual(len(self.modules), 13)
         self.assertEqual({module["file"] for module in self.modules}, BASE_FILES)
         for module in self.modules:
             self.assertEqual(
@@ -152,7 +148,7 @@ class IndexGenerationTests(unittest.TestCase):
         self.assertIn("const MODULE_MAP = ", html)
         self.assertIn("const DASHBOARD_VERSION = ", html)
 
-    def test_six_destinations_shortcuts_and_collapsed_menu(self):
+    def test_four_destinations_shortcuts_and_collapsed_menu(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = nav.gerar_index_html(
                 "27mai", "28mai", "27/Mai", "28/Mai", "teste", output_dir=tmpdir
@@ -162,6 +158,8 @@ class IndexGenerationTests(unittest.TestCase):
 
         for destination in EXPECTED_DESTINATIONS:
             self.assertIn(destination, html)
+        for hidden in ("Próximo pregão", "Placar", "bova11_next.html", "bova11_scoreboard.html"):
+            self.assertNotIn(hidden, html)
         self.assertIn('class="shortcut-grid"', html)
         self.assertIn('class="nav-details"', html)
         self.assertIn(">Atalhos<", html)
@@ -203,7 +201,7 @@ class IndexGenerationTests(unittest.TestCase):
         self.assertIn("<dt>Spot</dt>", html)
         self.assertIn("R$ 161,05", html)
         self.assertIn('data-value="161.05"', html)
-        self.assertIn("15 de 15 módulos", html)
+        self.assertIn("13 de 13 módulos", html)
         self.assertIn("17/12/2026 13:26:00", html)
 
     def test_theme_is_single_persistent_and_synced_with_iframe(self):
@@ -257,7 +255,7 @@ class IndexGenerationTests(unittest.TestCase):
             + '|data-file="{}"[^>]*class="module-link[^"]*is-unavailable"'.format(re.escape(blocked))
             + '|data-file="{}"[^>]*aria-disabled="true"'.format(re.escape(blocked)),
         )
-        self.assertIn("14 de 15 módulos", html)
+        self.assertIn("12 de 13 módulos", html)
         self.assertIn("const UNAVAILABLE = ", html)
         self.assertIn(blocked, html.split("const UNAVAILABLE = ", 1)[1].split(";", 1)[0])
         self.assertIn("function showFallback(", html)
@@ -281,7 +279,7 @@ class IndexGenerationTests(unittest.TestCase):
         iframe_tag = re.search(r"<iframe[^>]+>", html).group(0)
         self.assertNotIn("src=", iframe_tag)
         self.assertIn(" hidden", iframe_tag)
-        self.assertIn("0 de 15 módulos", html)
+        self.assertIn("0 de 13 módulos", html)
         self.assertIn("Nenhum módulo disponível", html)
         fallback_tag = re.search(r'<div class="fallback"[^>]*>', html).group(0)
         self.assertNotIn(" hidden", fallback_tag)
@@ -299,7 +297,7 @@ class IndexGenerationTests(unittest.TestCase):
             )
             with open(path, encoding="utf-8") as handle:
                 html = handle.read()
-            self.assertIn("14 de 15 módulos", html)
+            self.assertIn("12 de 13 módulos", html)
             self.assertIn(
                 'src="bova11_insights_27Mai_vs_28Mai.html?v=',
                 html,
@@ -316,7 +314,7 @@ class IndexGenerationTests(unittest.TestCase):
             )
             with open(path, encoding="utf-8") as handle:
                 html = handle.read()
-            self.assertIn("15 de 15 módulos", html)
+            self.assertIn("13 de 13 módulos", html)
 
     def test_mobile_and_accessibility_contract(self):
         with tempfile.TemporaryDirectory() as tmpdir:

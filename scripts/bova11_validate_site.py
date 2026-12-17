@@ -8,8 +8,7 @@ Uso:
 O validador é somente leitura e não publica, não commita e não altera o site.
 Ele confere:
   * a existência de ``index.html`` e de ``const MODULES = [...];``;
-  * a lista com exatamente 15 módulos, incluindo ``bova11_next.html`` e
-    ``bova11_scoreboard.html``, sem duplicatas ou caminhos inseguros;
+  * a lista com exatamente 13 módulos públicos, sem duplicatas ou caminhos inseguros;
   * a existência dos HTMLs de módulos e dos recursos locais referenciados;
   * a data de referência apenas nos arquivos que trazem metadado explícito
     (``<meta name="bova11-ref-date" content="AAAA-MM-DD">`` ou atributos
@@ -32,8 +31,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-EXPECTED_MODULE_COUNT = 15
-REQUIRED_MODULES = ("bova11_next.html", "bova11_scoreboard.html")
+EXPECTED_MODULE_COUNT = 13
+REQUIRED_MODULES = ("bova11_diagnostico_4d.html", "bova11_chain_oi_changes.html")
 
 DATE_META_NAMES = {
     "bova11-ref-date",
@@ -348,7 +347,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Valida a estrutura do site BOVA11 gerado (somente leitura, sem publicação). "
-            "Confere index.html, const MODULES com 15 módulos, arquivos e data quando há metadado explícito."
+            "Confere index.html, const MODULES com 13 módulos, arquivos e data quando há metadado explícito."
         )
     )
     parser.add_argument("--output", required=True, help="Diretório do site gerado (ex.: output)")

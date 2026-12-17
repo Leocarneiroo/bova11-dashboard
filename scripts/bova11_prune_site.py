@@ -36,7 +36,7 @@ def prune_site(output_dir, keep_sessions: int = KEEP_SESSIONS) -> list:
     root = Path(output_dir)
     removed = []
 
-    for pattern in ("_debug_*.html", "*_test*.html"):
+    for pattern in ("_debug_*.html", "*_test*.html", "bova11_next.html", "bova11_scoreboard.html"):
         for path in root.glob(pattern):
             path.unlink()
             removed.append(path.name)

@@ -256,8 +256,6 @@ def stale_reports(modules, before, errors):
             ("bova11_insights_", "bova11_insights_auto"),
             ("bova11_gravity_map", "bova11_gravity"),
             ("bova11_tex_dex_vex_", "bova11_tex_dex_vex"),
-            ("bova11_next.", "bova11_daily_forecast"),
-            ("bova11_scoreboard.", "bova11_daily_forecast"),
         ) if file.startswith(prefix)), Path(file).stem)
         if owner in failed or file not in after or after[file] == before.get(file):
             unavailable.append(file)
@@ -451,7 +449,7 @@ def main():
         from bova11_daily_forecast import generate_daily
         if "bova11_quant_institucional.py" in errors or file_version(prices_path) == prior_prices:
             raise RuntimeError("Quant não atualizou os preços nesta execução. Previsões suspensas.")
-        report = generate_daily(DATA_DIR, HISTORY_DIR, OUTPUT_DIR, ref_date, TAG_D,
+        report = generate_daily(DATA_DIR, HISTORY_DIR, None, ref_date, TAG_D,
                                 SPOT_D, SPOT_D1, prices_path)
         for warning in report["warnings"]:
             print(f"  ⚠️ Próximo pregão — {warning}")

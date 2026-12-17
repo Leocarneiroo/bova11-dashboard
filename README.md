@@ -26,7 +26,7 @@ history/                    JSONs acumulados (não apagar)
 docs/                       documentação, auditorias e frentes de evolução
 ```
 
-O índice reúne 15 páginas em seis áreas. Após os módulos diários, o runner grava os preços do ETF em `history/prices/`, reconstrói o estudo temporal e gera Próximo pregão e Placar. As emissões e realizações ficam em `history/bova11_forecasts.jsonl`. Preserve esse arquivo. A ausência de dados pode levar à abstenção.
+O índice reúne 13 páginas em quatro áreas. Após os módulos diários, o runner grava os preços do ETF em `history/prices/`, reconstrói o estudo temporal e mantém as previsões fora do site público. As emissões e realizações ficam em `history/bova11_forecasts.jsonl`. Preserve esse arquivo. A ausência de dados pode levar à abstenção.
 
 ## Como rodar
 
@@ -46,7 +46,7 @@ python3 scripts/bova11_validate_site.py --output output --ref-date 2026-12-16
 .venv/bin/python scripts/bova11_validate_site.py --output output --ref-date 2026-12-16
 ```
 
-O utilitário confere `index.html`, `const MODULES = [...];`, os 15 módulos (incluindo os dois novos), a existência dos HTMLs e recursos locais referenciados e a data apenas em arquivos que tenham metadado explícito. Arquivos sem metadado são listados como **data não verificada**. Ele não valida cálculos, origem dos dados, JavaScript em execução nem publicação. Detalhes e roteiro em [docs/evolucao/13.md](docs/evolucao/13.md).
+O utilitário confere `index.html`, `const MODULES = [...];`, os 13 módulos públicos, a existência dos HTMLs e recursos locais referenciados e a data apenas em arquivos que tenham metadado explícito. Arquivos sem metadado são listados como **data não verificada**. Ele não valida cálculos, origem dos dados, JavaScript em execução nem publicação. Detalhes e roteiro em [docs/evolucao/13.md](docs/evolucao/13.md).
 
 ### Planilha complementar de opções
 

@@ -3,7 +3,7 @@
 """Navegação unificada do dashboard BOVA11.
 
 Exporta a lista de módulos compatível com o runner e o gerador do
-``index.html`` com seis destinos, atalhos, detalhes, fallback de arquivos
+``index.html`` com quatro destinos, atalhos, detalhes, fallback de arquivos
 indisponíveis, tema único sincronizado com os iframes e layout móvel.
 Somente biblioteca padrão é usada.
 """
@@ -18,20 +18,16 @@ import urllib.parse
 
 DESTINATIONS = (
     "Hoje",
-    "Próximo pregão",
     "Posições",
     "Exposições",
     "Volatilidade",
-    "Placar",
 )
 
 _DESTINATION_IDS = {
     "Hoje": "hoje",
-    "Próximo pregão": "proximo",
     "Posições": "posicoes",
     "Exposições": "exposicoes",
     "Volatilidade": "volatilidade",
-    "Placar": "placar",
 }
 
 def _clean_tag(value):
@@ -39,10 +35,10 @@ def _clean_tag(value):
 
 
 def build_dashboard_modules(tag_d1, tag_d, data_d1, data_d):
-    """Retorna os 15 módulos do dashboard, no formato esperado pelo runner.
+    """Retorna os 13 módulos do dashboard, no formato esperado pelo runner.
 
     Mantém as chaves históricas ``title``, ``file``, ``group``,
-    ``priority``, ``description`` e ``quick``. A ordem segue os seis
+    ``priority``, ``description`` e ``quick``. A ordem segue os quatro
     destinos e a prioridade interna de cada um.
     """
     tag_d1 = _clean_tag(tag_d1)
@@ -68,20 +64,11 @@ def build_dashboard_modules(tag_d1, tag_d, data_d1, data_d):
             "description": "Leitura por vencimento com os dados e a cobertura que sustentam cada conclusão.",
             "quick": True,
         },
-        # Próximo pregão
-        {
-            "title": "Próximo pregão",
-            "file": "bova11_next.html",
-            "group": "Próximo pregão",
-            "priority": 1,
-            "description": "Cenários condicionais, frequência histórica e critérios de abstenção para o próximo pregão.",
-            "quick": True,
-        },
         {
             "title": "Diagnóstico 4D",
             "file": "bova11_diagnostico_4d.html",
-            "group": "Próximo pregão",
-            "priority": 2,
+            "group": "Hoje",
+            "priority": 3,
             "description": "Detalhe de pesquisa com sinais observados, cobertura e frequência histórica por cenário.",
             "quick": False,
         },
@@ -167,15 +154,6 @@ def build_dashboard_modules(tag_d1, tag_d, data_d1, data_d):
             "priority": 2,
             "description": "IV confrontada com volatilidade realizada e tendência, com fonte e último pregão comum.",
             "quick": False,
-        },
-        # Placar
-        {
-            "title": "Placar",
-            "file": "bova11_scoreboard.html",
-            "group": "Placar",
-            "priority": 1,
-            "description": "Resultados realizados, erro, faixa e histórico filtrável, separando reconstruções de emissões.",
-            "quick": True,
         },
     ]
 

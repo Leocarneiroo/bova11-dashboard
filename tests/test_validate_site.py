@@ -15,7 +15,7 @@ for path in (ROOT, SCRIPTS):
 import bova11_validate_site as validator
 
 
-BASE_MODULES = [
+MODULES = [
     "bova11_rankings_pro_15dez_vs_16dez.html",
     "bova11_gex_pro_15dez_vs_16dez.html",
     "bova11_insights_15Dez_vs_16Dez.html",
@@ -30,7 +30,6 @@ BASE_MODULES = [
     "bova11_diagnostico_4d.html",
     "bova11_chain_oi_changes.html",
 ]
-MODULES = BASE_MODULES + ["bova11_next.html", "bova11_scoreboard.html"]
 
 
 def write_site(root, *, ref_date="2026-12-16", modules=None, date_meta=True, create_files=True):
@@ -69,10 +68,10 @@ class ValidateSiteTests(unittest.TestCase):
             result = validator.validate_site(site, "2026-12-16")
 
         self.assertTrue(result.ok, result.errors)
-        self.assertEqual(len(result.modules), 15)
+        self.assertEqual(len(result.modules), 13)
         self.assertEqual(result.errors, [])
         self.assertIn("index.html", result.date_validated)
-        self.assertEqual(len(result.date_validated), 16)
+        self.assertEqual(len(result.date_validated), 14)
         self.assertEqual(result.date_unverified, [])
 
     def test_site_without_date_metadata_passes_but_reports_not_verified(self):
@@ -83,7 +82,7 @@ class ValidateSiteTests(unittest.TestCase):
         self.assertTrue(result.ok, result.errors)
         self.assertEqual(result.date_validated, [])
         self.assertIn("index.html", result.date_unverified)
-        self.assertIn("bova11_next.html", result.date_unverified)
+        self.assertIn("bova11_diagnostico_4d.html", result.date_unverified)
         report = validator.format_report(result)
         self.assertIn("Data não verificada", report)
         self.assertIn("sem metadado explícito", report)
@@ -99,7 +98,7 @@ class ValidateSiteTests(unittest.TestCase):
     def test_malformed_date_metadata_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             site = write_site(tmp, date_meta=False)
-            page = site / "bova11_next.html"
+            page = site / "bova11_diagnostico_4d.html"
             page.write_text(
                 page.read_text(encoding="utf-8").replace(
                     "<body>",
@@ -118,26 +117,26 @@ class ValidateSiteTests(unittest.TestCase):
             result = validator.validate_site(site, "2026-12-16")
 
         self.assertFalse(result.ok)
-        self.assertTrue(any("14" in err and "15" in err for err in result.errors))
+        self.assertTrue(any("12" in err and "13" in err for err in result.errors))
 
-    def test_required_next_and_scoreboard_modules_are_enforced(self):
+    def test_required_public_modules_are_enforced(self):
         with tempfile.TemporaryDirectory() as tmp:
-            modules = [name for name in MODULES if name != "bova11_next.html"]
+            modules = [name for name in MODULES if name != "bova11_diagnostico_4d.html"]
             modules.append("bova11_extra.html")
             site = write_site(tmp, modules=modules)
             result = validator.validate_site(site, "2026-12-16")
 
         self.assertFalse(result.ok)
-        self.assertTrue(any("bova11_next.html" in err for err in result.errors))
+        self.assertTrue(any("bova11_diagnostico_4d.html" in err for err in result.errors))
 
     def test_missing_listed_module_file_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             site = write_site(tmp)
-            (site / "bova11_scoreboard.html").unlink()
+            (site / "bova11_chain_oi_changes.html").unlink()
             result = validator.validate_site(site, "2026-12-16")
 
         self.assertFalse(result.ok)
-        self.assertTrue(any("bova11_scoreboard.html" in err and "não existe" in err for err in result.errors))
+        self.assertTrue(any("bova11_chain_oi_changes.html" in err and "não existe" in err for err in result.errors))
 
     def test_duplicate_module_entry_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
