@@ -3,8 +3,10 @@
 """
 BOVA11 — Diagnóstico 4D (GEX + DEX + VEX + TEX)
 =================================================
-Combina os 4 sinais de exposição de gregos em uma matriz de decisão
-16 cenários com recomendações de estratégia.
+Descreve os 4 sinais agregados de exposição de gregos em uma matriz
+condicional de 16 combinações. A leitura é descritiva: não é previsão
+de direção, probabilidade, força validada nem recomendação automática
+de operações. Unidades, cobertura e limites metodológicos são explícitos.
 
 Uso:
   python3 bova11_diagnostico_4d.py \\
@@ -333,43 +335,68 @@ def fmt_m(value: float) -> str:
 # 4. MATRIZ DE CENÁRIOS
 # ═══════════════════════════════════════════════════════════════
 
-SCENARIOS = {
-    ("SHORT", "POS", "ALTO", "ALTO"):   (1,  "Gamma Squeeze Iminente",  "Compra de Call, Broken Wing Butterfly",   "Venda descoberta, Posições vendidas"),
-    ("SHORT", "POS", "ALTO", "BAIXO"):  (2,  "Rally Explosivo",          "Compra de Call, Compra de Straddle",      "Venda de volatilidade"),
-    ("SHORT", "POS", "BAIXO", "ALTO"):  (3,  "Squeeze Técnico",          "Compra de Call",                          "Compra de volatilidade"),
-    ("SHORT", "POS", "BAIXO", "BAIXO"): (4,  "Alta Técnica",             "Compra de Call",                          "Posições de volatilidade"),
-    ("SHORT", "NEG", "ALTO", "ALTO"):   (5,  "Crash Iminente",           "Compra de Put, Broken Wing Butterfly",    "Posições compradas, Venda de Put"),
-    ("SHORT", "NEG", "ALTO", "BAIXO"):  (6,  "Queda Explosiva",          "Compra de Put, Compra de Straddle",       "Calls, Posições de alta"),
-    ("SHORT", "NEG", "BAIXO", "ALTO"):  (7,  "Correção Rápida",          "Compra de Put",                           "Posições de alta"),
-    ("SHORT", "NEG", "BAIXO", "BAIXO"): (8,  "Correção Lenta",           "Compra de Put",                           "Posições agressivas"),
-    ("LONG",  "POS", "ALTO", "ALTO"):   (9,  "Alta com IV Elevada",      "Box de 3 Pontas, Broken Wing Butterfly",  "Compra de volatilidade, Long Straddles"),
-    ("LONG",  "POS", "ALTO", "BAIXO"):  (10, "Alta Sustentada",          "Box de 3 Pontas, Venda de Put",           "Compra de volatilidade"),
-    ("LONG",  "POS", "BAIXO", "ALTO"):  (11, "Alta Acelerada",           "Venda de Put, Collar de Alta",            "Compra de opções caras"),
-    ("LONG",  "POS", "BAIXO", "BAIXO"): (12, "Tendência de Alta",        "Venda de Put, Venda Coberta",             "Posições de volatilidade"),
-    ("LONG",  "NEG", "ALTO", "ALTO"):   (13, "Correção com IV Elevada",  "Broken Wing Butterfly, Collar de Baixa",  "Posições de alta, Calls descobertas"),
-    ("LONG",  "NEG", "ALTO", "BAIXO"):  (14, "Recuo Controlado",         "Collar de Baixa",                         "Calls"),
-    ("LONG",  "NEG", "BAIXO", "ALTO"):  (15, "Queda Acelerada",          "Collar de Baixa",                         "Posições de alta"),
-    ("LONG",  "NEG", "BAIXO", "BAIXO"): (16, "Tendência de Baixa",       "Collar de Baixa",                         "Posições agressivas"),
-}
+# Matriz descritiva: as chaves de sinal e os números 1..16 são preservados
+# por compatibilidade. Os textos não atribuem direção, força, probabilidade
+# nem sugerem operações.
+_SCENARIO_ORDER = [
+    ("SHORT", "POS", "ALTO", "ALTO"),
+    ("SHORT", "POS", "ALTO", "BAIXO"),
+    ("SHORT", "POS", "BAIXO", "ALTO"),
+    ("SHORT", "POS", "BAIXO", "BAIXO"),
+    ("SHORT", "NEG", "ALTO", "ALTO"),
+    ("SHORT", "NEG", "ALTO", "BAIXO"),
+    ("SHORT", "NEG", "BAIXO", "ALTO"),
+    ("SHORT", "NEG", "BAIXO", "BAIXO"),
+    ("LONG", "POS", "ALTO", "ALTO"),
+    ("LONG", "POS", "ALTO", "BAIXO"),
+    ("LONG", "POS", "BAIXO", "ALTO"),
+    ("LONG", "POS", "BAIXO", "BAIXO"),
+    ("LONG", "NEG", "ALTO", "ALTO"),
+    ("LONG", "NEG", "ALTO", "BAIXO"),
+    ("LONG", "NEG", "BAIXO", "ALTO"),
+    ("LONG", "NEG", "BAIXO", "BAIXO"),
+]
 
-INTERPRETACOES = {
-    1:  "Mercado em short gamma com pressão compradora e alta volatilidade. Dealers amplificam movimentos de alta. Momento de aceleração iminente.",
-    2:  "Condições ideais para rally explosivo. Short gamma com delta positivo e vega elevada. Dealers forçados a comprar conforme preço sobe.",
-    3:  "Pressão compradora em mercado de short gamma com baixa volatilidade implícita. Squeeze técnico provável sem grandes movimentos de IV.",
-    4:  "Alta técnica sustentada. Short gamma com viés comprador, volatilidade controlada. Tendência de alta sem aceleração brusca.",
-    5:  "Mercado em short gamma com forte pressão vendedora e volatilidade elevada. Dealers amplificam queda. Risco de crash sistêmico.",
-    6:  "Queda explosiva esperada. Short gamma com delta negativo e vega elevada. Dealers vendem ativos agravando o movimento de baixa.",
-    7:  "Pressão vendedora em mercado de short gamma com volatilidade controlada. Correção rápida e técnica sem expansão de IV.",
-    8:  "Correção lenta em andamento. Short gamma com viés vendedor e baixa volatilidade. Tendência de baixa gradual.",
-    9:  "Dealers long gamma com pressão compradora e IV elevada. Mercado estabilizado mas com custo alto de opções. Foco em estruturas de spread.",
-    10: "Alta sustentada com dealers long gamma. Volatilidade elevada sugere movimento direcional com amplitude. Estruturas de venda de put favorecem o posicionamento.",
-    11: "Alta acelerada provável. Long gamma com delta positivo e baixa IV. Dealers conseguem hedgear sem amplificar, movimento gradual e consistente.",
-    12: "Tendência de alta clara com IV baixa. Dealers long gamma no controle. Ambiente favorável para estratégias de renda (venda de put, venda coberta).",
-    13: "Correção com volatilidade elevada em mercado long gamma. Dealers absorvem parte do movimento. Estruturas protetoras com spreads são preferíveis.",
-    14: "Recuo controlado. Long gamma com delta negativo e IV baixa. Dealers hedgeiam suavemente. Collar de baixa protege sem custo excessivo.",
-    15: "Queda acelerada em mercado long gamma com pressão vendedora. Movimento consistente mas sem amplificação extrema por parte dos dealers.",
-    16: "Tendência de baixa clara com IV baixa. Long gamma estabiliza o mercado. Collar de baixa é a estrutura mais adequada para proteger posições.",
+SCENARIOS = {}
+INTERPRETACOES = {}
+for _idx, _key in enumerate(_SCENARIO_ORDER, start=1):
+    _sg, _sd, _sv, _st = _key
+    _gex_txt = "GEX positivo" if _sg == "LONG" else "GEX negativo"
+    _dex_txt = "DEX positivo" if _sd == "POS" else "DEX negativo"
+    _vex_txt = "VEX acima do corte" if _sv == "ALTO" else "VEX abaixo do corte"
+    _tex_txt = "TEX acima do corte" if _st == "ALTO" else "TEX abaixo do corte"
+    _label = f"{_gex_txt} · {_dex_txt} · {_vex_txt} · {_tex_txt}"
+    _reading = (
+        f"Sinais observados: {_gex_txt.lower()}, {_dex_txt.lower()}, "
+        f"{_vex_txt.lower()} e {_tex_txt.lower()}. Leitura condicional da "
+        "exposição agregada modelada; não atribui direção, força, probabilidade "
+        "nem posição de participantes."
+    )
+    SCENARIOS[_key] = (
+        _idx,
+        _label,
+        _reading,
+        "Cortes fixos de VEX/TEX; convenção modelada call+/put−, não observada.",
+    )
+    INTERPRETACOES[_idx] = (
+        "Combinação descritiva dos quatro sinais observados nos gregos agregados. "
+        "Não constitui previsão de direção, faixa ou recomendação automática; "
+        "unidades, cobertura e cortes devem ser conferidos antes de qualquer leitura."
+    )
+
+INTERPRETACOES[5] += (
+    " A auditoria de 17/12/2026 registrou esta combinação em 22 de 52 "
+    "reconstruções restritas (15 quedas, 7 altas, nenhuma queda ≥ 2%); "
+    "não há base para tratá-la como alerta de queda extrema."
+)
+
+# Frequência histórica apenas quando documentada; não inventar valores para
+# as demais combinações.
+DOCUMENTED_SCENARIO_FREQUENCY = {
+    5: ("22/52 reconstruções restritas (15 quedas, 7 altas; nenhuma queda ≥ 2%); "
+        "26 alertas na amostra ampla (15 quedas)."),
 }
+DEFAULT_SCENARIO_FREQUENCY = "Não documentada na auditoria de 17/12/2026."
 
 
 def determine_signals(total_gex: float, total_dex: float, total_vex: float, total_tex: float):
@@ -384,7 +411,12 @@ def determine_signals(total_gex: float, total_dex: float, total_vex: float, tota
 
 
 def determine_force(sig_gex, sig_dex, sig_vex, sig_tex) -> str:
-    """Calcula força do sinal baseado na convergência dos 4 gregos."""
+    """Legado mantido por compatibilidade de API; força não é validada nem exibida.
+
+    A auditoria de 17/12/2026 encontrou o máximo dos dois placares em 117 de 117
+    reconstruções restritas. A função só deve voltar à apresentação após
+    validação em dados posteriores.
+    """
     bullish = sum([
         sig_gex == "SHORT",
         sig_dex == "POS",
@@ -1092,6 +1124,106 @@ def render_strategy_suggestions_html(suggestions: list) -> str:
 # 5. GERAÇÃO DO HTML
 # ═══════════════════════════════════════════════════════════════
 
+def _fmt_br(value, decimals: int = 2, signed: bool = False) -> str:
+    """Formata número em pt-BR com vírgula decimal e sinal explícito opcional."""
+    if value is None:
+        return "N/A"
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return "N/A"
+    if not math.isfinite(numeric):
+        return "N/A"
+    if signed and numeric != 0:
+        raw = f"{numeric:+.{decimals}f}"
+    else:
+        raw = f"{numeric:.{decimals}f}"
+    return raw.replace(".", ",")
+
+
+def _fmt_exposure_br(value_m) -> str:
+    """Formata exposição em milhões (entrada) como mi/bi em pt-BR com sinal."""
+    if value_m is None:
+        return "N/A"
+    try:
+        numeric = float(value_m)
+    except (TypeError, ValueError):
+        return "N/A"
+    if not math.isfinite(numeric):
+        return "N/A"
+    if abs(numeric) >= 1000:
+        return f"{_fmt_br(numeric / 1000, 2, True)} bi"
+    return f"{_fmt_br(numeric, 2, True)} mi"
+
+
+def _fmt_pct_br(value) -> str:
+    if value is None:
+        return "N/A"
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return "N/A"
+    if not math.isfinite(numeric):
+        return "N/A"
+    return f"{_fmt_br(numeric * 100, 1, False)}%"
+
+
+def _cumulative_values(values: list) -> list:
+    acc = 0.0
+    out = []
+    for value in values:
+        if value is None or acc is None:
+            acc = None
+            out.append(None)
+        else:
+            acc += float(value)
+            out.append(round(acc, 4))
+    return out
+
+
+def _series_summary(strikes: list, values: list, unit_label: str) -> str:
+    valid = [(strike, value) for strike, value in zip(strikes, values)
+             if value is not None and math.isfinite(float(value))]
+    if not valid:
+        return f"Sem valores válidos para resumir. Unidade: {unit_label}."
+    min_s, min_v = min(valid, key=lambda item: item[1])
+    max_s, max_v = max(valid, key=lambda item: item[1])
+    peak_s, peak_v = max(valid, key=lambda item: abs(item[1]))
+    return (
+        f"{len(valid)} de {len(strikes)} strikes com valor válido. "
+        f"Mínimo {_fmt_br(min_v, 2, True)} em {_fmt_br(min_s, 0)}; "
+        f"máximo {_fmt_br(max_v, 2, True)} em {_fmt_br(max_s, 0)}; "
+        f"maior magnitude {_fmt_br(peak_v, 2, True)} em {_fmt_br(peak_s, 0)}. "
+        f"Unidade: {unit_label}."
+    )
+
+
+def _signal_display(kind: str, value: str) -> str:
+    if value in ("N/A", None, "—"):
+        return "N/A"
+    if kind in ("gex", "dex"):
+        if value in ("LONG", "POS"):
+            return "Positivo (+)"
+        if value in ("SHORT", "NEG"):
+            return "Negativo (−)"
+    if kind in ("vex", "tex"):
+        return "Acima do corte" if value == "ALTO" else "Abaixo do corte"
+    return str(value)
+
+
+def _matrix_badge(kind: str, value: str) -> str:
+    if kind == "gex":
+        cls = "green" if value == "LONG" else "red"
+        text = "Positivo (+)" if value == "LONG" else "Negativo (−)"
+    elif kind == "dex":
+        cls = "green" if value == "POS" else "red"
+        text = "Positivo (+)" if value == "POS" else "Negativo (−)"
+    else:
+        cls = "amber" if value == "ALTO" else "blue"
+        text = "≥ corte" if value == "ALTO" else "< corte"
+    return f'<span class="badge-sm {cls}">{text}</span>'
+
+
 def build_html(
     ref_date: str,
     ref_tag: str,
@@ -1111,871 +1243,941 @@ def build_html(
     per_strike: dict,
     strategy_suggestions: list,
 ) -> str:
+    # Mantido na assinatura por compatibilidade; sugestões automáticas não são
+    # exibidas (Frente 03: leitura descritiva, sem indicação automática).
+    del strategy_suggestions
+
+    try:
+        date_br = datetime.strptime(ref_date, "%Y-%m-%d").strftime("%d/%m/%Y")
+    except (TypeError, ValueError):
+        date_br = str(ref_date)
+
     available = scenario_key in SCENARIOS
-    scenario_num, scenario_name, estrutura, evitar = SCENARIOS.get(
-        scenario_key, ("—", "Diagnóstico indisponível", "N/A — gregos incompletos ou neutros", "N/A"))
-    interpretacao = INTERPRETACOES.get(scenario_num, "")
-    force = determine_force(sig_gex, sig_dex, sig_vex, sig_tex) if available else "N/A"
-    direction = ("ALTA" if sig_dex == "POS" else "QUEDA") if available else "N/A"
-    if not available:
-        interpretacao = "Cobertura incompleta ou exposição neutra: cenário e sugestões operacionais indisponíveis."
-        strategy_suggestions = []
-    missing = per_strike.get("collection_warning", {}).get("missing_expiries", [])
-    empty = per_strike.get("collection_warning", {}).get("empty_expiries", [])
+    if available:
+        scenario_num, scenario_name, _, _ = SCENARIOS[scenario_key]
+        interpretacao = INTERPRETACOES.get(scenario_num, "")
+    else:
+        scenario_num = "—"
+        scenario_name = "Diagnóstico indisponível"
+        interpretacao = (
+            "Cobertura incompleta ou exposição neutra: classificação condicional "
+            "indisponível; não há atribuição de direção, força ou recomendação."
+        )
+
+    collection_warning = per_strike.get("collection_warning") or {}
+    missing = collection_warning.get("missing_expiries") or []
+    empty = collection_warning.get("empty_expiries") or []
+    expired = collection_warning.get("expired_expiries") or []
+
+    def _join_labels(items):
+        return ", ".join(escape(str(item)) for item in items)
+
     if empty:
-        interpretacao += " Vencimentos sem OI válido: " + escape(", ".join(empty)) + "."
+        interpretacao += " Vencimentos sem OI válido: " + _join_labels(empty) + "."
     if missing:
-        interpretacao += " Vencimentos ativos ausentes versus D-1: " + escape(", ".join(missing)) + "."
+        interpretacao += " Vencimentos ativos ausentes versus D-1: " + _join_labels(missing) + "."
+    if expired:
+        interpretacao += " Vencimentos vencidos ignorados: " + _join_labels(expired) + "."
 
-    # Format numbers
-    spot_str  = f"{spot_d:.2f}"
-    gex_str   = fmt_m(total_gex)
-    dex_str   = fmt_m(total_dex)
-    vex_str   = fmt_m(total_vex)
-    tex_str   = fmt_m(total_tex)
-    gfstr     = f"{gamma_flip:.0f}" if gamma_flip else "—"
+    coverage = per_strike.get("coverage") or {}
+    gamma_model_info = per_strike.get("gamma_model") or {}
+    if not isinstance(gamma_model_info, dict):
+        gamma_model_info = {}
+    iv_cov = gamma_model_info.get("iv_coverage")
 
-    # Badge colors
-    gex_color   = "green" if sig_gex == "LONG" else "red"
-    dex_color   = "green" if sig_dex == "POS"  else "red"
-    vex_color   = "amber" if sig_vex == "ALTO" else "blue"
-    tex_color   = "amber" if sig_tex == "ALTO" else "blue"
-    dir_color   = "green" if direction == "ALTA" else "red"
-    force_color = {"FORTE": "green", "MODERADO": "amber", "LEVE": "blue", "N/A": "blue"}[force]
+    spot_str = _fmt_br(spot_d)
+    spot_d1_str = _fmt_br(spot_d1)
+    gex_str = _fmt_exposure_br(total_gex)
+    dex_str = _fmt_exposure_br(total_dex)
+    vex_str = _fmt_exposure_br(total_vex)
+    tex_str = _fmt_exposure_br(total_tex)
 
-    # Stat card color helpers
-    gex_val_cls = "green" if total_gex is not None and total_gex > 0 else "red"
-    dex_val_cls = "green" if total_dex is not None and total_dex > 0 else "red"
+    if gamma_flip is not None:
+        gfstr = _fmt_br(gamma_flip, 2)
+        gf_sub = "Zero da curva GEX modelada"
+        if iv_cov is not None:
+            gf_sub += f" · cobertura de IV {_fmt_pct_br(iv_cov)}"
+    else:
+        gfstr = "N/A"
+        if iv_cov is not None and float(iv_cov) < 1.0:
+            gf_sub = (
+                f"Indisponível: cobertura de IV {_fmt_pct_br(iv_cov)} (requer 100%); "
+                "não preencher com o GEX estático."
+            )
+        else:
+            gf_sub = (
+                "Indisponível: sem cruzamento de sinal na curva GEX modelada; "
+                "não preencher com o GEX estático."
+            )
+
+    gex_badge_cls = "green" if sig_gex == "LONG" else "red" if sig_gex == "SHORT" else "blue"
+    dex_badge_cls = "green" if sig_dex == "POS" else "red" if sig_dex == "NEG" else "blue"
+    vex_badge_cls = "amber" if sig_vex == "ALTO" else "blue"
+    tex_badge_cls = "amber" if sig_tex == "ALTO" else "blue"
+
+    gex_val_cls = "green" if total_gex is not None and total_gex > 0 else "red" if total_gex is not None and total_gex < 0 else "blue"
+    dex_val_cls = "green" if total_dex is not None and total_dex > 0 else "red" if total_dex is not None and total_dex < 0 else "blue"
     vex_val_cls = "amber" if total_vex is not None and abs(total_vex) > VEX_HIGH_THRESHOLD_M else "blue"
     tex_val_cls = "amber" if total_tex is not None and abs(total_tex) > TEX_HIGH_THRESHOLD_M else "blue"
-    coverage = per_strike.get("coverage", {})
-    gex_sub = "N/A" if total_gex is None else "Long Gamma" if total_gex > 0 else "Short Gamma" if total_gex < 0 else "Neutro"
-    dex_sub = "N/A" if total_dex is None else "Pressão Compradora" if total_dex > 0 else "Pressão Vendedora" if total_dex < 0 else "Neutro"
-    vex_sub = "N/A" if total_vex is None else "Exposição Vega Alta" if abs(total_vex) > VEX_HIGH_THRESHOLD_M else "Exposição Vega Baixa"
-    tex_sub = "N/A" if total_tex is None else "Decay Alto" if abs(total_tex) > TEX_HIGH_THRESHOLD_M else "Decay Baixo"
-    gex_sub += f" · Gamma {coverage.get('gamma', 1):.1%}"
-    dex_sub += f" · Delta {coverage.get('delta', 1):.1%}"
-    vex_sub += f" · Vega {coverage.get('vega', 1):.1%}"
-    tex_sub += f" · Theta {coverage.get('theta', 1):.1%}"
 
-    # Pct change
+    if total_gex is None:
+        gex_sub = "Indisponível"
+    else:
+        gex_signal = "positivo" if total_gex > 0 else "negativo" if total_gex < 0 else "neutro"
+        gex_sub = f"Sinal {gex_signal} · cobertura OI {_fmt_pct_br(coverage.get('gamma'))}"
+    if total_dex is None:
+        dex_sub = "Indisponível"
+    else:
+        dex_signal = "positivo" if total_dex > 0 else "negativo" if total_dex < 0 else "neutro"
+        dex_sub = f"Sinal {dex_signal} · cobertura OI {_fmt_pct_br(coverage.get('delta'))}"
+    vex_sub = (
+        "Indisponível" if total_vex is None
+        else f"Σ vega × OI · cobertura OI {_fmt_pct_br(coverage.get('vega'))} · escala do provedor não confirmada"
+    )
+    tex_sub = (
+        "Indisponível" if total_tex is None
+        else f"Σ theta × OI (base diária) · cobertura OI {_fmt_pct_br(coverage.get('theta'))}"
+    )
+
     pct_change = ((spot_d - spot_d1) / spot_d1 * 100) if spot_d1 else 0.0
-    pct_sign   = "+" if pct_change >= 0 else ""
-    pct_color  = "green" if pct_change >= 0 else "red"
-    pct_str    = f"{pct_sign}{pct_change:.2f}%"
+    pct_sign = "+" if pct_change >= 0 else ""
+    pct_color = "green" if pct_change >= 0 else "red"
+    pct_str = f"{pct_sign}{_fmt_br(pct_change, 2)}%"
 
-    # Chart data (JSON)
-    chart_strikes  = json.dumps(per_strike["strikes"])
-    chart_gex_net  = json.dumps([round(v / 1e6, 4) if v is not None else None for v in per_strike["gex_net"]])
-    chart_dex_net  = json.dumps([round(v / 1e6, 4) if v is not None else None for v in per_strike["dex_net"]])
-    chart_vex_net  = json.dumps([round(v / 1e6, 4) if v is not None else None for v in per_strike["vex_net"]])
-    chart_tex_net  = json.dumps([round(v / 1e6, 4) if v is not None else None for v in per_strike["tex_net"]])
-    strategy_suggestions_html = render_strategy_suggestions_html(strategy_suggestions)
+    strikes = list(per_strike.get("strikes") or [])
+    gex_vals_m = [None if v is None else round(v / 1e6, 4) for v in (per_strike.get("gex_net") or [])]
+    dex_vals_m = [None if v is None else round(v / 1e6, 4) for v in (per_strike.get("dex_net") or [])]
+    vex_vals_m = [None if v is None else round(v / 1e6, 4) for v in (per_strike.get("vex_net") or [])]
+    tex_vals_m = [None if v is None else round(v / 1e6, 4) for v in (per_strike.get("tex_net") or [])]
+    tex_cum_m = _cumulative_values(tex_vals_m)
 
-    # Scenario table rows
+    chart_strikes = json.dumps(strikes)
+    chart_gex_net = json.dumps(gex_vals_m)
+    chart_dex_net = json.dumps(dex_vals_m)
+    chart_vex_net = json.dumps(vex_vals_m)
+    chart_tex_net = json.dumps(tex_vals_m)
+
+    gex_summary = _series_summary(strikes, gex_vals_m, "R$ mi por movimento de 1% no spot")
+    dex_summary = _series_summary(strikes, dex_vals_m, "R$ mi em delta financeiro (Δ × OI × spot)")
+    vex_summary = _series_summary(strikes, vex_vals_m, "R$ mi em vega × OI (escala do provedor não confirmada)")
+    tex_summary = _series_summary(strikes, tex_cum_m, "R$ mi acumulado em theta × OI (base diária do arquivo)")
+
     table_rows = ""
-    for key, (num, name, est, ev) in sorted(SCENARIOS.items(), key=lambda x: x[1][0]):
+    for key, (num, name, reading, _note) in sorted(SCENARIOS.items(), key=lambda item: item[1][0]):
         sg, sd, sv, st = key
-        is_active  = key == scenario_key
-        row_class  = ' class="active-row"' if is_active else ""
-        gex_badge  = f'<span class="badge-sm {"green" if sg == "LONG" else "red"}">{sg}</span>'
-        dex_badge  = f'<span class="badge-sm {"green" if sd == "POS"  else "red"}">{sd}</span>'
-        vex_badge  = f'<span class="badge-sm {"amber" if sv == "ALTO" else "blue"}">{sv}</span>'
-        tex_badge  = f'<span class="badge-sm {"amber" if st == "ALTO" else "blue"}">{st}</span>'
-        prefix     = "&#9654; " if is_active else ""
+        is_active = bool(available and key == scenario_key)
+        row_class = ' class="active-row"' if is_active else ""
+        prefix = "Atual: " if is_active else ""
+        frequency = DOCUMENTED_SCENARIO_FREQUENCY.get(num, DEFAULT_SCENARIO_FREQUENCY)
         table_rows += (
             f'<tr{row_class}>'
             f'<td class="mono">#{num}</td>'
-            f'<td>{gex_badge}</td>'
-            f'<td>{dex_badge}</td>'
-            f'<td>{vex_badge}</td>'
-            f'<td>{tex_badge}</td>'
-            f'<td class="scenario-name">{prefix}{name}</td>'
-            f'<td class="small-text">{est}</td>'
-            f'<td class="small-text red-text">{ev}</td>'
+            f'<td>{_matrix_badge("gex", sg)}</td>'
+            f'<td>{_matrix_badge("dex", sd)}</td>'
+            f'<td>{_matrix_badge("vex", sv)}</td>'
+            f'<td>{_matrix_badge("tex", st)}</td>'
+            f'<td class="scenario-name">{prefix}{escape(name)}</td>'
+            f'<td class="small-text">{escape(reading)}</td>'
+            f'<td class="small-text">{escape(frequency)}</td>'
             f'</tr>\n'
         )
 
-    # Regime alert content
-    if sig_gex == "SHORT":
-        regime_desc   = "Dealers estão em short gamma — amplificam movimentos do mercado em ambas as direções."
-        regime_change = "Mudança para LONG gamma ocorre quando dealers acumulam posições compradas em gamma, geralmente após grande queda ou expiração de opções."
-    else:
-        regime_desc   = "Dealers estão em long gamma — amortecem movimentos e tendem a estabilizar o mercado."
-        regime_change = "Mudança para SHORT gamma ocorre quando há aumento de OI em calls fora do dinheiro ou aumento de put selling institucional."
+    coverage_items = "".join(
+        f'<div class="coverage-item"><div class="coverage-label">{label}</div>'
+        f'<div class="coverage-value">{_fmt_pct_br(coverage.get(key))}</div></div>'
+        for label, key in (
+            ("Gamma", "gamma"),
+            ("Delta", "delta"),
+            ("Vega", "vega"),
+            ("Theta", "theta"),
+        )
+    )
+    coverage_items += (
+        '<div class="coverage-item"><div class="coverage-label">IV na curva modelada</div>'
+        f'<div class="coverage-value">{"N/A" if iv_cov is None else _fmt_pct_br(iv_cov)}</div></div>'
+    )
 
-    if sig_dex == "POS":
-        pressao = "Pressão <strong>compradora</strong> líquida identificada. DEX positivo indica dealers com viés de compra no spot para hedge."
-    else:
-        pressao = "Pressão <strong>vendedora</strong> líquida identificada. DEX negativo indica dealers com viés de venda no spot para hedge."
+    coverage_notes = []
+    if empty:
+        coverage_notes.append("Vencimentos sem OI válido: " + _join_labels(empty))
+    if missing:
+        coverage_notes.append("Vencimentos ativos ausentes versus D-1: " + _join_labels(missing))
+    if expired:
+        coverage_notes.append("Vencimentos vencidos ignorados: " + _join_labels(expired))
+    if not coverage_notes:
+        coverage_notes.append("Nenhuma ressalva de vencimentos reportada para esta fotografia.")
+    coverage_notes_html = "".join(f"<li>{note}</li>" for note in coverage_notes)
 
-    if not available:
-        regime_desc = "Regime indisponível com gregos incompletos ou exposição neutra."
-        regime_change = "Aguardar cobertura integral para interpretar a matriz 4D."
-        pressao = "Fluxo de hedge não determinado."
+    vex_decimal_text = "N/A" if total_vex is None else _fmt_exposure_br(total_vex * 0.01)
 
-    html = f"""<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>BOVA11 Diagnóstico 4D — {ref_date}</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-<script src="shared.js"></script>
-<style>
+    css = """
   @import url('https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 
-  :root {{
+  :root {
     --bg:#FAFAF8; --bg2:#F2F1EE; --bg3:#E8E7E3; --card:#FFFFFF;
     --border:rgba(0,0,0,0.08); --border2:rgba(0,0,0,0.14);
     --t1:#1A1A18; --t2:#6B6960; --t3:#9C9A91;
     --green:#148A63; --amber:#B8720A; --red:#B33530; --blue:#2E6BBF;
     --font:'Instrument Sans',system-ui,sans-serif;
     --mono:'JetBrains Mono',monospace;
-  }}
-  [data-theme="dark"] {{
+  }
+  [data-theme="dark"] {
     --bg:#0d1117; --bg2:#161b22; --bg3:#21262d; --card:#21262d;
     --border:rgba(255,255,255,0.1); --border2:rgba(255,255,255,0.16);
     --t1:#c9d1d9; --t2:#8b949e; --t3:#636c76;
     --green:#3fb950; --amber:#d29922; --red:#f85149; --blue:#58a6ff;
-  }}
+  }
 
-  *, *::before, *::after {{ box-sizing: border-box; margin: 0; padding: 0; }}
-  body {{
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
     font-family: var(--font);
     background: var(--bg);
     color: var(--t1);
     min-height: 100vh;
-    padding-bottom: 60px;
-  }}
+    padding-bottom: 40px;
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+  canvas, img, svg { max-width: 100%; }
 
-  /* ── Header ── */
-  .page-header {{
+  .page-header {
     background: var(--bg2);
     border-bottom: 1px solid var(--border2);
-    padding: 18px 32px;
+    padding: 14px clamp(12px, 3vw, 32px);
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 12px;
+    gap: 10px;
     position: sticky;
     top: 0;
     z-index: 100;
-  }}
-  .header-left h1 {{
-    font-size: 1.25rem;
+    max-width: 100%;
+  }
+  .header-left { min-width: 0; flex: 1 1 220px; }
+  .header-left h1 {
+    font-size: clamp(1.02rem, 2.4vw, 1.25rem);
     font-weight: 700;
     color: var(--t1);
     letter-spacing: -0.02em;
-  }}
-  .header-left .subtitle {{
-    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+  }
+  .header-left .subtitle {
+    font-size: 0.78rem;
     color: var(--t3);
     font-family: var(--mono);
     margin-top: 2px;
-  }}
-  .theme-btn {{
+    overflow-wrap: anywhere;
+  }
+  .theme-btn {
     background: var(--bg3);
     border: 1px solid var(--border2);
     border-radius: 8px;
-    padding: 7px 14px;
+    padding: 8px 12px;
+    min-width: 44px;
+    min-height: 44px;
     font-size: 0.82rem;
     color: var(--t2);
     cursor: pointer;
     font-family: var(--font);
     transition: all 0.2s;
-  }}
-  .theme-btn:hover {{ color: var(--t1); border-color: var(--blue); }}
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .theme-btn:hover { color: var(--t1); border-color: var(--blue); }
+  .theme-btn:focus-visible, summary:focus-visible, .table-scroll:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
 
-  /* ── Container ── */
-  .container {{
+  .container {
+    width: 100%;
     max-width: 1400px;
     margin: 0 auto;
-    padding: 24px 32px;
-  }}
-
-  /* ── Stat strip ── */
-  .stats-strip {{
-    display: grid;
-    grid-template-columns: repeat(6, 1fr);
-    gap: 12px;
-    margin-bottom: 24px;
-  }}
-  @media (max-width: 1100px) {{ .stats-strip {{ grid-template-columns: repeat(3, 1fr); }} }}
-  @media (max-width: 600px)  {{ .stats-strip {{ grid-template-columns: repeat(2, 1fr); }} }}
-
-  .stat-card {{
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 14px 16px;
-  }}
-  .stat-card .label {{
-    font-size: 0.72rem;
-    font-weight: 600;
-    color: var(--t3);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    margin-bottom: 6px;
-  }}
-  .stat-card .value {{
-    font-size: 1.3rem;
-    font-weight: 700;
-    font-family: var(--mono);
-    color: var(--t1);
-    line-height: 1.1;
-  }}
-  .stat-card .value.green {{ color: var(--green); }}
-  .stat-card .value.red   {{ color: var(--red); }}
-  .stat-card .value.amber {{ color: var(--amber); }}
-  .stat-card .value.blue  {{ color: var(--blue); }}
-  .stat-card .sub {{
-    font-size: 0.72rem;
-    color: var(--t3);
-    margin-top: 3px;
-    font-family: var(--mono);
-  }}
-
-  /* ── Main row ── */
-  .main-row {{
-    display: grid;
-    grid-template-columns: 60fr 40fr;
-    gap: 16px;
-    margin-bottom: 20px;
-  }}
-  @media (max-width: 900px) {{ .main-row {{ grid-template-columns: 1fr; }} }}
-
-  /* ── Card ── */
-  .card {{
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 22px 24px;
-  }}
-  .card-title {{
-    font-size: 0.72rem;
-    font-weight: 700;
-    color: var(--t3);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
+    padding: 18px clamp(12px, 3vw, 32px);
+  }
+  .method-note {
+    font-size: 0.82rem;
+    color: var(--t2);
+    line-height: 1.55;
     margin-bottom: 16px;
-  }}
-
-  /* ── Scenario heading ── */
-  .scenario-name-large {{
-    font-size: 1.7rem;
-    font-weight: 800;
-    color: var(--t1);
-    letter-spacing: -0.03em;
-    line-height: 1.1;
-    margin-bottom: 4px;
-  }}
-  .scenario-num {{
-    font-size: 0.8rem;
-    font-family: var(--mono);
-    color: var(--t3);
-    margin-bottom: 20px;
-  }}
-
-  /* ── Signal 2x2 grid ── */
-  .signals-grid {{
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-    margin-bottom: 20px;
-  }}
-  .signal-block {{
+    padding: 10px 12px;
     background: var(--bg2);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 10px 14px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }}
-  .signal-label {{
-    font-size: 0.72rem;
-    font-weight: 700;
-    color: var(--t3);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-  }}
+  }
 
-  /* ── Badges ── */
-  .badge {{
-    display: inline-block;
-    padding: 4px 12px;
-    border-radius: 20px;
-    font-size: 0.78rem;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    font-family: var(--mono);
-  }}
-  .badge.green {{ background: rgba(63,185,80,0.15);  color: var(--green); border: 1px solid rgba(63,185,80,0.3); }}
-  .badge.red   {{ background: rgba(248,81,73,0.15);   color: var(--red);   border: 1px solid rgba(248,81,73,0.3); }}
-  .badge.amber {{ background: rgba(210,153,34,0.15);  color: var(--amber); border: 1px solid rgba(210,153,34,0.3); }}
-  .badge.blue  {{ background: rgba(88,166,255,0.15);  color: var(--blue);  border: 1px solid rgba(88,166,255,0.3); }}
-
-  .badge-sm {{
-    display: inline-block;
-    padding: 2px 8px;
-    border-radius: 12px;
-    font-size: 0.7rem;
-    font-weight: 700;
-    font-family: var(--mono);
-  }}
-  .badge-sm.green {{ background: rgba(63,185,80,0.15);  color: var(--green); }}
-  .badge-sm.red   {{ background: rgba(248,81,73,0.15);   color: var(--red); }}
-  .badge-sm.amber {{ background: rgba(210,153,34,0.15);  color: var(--amber); }}
-  .badge-sm.blue  {{ background: rgba(88,166,255,0.15);  color: var(--blue); }}
-
-  /* ── Interpretation ── */
-  .interpretacao {{
-    font-size: 0.9rem;
-    color: var(--t2);
-    line-height: 1.6;
-    margin-bottom: 18px;
-    padding: 12px 14px;
-    background: var(--bg2);
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--blue);
-    border-radius: 8px;
-  }}
-
-  .force-row {{
-    display: flex;
-    gap: 10px;
-    align-items: center;
-    flex-wrap: wrap;
-  }}
-  .label-small {{
-    font-size: 0.74rem;
-    color: var(--t3);
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-  }}
-
-  /* ── Strategies ── */
-  .strategy-section {{ margin-bottom: 16px; }}
-  .strategy-section:last-child {{ margin-bottom: 0; }}
-  .strategy-heading {{
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 8px;
-  }}
-  .strategy-text {{
-    font-size: 0.93rem;
-    color: var(--t1);
-    font-weight: 500;
-    line-height: 1.5;
-  }}
-  .red-text {{ color: var(--red) !important; }}
-
-  /* ── Strike Suggestions ── */
-  .suggestions-grid {{
+  .stats-strip {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-    margin-bottom: 20px;
-  }}
-  @media (max-width: 900px) {{ .suggestions-grid {{ grid-template-columns: 1fr; }} }}
-  .suggest-card {{
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 18px 20px;
-  }}
-  .suggest-top {{
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 12px;
-    margin-bottom: 10px;
-  }}
-  .suggest-name {{
-    font-size: 1rem;
-    font-weight: 700;
-    color: var(--t1);
-  }}
-  .suggest-meta {{
-    font-size: 0.75rem;
-    color: var(--t3);
-    font-family: var(--mono);
-    margin-top: 3px;
-  }}
-  .suggest-model,
-  .suggest-why,
-  .suggest-risk {{
-    font-size: 0.84rem;
-    color: var(--t2);
-    line-height: 1.55;
-  }}
-  .suggest-model {{
-    background: var(--bg2);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 10px 12px;
-    margin-bottom: 12px;
-  }}
-  .suggest-legs {{
-    list-style: none;
-    display: grid;
-    gap: 8px;
-    margin-bottom: 14px;
-  }}
-  .suggest-legs li {{
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    padding: 10px 12px;
-    background: var(--bg2);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-  }}
-  .suggest-legs li strong {{
-    color: var(--t1);
-    font-size: 0.88rem;
-  }}
-  .suggest-legs li span {{
-    color: var(--t3);
-    font-size: 0.76rem;
-    font-family: var(--mono);
-    line-height: 1.5;
-    word-break: break-word;
-  }}
-  .suggest-premium {{
-    font-size: 0.86rem;
-    font-weight: 700;
-    padding: 10px 12px;
-    border-radius: 10px;
-    margin-bottom: 10px;
-    border: 1px solid transparent;
-  }}
-  .suggest-premium.credit {{
-    color: var(--green);
-    background: rgba(63,185,80,0.10);
-    border-color: rgba(63,185,80,0.18);
-  }}
-  .suggest-premium.debit {{
-    color: var(--amber);
-    background: rgba(210,153,34,0.10);
-    border-color: rgba(210,153,34,0.18);
-  }}
-  .suggest-risk {{
-    margin-top: 8px;
-    color: var(--red);
-  }}
+    margin-bottom: 20px;
+  }
+  @media (max-width: 1100px) { .stats-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 600px)  { .stats-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } }
 
-  /* ── Alert card ── */
-  .alert-card {{
+  .stat-card {
     background: var(--card);
     border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 20px 24px;
-    margin-bottom: 20px;
-  }}
-  .alert-grid {{
-    display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
-    gap: 16px;
-    margin-top: 14px;
-  }}
-  @media (max-width: 800px) {{ .alert-grid {{ grid-template-columns: 1fr; }} }}
-  .al-title {{
-    font-size: 0.72rem;
+    border-radius: 12px;
+    padding: 12px clamp(10px, 1.5vw, 16px);
+    min-width: 0;
+  }
+  .stat-card .label {
+    font-size: 0.68rem;
     font-weight: 700;
     color: var(--t3);
     text-transform: uppercase;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.05em;
     margin-bottom: 6px;
-  }}
-  .al-text {{
-    font-size: 0.87rem;
-    color: var(--t2);
-    line-height: 1.55;
-  }}
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+  .stat-card .value {
+    font-size: clamp(0.98rem, 3.2vw, 1.3rem);
+    font-weight: 700;
+    font-family: var(--mono);
+    color: var(--t1);
+    line-height: 1.15;
+    overflow-wrap: anywhere;
+  }
+  .stat-card .value.green { color: var(--green); }
+  .stat-card .value.red   { color: var(--red); }
+  .stat-card .value.amber { color: var(--amber); }
+  .stat-card .value.blue  { color: var(--blue); }
+  .stat-card .sub {
+    font-size: 0.68rem;
+    color: var(--t3);
+    margin-top: 4px;
+    font-family: var(--mono);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
 
-  /* ── Charts 2x2 ── */
-  .charts-grid {{
+  .main-row {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 60fr) minmax(0, 40fr);
     gap: 16px;
-    margin-bottom: 24px;
-  }}
-  @media (max-width: 800px) {{ .charts-grid {{ grid-template-columns: 1fr; }} }}
-  .chart-card {{
+    margin-bottom: 16px;
+  }
+  @media (max-width: 900px) { .main-row { grid-template-columns: minmax(0, 1fr); } }
+
+  .card, .coverage-card, .research-detail {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 14px;
-    padding: 18px 20px;
-  }}
-  .chart-card .chart-title {{
-    font-size: 0.75rem;
+    padding: 18px clamp(12px, 2vw, 24px);
+    min-width: 0;
+  }
+  .card-title {
+    font-size: 0.72rem;
     font-weight: 700;
     color: var(--t3);
     text-transform: uppercase;
     letter-spacing: 0.07em;
-    margin-bottom: 14px;
-  }}
-  .chart-wrap {{ position: relative; height: 200px; }}
+    margin-bottom: 12px;
+  }
 
-  /* ── Matrix table ── */
-  .matrix-card {{
-    background: var(--card);
+  .scenario-name-large {
+    font-size: clamp(1.08rem, 2.6vw, 1.45rem);
+    font-weight: 800;
+    color: var(--t1);
+    letter-spacing: -0.02em;
+    line-height: 1.25;
+    margin-bottom: 4px;
+    overflow-wrap: anywhere;
+  }
+  .scenario-num {
+    font-size: 0.75rem;
+    font-family: var(--mono);
+    color: var(--t3);
+    margin-bottom: 14px;
+    overflow-wrap: anywhere;
+  }
+
+  .signals-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .signal-block {
+    background: var(--bg2);
     border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 20px 24px;
-    overflow-x: auto;
-  }}
-  .matrix-card .card-title {{ margin-bottom: 14px; }}
-  table.matrix {{
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.83rem;
-  }}
-  table.matrix th {{
-    text-align: left;
+    border-radius: 10px;
     padding: 8px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+  .signal-label {
     font-size: 0.7rem;
     font-weight: 700;
     color: var(--t3);
     text-transform: uppercase;
-    letter-spacing: 0.06em;
-    border-bottom: 1px solid var(--border2);
-    white-space: nowrap;
-  }}
-  table.matrix td {{
-    padding: 8px 10px;
-    border-bottom: 1px solid var(--border);
-    vertical-align: middle;
-    color: var(--t2);
-  }}
-  table.matrix tr:last-child td {{ border-bottom: none; }}
-  table.matrix tr.active-row td {{
-    background: rgba(88,166,255,0.07);
-    color: var(--t1);
-  }}
-  table.matrix tr.active-row .scenario-name {{
-    color: var(--blue);
-    font-weight: 700;
-  }}
-  table.matrix .mono {{ font-family: var(--mono); color: var(--t3); font-size: 0.75rem; }}
-  table.matrix .scenario-name {{ font-weight: 600; white-space: nowrap; }}
-  table.matrix .small-text {{ font-size: 0.78rem; max-width: 200px; }}
-  table.matrix tr:hover td {{ background: var(--bg2); }}
-  table.matrix tr.active-row:hover td {{ background: rgba(88,166,255,0.12); }}
+    letter-spacing: 0.05em;
+  }
 
-  /* ── Section title ── */
-  .section-title {{
+  .badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 20px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    font-family: var(--mono);
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .badge.green { background: rgba(63,185,80,0.15);  color: var(--green); border: 1px solid rgba(63,185,80,0.3); }
+  .badge.red   { background: rgba(248,81,73,0.15);   color: var(--red);   border: 1px solid rgba(248,81,73,0.3); }
+  .badge.amber { background: rgba(210,153,34,0.15);  color: var(--amber); border: 1px solid rgba(210,153,34,0.3); }
+  .badge.blue  { background: rgba(88,166,255,0.15);  color: var(--blue);  border: 1px solid rgba(88,166,255,0.3); }
+
+  .badge-sm {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 12px;
+    font-size: 0.68rem;
+    font-weight: 700;
+    font-family: var(--mono);
+    white-space: nowrap;
+  }
+  .badge-sm.green { background: rgba(63,185,80,0.15);  color: var(--green); }
+  .badge-sm.red   { background: rgba(248,81,73,0.15);   color: var(--red); }
+  .badge-sm.amber { background: rgba(210,153,34,0.15);  color: var(--amber); }
+  .badge-sm.blue  { background: rgba(88,166,255,0.15);  color: var(--blue); }
+
+  .interpretacao {
+    font-size: 0.87rem;
+    color: var(--t2);
+    line-height: 1.55;
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--blue);
+    border-radius: 8px;
+    overflow-wrap: anywhere;
+  }
+  .caveat {
+    font-size: 0.8rem;
+    color: var(--t3);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .method-list { display: grid; gap: 10px; }
+  .method-list div { min-width: 0; }
+  .method-list dt {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--t1);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 2px;
+  }
+  .method-list dd {
+    font-size: 0.8rem;
+    color: var(--t2);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .coverage-card { margin-bottom: 16px; }
+  .coverage-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  @media (max-width: 800px) { .coverage-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .coverage-item {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    min-width: 0;
+  }
+  .coverage-label {
+    font-size: 0.67rem;
+    color: var(--t3);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    overflow-wrap: anywhere;
+  }
+  .coverage-value {
+    font-family: var(--mono);
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: var(--t1);
+    margin-top: 2px;
+  }
+  .coverage-notes {
+    list-style: disc;
+    padding-left: 18px;
+    color: var(--t2);
+    font-size: 0.8rem;
+    line-height: 1.5;
+  }
+  .coverage-notes li { overflow-wrap: anywhere; }
+
+  .section-title {
     font-size: 0.72rem;
     font-weight: 700;
     color: var(--t3);
     text-transform: uppercase;
-    letter-spacing: 0.08em;
-    margin-bottom: 12px;
-    margin-top: 28px;
-  }}
-  hr.divider {{
-    border: none;
+    letter-spacing: 0.07em;
+    margin-bottom: 10px;
+    margin-top: 20px;
+  }
+
+  .charts-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 18px;
+  }
+  @media (max-width: 800px) { .charts-grid { grid-template-columns: minmax(0, 1fr); } }
+  .chart-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 14px clamp(12px, 1.5vw, 18px);
+    min-width: 0;
+    overflow: hidden;
+  }
+  .chart-card .chart-title {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--t3);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-bottom: 10px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .chart-wrap {
+    position: relative;
+    height: 200px;
+    width: 100%;
+    min-width: 0;
+  }
+  .chart-wrap canvas { max-width: 100% !important; }
+  .chart-fallback { display: none; }
+  .no-chart .chart-wrap { display: none; }
+  .no-chart .chart-fallback { display: block; }
+  .fallback-title {
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--t3);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-bottom: 4px;
+  }
+  .chart-fallback p {
+    font-size: 0.8rem;
+    line-height: 1.5;
+    color: var(--t2);
+    overflow-wrap: anywhere;
+  }
+
+  .research-detail { padding: 0; }
+  .research-detail summary {
+    min-height: 44px;
+    padding: 12px 16px;
+    cursor: pointer;
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--t1);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    list-style: none;
+  }
+  .research-detail summary::-webkit-details-marker { display: none; }
+  .research-detail summary::before {
+    content: "▸";
+    color: var(--t3);
+    font-size: 0.8rem;
+  }
+  .research-detail[open] summary::before { content: "▾"; }
+  .research-body {
     border-top: 1px solid var(--border);
-    margin: 18px 0;
-  }}
-</style>
+    padding: 14px 16px 16px;
+    min-width: 0;
+  }
+  .research-note {
+    font-size: 0.8rem;
+    color: var(--t2);
+    line-height: 1.5;
+    margin-bottom: 12px;
+    overflow-wrap: anywhere;
+  }
+  .table-scroll {
+    overflow-x: auto;
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  table.matrix {
+    width: 100%;
+    min-width: 820px;
+    border-collapse: collapse;
+    font-size: 0.8rem;
+  }
+  table.matrix th {
+    text-align: left;
+    padding: 8px 10px;
+    font-size: 0.66rem;
+    font-weight: 700;
+    color: var(--t3);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    border-bottom: 1px solid var(--border2);
+    white-space: nowrap;
+  }
+  table.matrix td {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+    color: var(--t2);
+  }
+  table.matrix tr:last-child td { border-bottom: none; }
+  table.matrix tr.active-row td {
+    background: rgba(88,166,255,0.07);
+    color: var(--t1);
+  }
+  table.matrix tr.active-row .scenario-name {
+    color: var(--blue);
+    font-weight: 700;
+  }
+  table.matrix .mono { font-family: var(--mono); color: var(--t3); font-size: 0.72rem; }
+  table.matrix .scenario-name { font-weight: 600; min-width: 180px; white-space: normal; }
+  table.matrix .small-text { font-size: 0.75rem; min-width: 180px; line-height: 1.45; }
+  table.matrix tr:hover td { background: var(--bg2); }
+  table.matrix tr.active-row:hover td { background: rgba(88,166,255,0.12); }
+
+  @media (max-width: 480px) {
+    .signals-grid { grid-template-columns: minmax(0, 1fr); }
+    .coverage-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .card, .coverage-card { padding: 14px 12px; }
+    .signal-block { padding: 8px; }
+  }
+"""
+
+    js = """
+  var ChartReady = function() {
+    return !window.__chartFailed && typeof Chart !== 'undefined';
+  };
+  var _baseToggle = (typeof toggleTheme === 'function') ? toggleTheme : function() {};
+  toggleTheme = function() {
+    _baseToggle();
+    initCharts();
+  };
+
+  var labels = __LABELS__;
+  var gexNet = __GEX__;
+  var dexNet = __DEX__;
+  var vexNet = __VEX__;
+  var texNet = __TEX__;
+
+  function isDark() { return document.documentElement.getAttribute('data-theme') === 'dark'; }
+
+  function palette() {
+    var d = isDark();
+    return {
+      grid:  d ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
+      tick:  d ? '#8b949e' : '#6B6960',
+      green: d ? '#3fb950' : '#148A63',
+      red:   d ? '#f85149' : '#B33530',
+      blue:  d ? '#58a6ff' : '#2E6BBF',
+      amber: d ? '#d29922' : '#B8720A',
+      gold:  d ? '#d29922' : '#B8720A'
+    };
+  }
+
+  var charts = {};
+
+  function makeOpts() {
+    var p = palette();
+    return {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: { duration: 250 },
+      plugins: { legend: { display: false }, tooltip: { mode: 'index', intersect: false } },
+      scales: {
+        x: { ticks: { color: p.tick, font: { size: 10 }, maxRotation: 45, minRotation: 0 }, grid: { color: p.grid } },
+        y: { ticks: { color: p.tick, font: { size: 10 } }, grid: { color: p.grid } }
+      }
+    };
+  }
+
+  function buildChart(id, cfg) {
+    var element = document.getElementById(id);
+    if (!element || !ChartReady()) { return; }
+    if (charts[id]) { charts[id].destroy(); }
+    charts[id] = new Chart(element.getContext('2d'), cfg);
+  }
+
+  function initCharts() {
+    if (!ChartReady()) {
+      document.body.classList.add('no-chart');
+      return;
+    }
+    document.body.classList.remove('no-chart');
+    var p = palette();
+
+    buildChart('chartGex', {
+      type: 'bar',
+      data: { labels: labels, datasets: [{
+        label: 'GEX estático (R$ mi por 1%)',
+        data: gexNet,
+        backgroundColor: gexNet.map(function(v) { return v === null ? 'rgba(140,140,140,0.3)' : (v >= 0 ? 'rgba(20,138,99,0.65)' : 'rgba(179,53,48,0.65)'); }),
+        borderColor: gexNet.map(function(v) { return v === null ? p.tick : (v >= 0 ? p.green : p.red); }),
+        borderWidth: 1
+      }] },
+      options: makeOpts()
+    });
+
+    buildChart('chartDex', {
+      type: 'bar',
+      data: { labels: labels, datasets: [{
+        label: 'DEX estático (R$ mi)',
+        data: dexNet,
+        backgroundColor: dexNet.map(function(v) { return v === null ? 'rgba(140,140,140,0.3)' : (v >= 0 ? 'rgba(20,138,99,0.55)' : 'rgba(179,53,48,0.55)'); }),
+        borderColor: dexNet.map(function(v) { return v === null ? p.tick : (v >= 0 ? p.green : p.red); }),
+        borderWidth: 1
+      }] },
+      options: makeOpts()
+    });
+
+    buildChart('chartVex', {
+      type: 'bar',
+      data: { labels: labels, datasets: [{
+        label: 'VEX (vega × OI, R$ mi; escala não confirmada)',
+        data: vexNet,
+        backgroundColor: vexNet.map(function(v) { return v === null ? 'rgba(140,140,140,0.3)' : (v >= 0 ? 'rgba(46,107,191,0.55)' : 'rgba(184,114,10,0.55)'); }),
+        borderColor: vexNet.map(function(v) { return v === null ? p.tick : (v >= 0 ? p.blue : p.amber); }),
+        borderWidth: 1
+      }] },
+      options: makeOpts()
+    });
+
+    var acc = 0;
+    var texCum = texNet.map(function(v) {
+      if (acc === null || v === null) { acc = null; return null; }
+      acc = acc + v;
+      return Math.round(acc * 100) / 100;
+    });
+    buildChart('chartTex', {
+      type: 'line',
+      data: { labels: labels, datasets: [{
+        label: 'TEX acumulado (R$ mi; theta × OI, base diária)',
+        data: texCum,
+        borderColor: p.gold,
+        backgroundColor: 'rgba(184,114,10,0.12)',
+        borderWidth: 2,
+        pointRadius: 2,
+        fill: true,
+        tension: 0.3
+      }] },
+      options: makeOpts()
+    });
+  }
+
+  if (ChartReady()) {
+    initCharts();
+  } else {
+    document.body.classList.add('no-chart');
+  }
+"""
+    js = (js
+          .replace("__LABELS__", chart_strikes)
+          .replace("__GEX__", chart_gex_net)
+          .replace("__DEX__", chart_dex_net)
+          .replace("__VEX__", chart_vex_net)
+          .replace("__TEX__", chart_tex_net))
+
+    html = f"""<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BOVA11 Diagnóstico 4D — {escape(date_br)}</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js" onerror="window.__chartFailed = true"></script>
+<script src="shared.js"></script>
+<style>{css}</style>
 </head>
 <body>
 
-<!-- ── Header ── -->
 <header class="page-header">
   <div class="header-left">
     <h1>BOVA11 Diagnóstico 4D</h1>
-    <div class="subtitle">GEX &middot; DEX &middot; VEX &middot; TEX &nbsp;|&nbsp; Ref: {ref_date} ({ref_tag})</div>
+    <div class="subtitle">Data-base {escape(date_br)} ({escape(str(ref_tag))}) &middot; Spot D R$ {spot_str} &middot; variação {pct_str} vs D-1 R$ {spot_d1_str}</div>
   </div>
-  <button class="theme-btn" id="theme-btn" onclick="toggleTheme()">◐</button>
+  <button class="theme-btn" id="theme-btn" type="button" onclick="toggleTheme()" aria-label="Alternar tema claro e escuro">◐ Tema</button>
 </header>
 
-<div class="container">
+<main class="container">
 
-  <p class="subtitle">Convenção estimada de dealers: calls + / puts − para GEX; não representa posição observada. GEX: R$/1%; DEX: R$; VEX: R$/ponto de IV; TEX: R$/dia. Cobertura por OI. IV incompleta → flip indisponível.</p>
-  <!-- ── Stat Cards ── -->
+  <p class="method-note">Leitura descritiva e condicional dos sinais agregados, não previsão de direção, força ou probabilidade. Convenção modelada call+/put− (não representa posição observada de participantes); valores em R$ com multiplicador 1. GEX: R$ mi por movimento de 1% no spot. DEX: R$ em delta financeiro. VEX: Σ vega × OI, escala do provedor não confirmada. TEX: Σ theta × OI sob base diária do arquivo.</p>
+
   <div class="stats-strip">
     <div class="stat-card">
       <div class="label">Spot D</div>
       <div class="value mono">R$ {spot_str}</div>
-      <div class="sub" style="color:var(--{pct_color});">{pct_str} vs D-1</div>
+      <div class="sub" style="color:var(--{pct_color});">Variação {pct_str} vs D-1</div>
     </div>
     <div class="stat-card">
       <div class="label">Gamma Flip</div>
       <div class="value mono">{gfstr}</div>
-      <div class="sub">Spot de inversão da curva GEX modelada</div>
+      <div class="sub">{gf_sub}</div>
     </div>
     <div class="stat-card">
-      <div class="label">GEX Total</div>
+      <div class="label">GEX (R$ mi / 1%)</div>
       <div class="value mono {gex_val_cls}">{gex_str}</div>
       <div class="sub">{gex_sub}</div>
     </div>
     <div class="stat-card">
-      <div class="label">DEX Total</div>
+      <div class="label">DEX (R$)</div>
       <div class="value mono {dex_val_cls}">{dex_str}</div>
       <div class="sub">{dex_sub}</div>
     </div>
     <div class="stat-card">
-      <div class="label">VEX Total</div>
+      <div class="label">VEX (vega × OI)</div>
       <div class="value mono {vex_val_cls}">{vex_str}</div>
       <div class="sub">{vex_sub}</div>
     </div>
     <div class="stat-card">
-      <div class="label">TEX Total</div>
+      <div class="label">TEX (theta × OI)</div>
       <div class="value mono {tex_val_cls}">{tex_str}</div>
       <div class="sub">{tex_sub}</div>
     </div>
   </div>
 
-  <!-- ── Main Row: Diagnostic + Strategy ── -->
   <div class="main-row">
 
-    <!-- Diagnostic card -->
-    <div class="card">
-      <div class="card-title">Cenário Identificado</div>
-      <div class="scenario-name-large">{scenario_name}</div>
-      <div class="scenario-num">Cenário #{scenario_num} &mdash; Matriz 4D de 16 Cenários</div>
+    <section class="card" aria-labelledby="scenario-heading">
+      <div class="card-title" id="scenario-heading">Cenário condicional observado</div>
+      <div class="scenario-name-large">{escape(scenario_name)}</div>
+      <div class="scenario-num">Combinação #{escape(str(scenario_num))} da matriz descritiva de 16 sinais</div>
 
       <div class="signals-grid">
         <div class="signal-block">
           <span class="signal-label">GEX</span>
-          <span class="badge {gex_color}">{sig_gex}</span>
+          <span class="badge {gex_badge_cls}">{_signal_display("gex", sig_gex)}</span>
         </div>
         <div class="signal-block">
           <span class="signal-label">DEX</span>
-          <span class="badge {dex_color}">{sig_dex}</span>
+          <span class="badge {dex_badge_cls}">{_signal_display("dex", sig_dex)}</span>
         </div>
         <div class="signal-block">
           <span class="signal-label">VEX</span>
-          <span class="badge {vex_color}">{sig_vex}</span>
+          <span class="badge {vex_badge_cls}">{_signal_display("vex", sig_vex)}</span>
         </div>
         <div class="signal-block">
           <span class="signal-label">TEX</span>
-          <span class="badge {tex_color}">{sig_tex}</span>
+          <span class="badge {tex_badge_cls}">{_signal_display("tex", sig_tex)}</span>
         </div>
       </div>
 
       <div class="interpretacao">{interpretacao}</div>
+      <p class="caveat">Sinais acima são cortes descritivos das somas observadas. Não há direção, força ou probabilidade validadas, nem recomendação automática de operações.</p>
+    </section>
 
-      <div class="force-row">
-        <span class="label-small">Força do Sinal:</span>
-        <span class="badge {force_color}">{force}</span>
-        <span class="label-small" style="margin-left:8px;">Direção Provável:</span>
-        <span class="badge {dir_color}">{direction}</span>
-      </div>
-    </div>
-
-    <!-- Strategy card -->
-    <div class="card">
-      <div class="card-title">Estratégias</div>
-
-      <div class="strategy-section">
-        <div class="strategy-heading">
-          <span class="label-small">Estrutura Ideal</span>
-          <span class="badge green">PRINCIPAL</span>
+    <section class="card" aria-labelledby="method-heading">
+      <div class="card-title" id="method-heading">Método, unidades e limites</div>
+      <dl class="method-list">
+        <div>
+          <dt>GEX estático</dt>
+          <dd>R$ mi por movimento de 1% no spot: 0,01 × spot² × Σ(gamma_call × OI_call − gamma_put × OI_put), multiplicador 1. Convenção modelada call+/put−, não posição observada.</dd>
         </div>
-        <div class="strategy-text">{estrutura}</div>
-      </div>
-
-      <hr class="divider">
-
-      <div class="strategy-section">
-        <div class="strategy-heading">
-          <span class="label-small">O Que Evitar</span>
-          <span class="badge red">RISCO</span>
+        <div>
+          <dt>DEX estático</dt>
+          <dd>R$ em delta financeiro: spot × Σ(delta assinado × OI), multiplicador 1 — não é delta em cotas. O sinal descreve a soma modelada, não uma direção futura.</dd>
         </div>
-        <div class="strategy-text red-text">{evitar}</div>
-      </div>
-    </div>
+        <div>
+          <dt>VEX</dt>
+          <dd>Σ(vega × OI) em unidades do arquivo — vega, não vanna; escala do provedor não confirmada. Se a IV vier em unidade decimal, +1 ponto percentual equivale a 0,01 e a exposição desta fotografia seria {vex_decimal_text}. O corte fixo de {_fmt_br(VEX_HIGH_THRESHOLD_M, 2)} mi na unidade bruta é mantido até confirmação da escala.</dd>
+        </div>
+        <div>
+          <dt>TEX</dt>
+          <dd>Σ(theta × OI) em R$ mi sob a base diária do arquivo, multiplicador 1. O corte fixo de {_fmt_br(TEX_HIGH_THRESHOLD_M, 2)} mi é descritivo e não tem probabilidade validada.</dd>
+        </div>
+        <div>
+          <dt>Gamma flip</dt>
+          <dd>Cruzamento de sinal zero na curva GEX(spot) modelada com IV observada; exige cobertura de IV 100%. É independente do GEX estático e não deve ser preenchido por ele.</dd>
+        </div>
+      </dl>
+    </section>
   </div>
 
-  <!-- ── Alertas ── -->
-  <div class="alert-card">
-    <div class="card-title">Alertas de Mudança de Cenário</div>
-    <div class="alert-grid">
-      <div>
-        <div class="al-title">Regime Atual</div>
-        <div class="al-text">{regime_desc}</div>
-      </div>
-      <div>
-        <div class="al-title">Gatilho de Mudança</div>
-        <div class="al-text">{regime_change}</div>
-      </div>
-      <div>
-        <div class="al-title">Fluxo de Hedge</div>
-        <div class="al-text">{pressao}</div>
-      </div>
-    </div>
-  </div>
+  <section class="coverage-card" aria-labelledby="coverage-heading">
+    <div class="card-title" id="coverage-heading">Cobertura e ressalvas</div>
+    <div class="coverage-grid">{coverage_items}</div>
+    <ul class="coverage-notes">{coverage_notes_html}</ul>
+  </section>
 
-  <!-- ── Charts 2x2 ── -->
-  <div class="section-title">Gráficos Principais</div>
+  <div class="section-title">Séries por strike</div>
   <div class="charts-grid">
     <div class="chart-card">
-      <div class="chart-title">GEX por Strike (M)</div>
-      <div class="chart-wrap"><canvas id="chartGex"></canvas></div>
+      <div class="chart-title">GEX estático por strike — R$ mi por 1% no spot</div>
+      <div class="chart-wrap"><canvas id="chartGex" role="img" aria-label="Gráfico de GEX estático por strike"></canvas></div>
+      <div class="chart-fallback"><div class="fallback-title">Resumo textual</div><p>{escape(gex_summary)}</p></div>
     </div>
     <div class="chart-card">
-      <div class="chart-title">DEX Momentum (M)</div>
-      <div class="chart-wrap"><canvas id="chartDex"></canvas></div>
+      <div class="chart-title">DEX estático por strike — R$ mi (Δ × OI × spot)</div>
+      <div class="chart-wrap"><canvas id="chartDex" role="img" aria-label="Gráfico de DEX estático por strike"></canvas></div>
+      <div class="chart-fallback"><div class="fallback-title">Resumo textual</div><p>{escape(dex_summary)}</p></div>
     </div>
     <div class="chart-card">
-      <div class="chart-title">VEX por Strike (M)</div>
-      <div class="chart-wrap"><canvas id="chartVex"></canvas></div>
+      <div class="chart-title">VEX por strike — R$ mi em vega × OI (escala não confirmada)</div>
+      <div class="chart-wrap"><canvas id="chartVex" role="img" aria-label="Gráfico de VEX por strike"></canvas></div>
+      <div class="chart-fallback"><div class="fallback-title">Resumo textual</div><p>{escape(vex_summary)}</p></div>
     </div>
     <div class="chart-card">
-      <div class="chart-title">TEX Cumulativo (M)</div>
-      <div class="chart-wrap"><canvas id="chartTex"></canvas></div>
+      <div class="chart-title">TEX acumulado por strike — R$ mi (theta × OI, base diária)</div>
+      <div class="chart-wrap"><canvas id="chartTex" role="img" aria-label="Gráfico de TEX acumulado por strike"></canvas></div>
+      <div class="chart-fallback"><div class="fallback-title">Resumo textual</div><p>{escape(tex_summary)}</p></div>
     </div>
   </div>
 
-  <!-- ── Decision Matrix ── -->
-  <div class="section-title">Matriz de Decisão 4D &mdash; 16 Cenários</div>
-  <div class="matrix-card">
-    <table class="matrix">
-      <thead>
-        <tr>
-          <th>#</th>
-          <th>GEX</th>
-          <th>DEX</th>
-          <th>VEX</th>
-          <th>TEX</th>
-          <th>Cenário</th>
-          <th>Estrutura Ideal</th>
-          <th>Evitar</th>
-        </tr>
-      </thead>
-      <tbody>
-        {table_rows}
-      </tbody>
-    </table>
-  </div>
+  <details class="research-detail">
+    <summary>Matriz de pesquisa 4D — 16 combinações (detalhe descritivo)</summary>
+    <div class="research-body">
+      <p class="research-note">Mapa descritivo das 16 combinações dos quatro sinais observados; não é tabela de probabilidades nem recomendação. Cobertura desta fotografia: Gamma {_fmt_pct_br(coverage.get('gamma'))}, Delta {_fmt_pct_br(coverage.get('delta'))}, Vega {_fmt_pct_br(coverage.get('vega'))}, Theta {_fmt_pct_br(coverage.get('theta'))}, IV na curva modelada {'N/A' if iv_cov is None else _fmt_pct_br(iv_cov)}. Frequência histórica só é exibida quando documentada na auditoria de 17/12/2026, que tratou reconstruções restritas e amplas sem validar direção, força ou alerta extremo.</p>
+      <div class="table-scroll" role="region" aria-label="Matriz descritiva 4D" tabindex="0">
+        <table class="matrix">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>GEX</th>
+              <th>DEX</th>
+              <th>VEX</th>
+              <th>TEX</th>
+              <th>Leitura descritiva</th>
+              <th>Frequência histórica documentada</th>
+            </tr>
+          </thead>
+          <tbody>
+            {table_rows}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </details>
 
-  {strategy_suggestions_html}
+</main>
 
-</div><!-- /container -->
-
-<script>
-  // Override toggleTheme to re-render charts on theme change
-  var _baseToggle = toggleTheme;
-  toggleTheme = function() {{
-    _baseToggle();
-    initCharts();
-  }}
-
-  // ── Chart data ──
-  var labels   = {chart_strikes};
-  var gexNet   = {chart_gex_net};
-  var dexNet   = {chart_dex_net};
-  var vexNet   = {chart_vex_net};
-  var texNet   = {chart_tex_net};
-
-  function isDark() {{ return document.documentElement.getAttribute('data-theme') === 'dark'; }}
-
-  function palette() {{
-    var d = isDark();
-    return {{
-      grid:  d ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)',
-      tick:  d ? '#636c76' : '#9C9A91',
-      green: d ? '#3fb950' : '#148A63',
-      red:   d ? '#f85149' : '#B33530',
-      blue:  d ? '#58a6ff' : '#2E6BBF',
-      amber: d ? '#d29922' : '#B8720A',
-      gold:  '#f0c040',
-    }};
-  }}
-
-  var charts = {{}};
-
-  function makeOpts() {{
-    var p = palette();
-    return {{
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: {{ duration: 300 }},
-      plugins: {{ legend: {{ display: false }}, tooltip: {{ mode: 'index', intersect: false }} }},
-      scales: {{
-        x: {{ ticks: {{ color: p.tick, font: {{ size: 10 }} }}, grid: {{ color: p.grid }} }},
-        y: {{ ticks: {{ color: p.tick, font: {{ size: 10 }} }}, grid: {{ color: p.grid }} }}
-      }}
-    }};
-  }}
-
-  function buildChart(id, cfg) {{
-    if (charts[id]) {{ charts[id].destroy(); }}
-    charts[id] = new Chart(document.getElementById(id).getContext('2d'), cfg);
-  }}
-
-  function initCharts() {{
-    var p = palette();
-
-    // GEX
-    buildChart('chartGex', {{
-      type: 'bar',
-      data: {{ labels: labels, datasets: [{{
-        label: 'GEX Net',
-        data: gexNet,
-        backgroundColor: gexNet.map(function(v) {{ return v >= 0 ? 'rgba(63,185,80,0.7)' : 'rgba(248,81,73,0.7)'; }}),
-        borderColor:     gexNet.map(function(v) {{ return v >= 0 ? p.green : p.red; }}),
-        borderWidth: 1
-      }}] }},
-      options: makeOpts()
-    }});
-
-    // DEX
-    buildChart('chartDex', {{
-      type: 'bar',
-      data: {{ labels: labels, datasets: [{{
-        label: 'DEX Net',
-        data: dexNet,
-        backgroundColor: dexNet.map(function(v) {{ return v >= 0 ? 'rgba(63,185,80,0.6)' : 'rgba(248,81,73,0.6)'; }}),
-        borderColor:     dexNet.map(function(v) {{ return v >= 0 ? p.green : p.red; }}),
-        borderWidth: 1
-      }}] }},
-      options: makeOpts()
-    }});
-
-    // VEX
-    buildChart('chartVex', {{
-      type: 'bar',
-      data: {{ labels: labels, datasets: [{{
-        label: 'VEX Net',
-        data: vexNet,
-        backgroundColor: vexNet.map(function(v) {{ return v >= 0 ? 'rgba(88,166,255,0.6)' : 'rgba(210,153,34,0.6)'; }}),
-        borderColor:     vexNet.map(function(v) {{ return v >= 0 ? p.blue : p.amber; }}),
-        borderWidth: 1
-      }}] }},
-      options: makeOpts()
-    }});
-
-    // TEX cumulative line
-    var acc = 0;
-    var texCum = texNet.map(function(v) {{ acc = acc === null || v === null ? null : acc + v; return acc === null ? null : Math.round(acc * 100) / 100; }});
-    buildChart('chartTex', {{
-      type: 'line',
-      data: {{ labels: labels, datasets: [{{
-        label: 'TEX Acumulado',
-        data: texCum,
-        borderColor: p.gold,
-        backgroundColor: 'rgba(240,192,64,0.1)',
-        borderWidth: 2,
-        pointRadius: 2,
-        fill: true,
-        tension: 0.35
-      }}] }},
-      options: makeOpts()
-    }});
-  }}
-
-  initCharts();
-</script>
+<script>{js}</script>
 </body>
 </html>"""
 
@@ -2077,24 +2279,17 @@ def main():
     scenario_key = (sig_gex, sig_dex, sig_vex, sig_tex)
 
     print(f"  Sinais: GEX={sig_gex}  DEX={sig_dex}  VEX={sig_vex}  TEX={sig_tex}")
-    print(f"  Cenario: {SCENARIOS[scenario_key][1] if scenario_key in SCENARIOS else 'N/A — gregos incompletos ou neutros'}")
+    print(f"  Cenario condicional: {SCENARIOS[scenario_key][1] if scenario_key in SCENARIOS else 'N/A — gregos incompletos ou neutros'}")
 
+    # Compatibilidade de API e de teste: a função legada é chamada com estrutura
+    # vazia para não gerar indicações automáticas; nada disso é exibido no HTML.
     strategy_suggestions = generate_strategy_suggestions(
-        estrutura=SCENARIOS[scenario_key][2] if scenario_key in SCENARIOS else "",
+        estrutura="",
         expiries=market_expiries,
         spot=args.spot_d,
         gamma_flip=gamma_flip,
         sig_dex=sig_dex,
     )
-
-    if strategy_suggestions:
-        print("  Sugestões de strike geradas:")
-        for suggestion in strategy_suggestions:
-            dte = suggestion.get("dte")
-            dte_text = f"{dte} DTE" if dte is not None else "DTE n/d"
-            print(f"    - {suggestion['title']}: {suggestion['expiry']} ({dte_text})")
-    else:
-        print("  AVISO: não foi possível montar sugestões operacionais para as estruturas deste cenário.")
 
     # 7. Generate HTML
     html = build_html(

@@ -19,7 +19,11 @@ O script irá:
 import os, json, math, re, glob, sys
 from datetime import datetime, timedelta
 from bova11_expiry_family import deduplicate_option_records, collapse_option_records_by_strike, matches_expiry_label, finite_number, expiration_inventory
-from bova11_shared import find_profile_roots, expiry_label_to_iso_nearest, tag_to_iso, parse_br_number, parse_b3_close_csv
+from bova11_shared import (
+    find_profile_roots, expiry_label_to_iso_nearest, tag_to_iso,
+    tag_to_iso_nearest, parse_br_number, parse_b3_close_csv,
+    discover_date_tags, normalize_tag,
+)
 from bova11_tex_dex_vex import gamma_profile_summary, build_spot_grid, aggregate_spot_profiles
 
 # ═══════════════════════════════════════
@@ -55,26 +59,33 @@ def extract_date_from_filename(filename):
         return m.group(1)
     return None
 
-def parse_date_tag(tag):
-    """Converte tag como '12fev' ou '13fev' para data."""
+def parse_date_tag(tag, year=None):
+    """Converte tag como '12fev' ou '13fev' para data, com ano explícito opcional."""
     meses = {
         'jan': 1, 'fev': 2, 'mar': 3, 'abr': 4, 'mai': 5, 'jun': 6,
         'jul': 7, 'ago': 8, 'set': 9, 'out': 10, 'nov': 11, 'dez': 12
     }
-    m = re.match(r'(\d{1,2})([a-z]{3})$', tag.lower())
+    normalized = normalize_tag(tag)
+    m = re.match(r'(\d{1,2})([a-z]{3})$', normalized)
     if m:
         dia = int(m.group(1))
-        mes = meses.get(m.group(2), 1)
-        return datetime(int(ANO), mes, dia)
+        mes = meses.get(m.group(2))
+        if mes is None:
+            return None
+        try:
+            return datetime(int(year or ANO), mes, dia)
+        except ValueError:
+            return None
     return None
 
 def format_date_label(tag):
-    """Formata tag como '12fev' para label '12/Fev'."""
+    """Formata tag como '12fev' ou '5posout' para label '12/Fev'."""
     meses = {
         'jan': 'Jan', 'fev': 'Fev', 'mar': 'Mar', 'abr': 'Abr', 'mai': 'Mai', 'jun': 'Jun',
         'jul': 'Jul', 'ago': 'Ago', 'set': 'Set', 'out': 'Out', 'nov': 'Nov', 'dez': 'Dez'
     }
-    m = re.match(r'(\d{1,2})([a-z]{3})$', tag.lower())
+    normalized = normalize_tag(tag)
+    m = re.match(r'(\d{1,2})([a-z]{3})$', normalized)
     if m:
         dia = m.group(1)
         mes = meses.get(m.group(2), m.group(2).capitalize())
@@ -102,63 +113,101 @@ def is_primary_fechamento_file(filename):
     )
 
 def discover_dates():
-    """Descobre as datas D-1 e D a partir dos arquivos no diretório."""
-    # Encontra todos os arquivos de fechamento
-    fechamento_files = []
-    
-    # Padrão underscore
-    for fpath in glob.glob(os.path.join(CSV_DIR, "venc_*_fechamento__*_.csv")):
-        filename = os.path.basename(fpath)
-        if not is_primary_fechamento_file(filename):
-            continue
-        tag = extract_date_from_filename(filename)
-        if tag:
-            mtime = os.path.getmtime(fpath)
-            fechamento_files.append((tag, mtime, fpath))
-    
-    # Padrão espaço
-    for fpath in glob.glob(os.path.join(CSV_DIR, "venc * fechamento (*).csv")):
-        filename = os.path.basename(fpath)
-        if not is_primary_fechamento_file(filename):
-            continue
-        tag = extract_date_from_filename(filename)
-        if tag:
-            mtime = os.path.getmtime(fpath)
-            fechamento_files.append((tag, mtime, fpath))
-    
-    if not fechamento_files:
+    """Descobre D-1 e D em ordem cronológica real, inclusive na virada do ano."""
+    tag_d, tag_d1 = discover_date_tags(CSV_DIR)
+    if not tag_d:
         print("❌ Nenhum arquivo de fechamento encontrado no diretório.")
         print("   Esperado: venc_*_fechamento__<tag>_.csv ou 'venc * fechamento (<tag>).csv'")
         sys.exit(1)
-    
-    tags_meta = {}
-    for tag, mtime, _fpath in fechamento_files:
-        meta = tags_meta.setdefault(tag, {"count": 0, "mtime": 0})
-        meta["count"] += 1
-        meta["mtime"] = max(meta["mtime"], mtime)
-
-    tags = [tag for tag, meta in tags_meta.items() if meta["count"] >= 2]
-    if not tags:
-        tags = list(tags_meta.keys())
-    
-    if len(tags) < 1:
-        print("❌ Não foi possível identificar datas nos arquivos.")
-        sys.exit(1)
-    
-    # Se só tem uma tag, usa ela como D (snapshot mode)
-    if len(tags) == 1:
-        print(f"⚠️  Apenas uma data encontrada: {tags[0]}")
+    if not tag_d1:
+        print(f"⚠️  Apenas uma data encontrada: {tag_d}")
         print("   Será usado modo snapshot (apenas D, sem comparação D-1)")
-        return tags[0], None
-    
-    # Ordena por data de modificação (mais antigo = D-1, mais novo = D)
-    tags_sorted = sorted(tags, key=tag_sort_key)
-    
-    # A maior tag cronológica é D; a anterior é D-1
-    tag_d = tags_sorted[-1]
-    tag_d1 = tags_sorted[-2] if len(tags_sorted) >= 2 else None
-    
     return tag_d, tag_d1
+
+
+def resolve_session_iso(tag, data_dir=None):
+    """Data ISO da sessão inferindo o ano pelo mtime dos arquivos da tag."""
+    base = data_dir or CSV_DIR
+    normalized = normalize_tag(tag)
+    best_mtime = None
+    for pattern in (
+        os.path.join(base, "venc_*_fechamento__*_.csv"),
+        os.path.join(base, "venc * fechamento (*).csv"),
+    ):
+        for path in glob.glob(pattern):
+            candidate = extract_date_from_filename(os.path.basename(path))
+            if candidate and normalize_tag(candidate) == normalized:
+                mtime = os.path.getmtime(path)
+                best_mtime = mtime if best_mtime is None else max(best_mtime, mtime)
+    reference = datetime.fromtimestamp(best_mtime).date() if best_mtime is not None else datetime.now().date()
+    return tag_to_iso_nearest(tag, reference)
+
+
+def expiry_iso(label, reference_iso=None):
+    return expiry_label_to_iso_nearest(label, reference_iso or datetime.now().date().isoformat())
+
+
+def expiry_sort_key(label, reference_iso=None):
+    iso = expiry_iso(label, reference_iso)
+    return (iso or "9999-99-99", str(label).lower())
+
+
+def expiry_dte(label, reference_iso):
+    iso = expiry_iso(label, reference_iso)
+    if not iso or not reference_iso:
+        return None
+    try:
+        return (datetime.fromisoformat(iso) - datetime.fromisoformat(reference_iso)).days
+    except ValueError:
+        return None
+
+
+def compute_concentration(values, net_total=None):
+    """Separa participação bruta (módulo) de contribuição líquida (sinal)."""
+    keys = list(values)
+    gross_total = sum(abs(values[key]) for key in keys if values[key] is not None)
+    if net_total is None:
+        net_total = sum(values[key] for key in keys) if values and all(values[key] is not None for key in keys) else None
+    items = {}
+    for key in keys:
+        value = values[key]
+        gross_pct = abs(value) / gross_total * 100 if value is not None and gross_total > 0 else None
+        net_pct = value / net_total * 100 if value is not None and net_total not in (None, 0) else None
+        items[key] = {
+            'gross_share_pct': round(gross_pct, 6) if gross_pct is not None else None,
+            'net_contribution_pct': round(net_pct, 6) if net_pct is not None else None,
+        }
+    return {
+        'gross_total': gross_total,
+        'net_total': net_total,
+        'items': items,
+    }
+
+
+def format_pct_br(value, signed=False):
+    if value is None:
+        return 'N/A'
+    text = f"{value:+.2f}" if signed else f"{value:.2f}"
+    return text.replace('.', ',') + '%'
+
+
+def gamma_coverage(rows):
+    """Fração do OI com gamma conhecido; ausência de OI invalida cobertura."""
+    oi_total = oi_with_gamma = 0.0
+    oi_known = True
+    for row in rows:
+        for side in ('c', 'p'):
+            oi = finite_number(row.get(side + '_oi'))
+            gamma = finite_number(row.get(side + '_gamma'))
+            if oi is None or oi < 0:
+                oi_known = False
+                continue
+            oi_total += oi
+            if oi == 0 or (gamma is not None and gamma >= 0):
+                oi_with_gamma += oi
+    if not oi_known:
+        return 0.0
+    return oi_with_gamma / oi_total if oi_total else 1.0
 
 def ask_spot():
     """Solicita o spot price ao usuário."""
@@ -322,9 +371,12 @@ def build_gex_data(rows, label, tag, spot, spot_range=None):
     model = gamma_profile_summary(rows, label, tag, spot, spot_range=spot_range)
     valid = [(strike, item['n']) for strike, item in static.items() if item['n'] is not None]
     dominant = max(valid, key=lambda item: abs(item[1])) if valid else (None, None)
+    oi_total = sum(finite_number(row.get(side + '_oi')) or 0 for row in rows for side in ('c', 'p')
+                   if finite_number(row.get(side + '_oi')) is not None)
     return {'net': net, 'static_regime': gamma_regime(net),
             'model_regime': model['regime'], 'flip': model['flip'], 'flips': model['flips'],
             'profile': model['profile'], 'iv_coverage': model['iv_coverage'],
+            'gamma_coverage': gamma_coverage(rows), 'oi_total': oi_total,
             'dom_s': dominant[0], 'dom_n': dominant[1]}
 
 
@@ -364,9 +416,12 @@ def css_class(n):
     if n is None: return 'neut'
     return 'pos' if n >= 0 else 'neg'
 
-def get_dte(label, DATA_D):
-    """DTE calendário; vencimentos passados continuam passados."""
-    reference = tag_to_iso(DATA_D.replace('/', ''), int(ANO))
+def get_dte(label, DATA_D, year=None, reference_date=None):
+    """DTE calendário com referência de ano explícita; passados continuam passados."""
+    if reference_date:
+        reference = reference_date if isinstance(reference_date, str) else reference_date.isoformat()
+    else:
+        reference = tag_to_iso(DATA_D.replace('/', ''), int(year or ANO))
     expiry = expiry_label_to_iso_nearest(label, reference)
     return (datetime.fromisoformat(expiry) - datetime.fromisoformat(reference)).days if expiry and reference else None
 
@@ -469,6 +524,10 @@ def build_exp_data(vinfo, rows_d, rows_d1, volmap_d, volmap_d1, spot):
     pcr_vol = round(tp_vol / tc_vol, 2) if tc_vol is not None and tc_vol > 0 and tp_vol is not None else None
     pcr_vol1 = round(tp_vol1 / tc_vol1, 2) if tc_vol1 is not None and tc_vol1 > 0 and tp_vol1 is not None else None
 
+    if not strikes_out:
+        tc_oi = tp_oi = tc_vol = tp_vol = tc_oi1 = tp_oi1 = tc_vol1 = tp_vol1 = None
+        pcr_oi = pcr_oi1 = pcr_vol = pcr_vol1 = None
+
     return {
         'name': vinfo['name'], 'color': vinfo['color'], 'strikes': strikes_out, 'mp': mp,
         'iv_c_atm': iv_c, 'iv_c_atm1': iv_c1, 'div_c_atm': safe_diff(iv_c, iv_c1),
@@ -485,7 +544,7 @@ def build_exp_data(vinfo, rows_d, rows_d1, volmap_d, volmap_d1, spot):
 # ═══════════════════════════════════════
 # GERAÇÃO DE INSIGHTS POR VENCIMENTO
 # ═══════════════════════════════════════
-def generate_insights(rankings, gex_data, spot, DATA_D):
+def generate_insights(rankings, gex_data, spot, DATA_D, reference_date=None, agg_gex_total=None):
     """
     Gera lista de dicts com insights textuais e métricas para cada vencimento.
     """
@@ -493,7 +552,7 @@ def generate_insights(rankings, gex_data, spot, DATA_D):
     for key, r in rankings.items():
         g = gex_data[key]
         st = r['strikes']
-        dte = get_dte(r['name'], DATA_D)
+        dte = get_dte(r['name'], DATA_D, reference_date=reference_date)
 
         # Top strikes
         top_vol = sorted([x for x in st if x['tv'] is not None], key=lambda x: x['tv'], reverse=True)[:5]
@@ -532,6 +591,8 @@ def generate_insights(rankings, gex_data, spot, DATA_D):
         insights.append({
             'key': key, 'name': r['name'], 'color': r['color'],
             'dte': dte,
+            'exp_date': expiry_iso(r['name'], reference_date),
+            'gamma_coverage': g.get('gamma_coverage'),
             'iv_c_atm': r['iv_c_atm'], 'div_c_atm': r['div_c_atm'],
             'iv_p_atm': r['iv_p_atm'], 'div_p_atm': r['div_p_atm'],
             'mp': r['mp'],
@@ -557,86 +618,75 @@ def generate_insights(rankings, gex_data, spot, DATA_D):
             'oi_combined': oi_combined,
             'narrative': narrative,
         })
+    concentration = compute_concentration({ins['key']: ins['gex_net'] for ins in insights}, agg_gex_total)
+    for ins in insights:
+        metrics = concentration['items'].get(ins['key'], {})
+        ins['gross_share_pct'] = metrics.get('gross_share_pct')
+        ins['net_contribution_pct'] = metrics.get('net_contribution_pct')
     return insights
 
 
 def build_narrative(r, g, spot, dte, top_vol, top_doi_c, top_doi_p,
                     calls_up, calls_down, puts_up, puts_down,
                     skew_atm, vol_pct, regime, flip):
-    """Gera texto narrativo automático para cada vencimento."""
+    """Narrativa curta e descritiva: observação, número e limite de leitura."""
     parts = []
 
-    # DTE context
     if dte is not None:
-        if dte <= 5:
-            parts.append(f'Vencimento muito <span class="highlight">curto ({dte} DTE)</span>')
-        elif dte <= 15:
-            parts.append(f'Vencimento de <span class="highlight">médio prazo ({dte} DTE)</span>')
-        else:
-            parts.append(f'Vencimento mais longo (<span class="highlight">{dte} DTE</span>)')
+        bucket = 'curto' if dte <= 5 else 'intermediário' if dte <= 15 else 'longo'
+        parts.append(f'Vencimento <span class="highlight">{bucket} ({dte} DTE)</span>')
 
-    # Ausência não indica estabilidade; a direção vem do sinal observado.
     div = r['div_c_atm']
     put_change = r['div_p_atm']
     if div is None:
         parts.append('com <span class="highlight">variação de IV call indisponível</span>')
     else:
         direction = 'aumento' if div > 0 else 'queda' if div < 0 else 'estabilidade'
-        magnitude = 'acentuado' if abs(div) >= 1.5 else 'moderado' if abs(div) >= .5 else 'pequeno'
-        parts.append(f'com <span class="highlight">{direction} de IV call ({magnitude})</span> ({div:+.2f}pp)')
-    parts.append(f'IV put: {put_change:+.2f}pp' if put_change is not None else 'IV put indisponível')
+        parts.append(f'<span class="highlight">{direction} de IV call ({div:+.2f}pp)</span>')
+    parts.append(f'IV put {put_change:+.2f}pp' if put_change is not None else 'IV put indisponível')
 
-    # OI major moves
     if top_doi_c:
         best = top_doi_c[0]
         if abs(best['dco']) >= 1_000_000:
-            direction = "explodiu em OI" if best['dco'] > 0 else "teve saída massiva de OI"
-            parts.append(f'O <span class="highlight">K{best["s"]:.0f} {direction}</span> em calls ({fP(best["dco"])})')
+            direction = "aumento de OI call" if best['dco'] > 0 else "redução de OI call"
+            parts.append(f'<span class="highlight">K{best["s"]:.0f}: {direction}</span> ({fP(best["dco"])})')
     if top_doi_p:
         best = top_doi_p[0]
         if abs(best['dpo']) >= 1_000_000:
-            direction = "ganhou OI massivo" if best['dpo'] > 0 else "perdeu OI massivo"
-            parts.append(f'e <span class="highlight">K{best["s"]:.0f} {direction}</span> em puts ({fP(best["dpo"])})')
+            direction = "aumento de OI put" if best['dpo'] > 0 else "redução de OI put"
+            parts.append(f'<span class="highlight">K{best["s"]:.0f}: {direction}</span> ({fP(best["dpo"])})')
 
-    # PCR
     dpcr = r['dpcr_oi']
     if dpcr is not None and abs(dpcr) >= 0.1:
         if dpcr < 0:
-            parts.append(f'O <span class="highlight">PCR OI caiu de {r["pcr_oi1"]:.2f} para {r["pcr_oi"]:.2f}</span>, mostrando que calls ganharam participação relativa')
+            parts.append(f'<span class="highlight">PCR OI {r["pcr_oi1"]:.2f} → {r["pcr_oi"]:.2f}</span> (razão put/call, sem direção)')
         else:
-            parts.append(f'O <span class="highlight">PCR OI subiu de {r["pcr_oi1"]:.2f} para {r["pcr_oi"]:.2f}</span>, indicando aumento de puts relativo')
+            parts.append(f'<span class="highlight">PCR OI {r["pcr_oi1"]:.2f} → {r["pcr_oi"]:.2f}</span> (razão put/call, sem direção)')
 
-    # Volume
     if vol_pct is not None and abs(vol_pct) >= 15:
-        if vol_pct > 0:
-            parts.append(f'O <span class="highlight grn">volume subiu {vol_pct:.0f}%</span> vs D-1 ({fP(r["d_tvol"])})')
-        else:
-            parts.append(f'O <span class="highlight red">volume caiu {abs(vol_pct):.0f}%</span> vs D-1 ({fP(r["d_tvol"])})')
+        verb = 'subiu' if vol_pct > 0 else 'caiu'
+        parts.append(f'<span class="highlight">Volume {verb} {abs(vol_pct):.0f}%</span> vs D-1 ({fP(r["d_tvol"])})')
 
-    # Top volume strike
     if top_vol:
-        parts.append(f'com <span class="highlight">K{top_vol[0]["s"]:.0f} como o mais negociado ({fI(top_vol[0]["tv"])})</span>')
+        parts.append(f'<span class="highlight">K{top_vol[0]["s"]:.0f} mais negociado ({fI(top_vol[0]["tv"])})</span>')
 
-    # MaxPain distance
     mp_dist = abs(spot - r['mp']) if r['mp'] is not None else None
     if mp_dist is None:
         parts.append('Max Pain indisponível')
     elif mp_dist >= 5:
-        parts.append(f'Com <span class="highlight">MaxPain em K{r["mp"]:.0f}</span> e spot em {spot:.0f}, há uma <span class="highlight red">distância significativa ({mp_dist:.0f} pontos)</span>')
+        parts.append(f'<span class="highlight">Max Pain K{r["mp"]:.0f}</span>, {mp_dist:.0f} pts do spot')
     else:
-        parts.append(f'<span class="highlight">MaxPain em K{r["mp"]:.0f}</span> próximo do spot ({spot:.0f})')
+        parts.append(f'<span class="highlight">Max Pain K{r["mp"]:.0f}</span>, próximo do spot')
 
-    # GEX fornecido e GEX modelado têm definições e cobertura distintas.
-    parts.append(f'GEX estático {fP(g["net"])}: regime {regime}')
+    parts.append(f'GEX estático {fP(g["net"])} · regime {regime} (hipótese; não observa dealers)')
     modeled = g.get('model_regime', 'Indisponível')
     flip_text = str(flip) if flip is not None else ('Sem cruzamento' if modeled not in ('Indisponível', 'Expirado') else 'Indisponível')
-    parts.append(f'Regime modelado no spot: {modeled}; gamma flip: {flip_text}')
+    parts.append(f'Modelado: {modeled} · flip {flip_text}')
     if g.get('flips'):
-        parts.append('Raízes modeladas: ' + ', '.join(number_format(v) for v in g['flips']))
+        parts.append('Raízes: ' + ', '.join(number_format(v) for v in g['flips']))
 
-    # Skew
     if skew_atm is not None and abs(skew_atm) >= 1.0:
-        parts.append(f'O <span class="highlight org">skew put-call ATM de {skew_atm:+.2f}pp</span> mostra que o mercado precifica {"mais risco de queda" if skew_atm > 0 else "mais demanda por calls"}')
+        parts.append(f'<span class="highlight org">Skew put-call ATM {skew_atm:+.2f}pp</span> (diferença de IV, não previsão)')
 
     return '. '.join(parts) + '.'
 
@@ -656,7 +706,9 @@ def change_format(value):
     return f'{value:+.2f}pp' if value is not None else 'N/A'
 
 
-def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi, total_vol, DATA_D1, DATA_D, missing_expiries=None, aggregate_flips=None, aggregate_model_regime="Indisponível"):
+def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi, total_vol, DATA_D1, DATA_D,
+                  missing_expiries=None, aggregate_flips=None, aggregate_model_regime="Indisponível",
+                  reference_date=None, aggregate_iv_coverage=None, aggregate_gamma_coverage=None, data_year=None):
     """Gera HTML completo de insights."""
     COLORS = {
         'red': ('var(--red)', 'rgba(207,34,46,.08)'),
@@ -681,6 +733,35 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
     regime_color = "var(--grn)" if agg_regime == "Long Gamma" else "var(--red)"
     regime_class = "pos" if agg_regime == "Long Gamma" else "neg"
 
+    report_year = str(data_year or (reference_date[:4] if reference_date else ANO))
+    concentration = compute_concentration({ins['key']: ins['gex_net'] for ins in insights}, agg_gex_total)
+    for ins in insights:
+        metrics = concentration['items'].get(ins['key'], {})
+        ins['gross_share_pct'] = metrics.get('gross_share_pct')
+        ins['net_contribution_pct'] = metrics.get('net_contribution_pct')
+        ins['exp_date'] = ins.get('exp_date') or expiry_iso(ins['name'], reference_date)
+
+    def display_name(ins):
+        exp_date = ins.get('exp_date')
+        year = str(exp_date)[:4] if exp_date else None
+        return f"{ins['name']} ({year})" if year and year != report_year else ins['name']
+
+    def pct_cell(value, signed=False, attr=None):
+        if value is None:
+            return 'N/A'
+        attr_name = attr or ('data-contribution' if signed else 'data-share')
+        return f'<span {attr_name}="{value:.2f}">{format_pct_br(value, signed)}</span>'
+
+    def coverage_pct(value):
+        return f'{value * 100:.1f}%' if value is not None else 'N/A'
+
+    if aggregate_iv_coverage is None:
+        iv_covs = [ins.get('iv_coverage') for ins in insights if ins.get('iv_coverage') is not None]
+        aggregate_iv_coverage = sum(iv_covs) / len(iv_covs) if iv_covs else None
+    if aggregate_gamma_coverage is None:
+        gamma_covs = [ins.get('gamma_coverage') for ins in insights if ins.get('gamma_coverage') is not None]
+        aggregate_gamma_coverage = sum(gamma_covs) / len(gamma_covs) if gamma_covs else None
+
     def metric_card(label, value, detail, tone=""):
         return (
             f'<div class="summary-card"><div class="sc-label">{label}</div>'
@@ -690,11 +771,13 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
     missing_expiries = missing_expiries or []
     summary_cards_html = metric_card("Cobertura de vencimentos", "Incompleta" if missing_expiries else "Completa",
         "Ausentes: " + ", ".join(missing_expiries) if missing_expiries else "Fechamentos ativos presentes")
+    summary_cards_html += metric_card("Cobertura IV / Gamma", f"{coverage_pct(aggregate_iv_coverage)} · {coverage_pct(aggregate_gamma_coverage)}",
+        "Percentual do OI com IV e gamma observados")
     aggregate_flip_status = "Indisponível" if aggregate_model_regime in ("Indisponível", "Expirado") else "Sem cruzamento"
     summary_cards_html += metric_card("Gamma flips modelados", ", ".join(number_format(v) for v in (aggregate_flips or [])) or aggregate_flip_status, "Raízes da curva agregada por spot")
     summary_cards_html += metric_card("Regime modelado agregado", aggregate_model_regime, "Sinal de GEX(S) no spot atual")
     summary_cards_html += "".join([
-        metric_card("Regime estático agregado", agg_regime, f"Sinal do GEX fornecido · Spot {spot:.2f}", regime_class),
+        metric_card("Regime estático agregado", agg_regime, f"GEX fornecido · Spot {spot:.2f}", regime_class),
         metric_card("GEX agregado", gf(agg_gex_total), "Exposição líquida consolidada", css_class(agg_gex_total)),
         metric_card("OI total", fI(total_oi), f"Call {fI(nullable_sum(i['coi'] for i in insights))} · Put {fI(nullable_sum(i['poi'] for i in insights))}"),
         metric_card("ΔOI líquido", fP(total_doi), f"ΔCall {fP(total_dcoi)} · ΔPut {fP(total_dpoi)}", css_class(total_doi)),
@@ -703,17 +786,26 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
 
     selector_items = []
     exp_sections = []
+    summary_table_rows = []
     for idx, ins in enumerate(insights):
         color_main, color_bg = COLORS.get(ins['color'], ('var(--blu)', 'rgba(9,105,218,.08)'))
         dte_str = f"{ins['dte']} DTE" if ins['dte'] is not None else "DTE n/d"
+        exp_head_name = display_name(ins)
         mp_gap = abs(spot - ins['mp']) if ins['mp'] is not None else None
-        gap_note = "max pain indisponível" if mp_gap is None else "max pain próximo do spot" if mp_gap <= 3 else f"max pain afastado em {mp_gap:.0f} pts"
+        gap_note = "Max Pain indisponível" if mp_gap is None else "Max Pain próximo do spot" if mp_gap <= 3 else f"Max Pain a {mp_gap:.0f} pts do spot"
         dominant_text = f"K{ins['dom_s']:g}" if ins['dom_s'] is not None else 'N/A'
-        headline = f"{ins['regime']} com dominante {dominant_text}; {gap_note}."
+        headline = f"Regime estático {ins['regime']} · dominante {dominant_text} · {gap_note}."
 
         selector_items.append(
             f'<button class="exp-chip{" active" if idx == 0 else ""}" data-target="exp-{idx}">'
-            f'<strong>{ins["name"]}</strong><span>{dte_str}</span></button>'
+            f'<strong>{exp_head_name}</strong><span>{dte_str}</span></button>'
+        )
+        summary_table_rows.append(
+            f'<tr><td>{exp_head_name}</td><td>{dte_str}</td>'
+            f'<td class="{css_class(ins["gex_net"])}">{gf(ins["gex_net"])}</td>'
+            f'<td>{pct_cell(ins.get("gross_share_pct"))}</td>'
+            f'<td class="{css_class(ins.get("net_contribution_pct"))}">{pct_cell(ins.get("net_contribution_pct"), signed=True)}</td>'
+            f'<td>{coverage_pct(ins.get("iv_coverage"))}</td></tr>'
         )
 
         oi_rows = [
@@ -723,13 +815,13 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
         if ins['top_doi_c']:
             base = ins['top_doi_c'][0]
             oi_rows.append(
-                f'<div class="detail-row"><span>{"Entrada OI Call" if base["dco"] >= 0 else "Saída OI Call"}</span>'
+                f'<div class="detail-row"><span>{"Aumento OI Call" if base["dco"] >= 0 else "Redução OI Call"}</span>'
                 f'<strong class="{css_class(base["dco"])}">K{base["s"]:.0f} · {fP(base["dco"])}</strong></div>'
             )
         if ins['top_doi_p']:
             base = ins['top_doi_p'][0]
             oi_rows.append(
-                f'<div class="detail-row"><span>{"Entrada OI Put" if base["dpo"] >= 0 else "Saída OI Put"}</span>'
+                f'<div class="detail-row"><span>{"Aumento OI Put" if base["dpo"] >= 0 else "Redução OI Put"}</span>'
                 f'<strong class="{css_class(base["dpo"])}">K{base["s"]:.0f} · {fP(base["dpo"])}</strong></div>'
             )
 
@@ -795,8 +887,8 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
   <article class="exp-panel{" active" if idx == 0 else ""}" id="exp-{idx}">
     <div class="exp-head">
       <div>
-        <div class="exp-eyebrow" style="color:{color_main}">{dte_str}</div>
-        <h3>{ins["name"]}</h3>
+        <div class="exp-eyebrow" style="color:{color_main}">{dte_str} · {ins.get("exp_date") or "data n/d"}</div>
+        <h3>{exp_head_name}</h3>
         <p class="exp-headline">{headline}</p>
       </div>
       <div class="exp-meta">
@@ -809,9 +901,19 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
 
     <div class="brief-grid">
       <div class="brief-card">
+        <div class="brief-label">Concentração bruta</div>
+        <div class="brief-value">{pct_cell(ins.get("gross_share_pct"))}</div>
+        <div class="brief-detail">Módulo / soma dos módulos</div>
+      </div>
+      <div class="brief-card">
+        <div class="brief-label">Contribuição líquida</div>
+        <div class="brief-value {css_class(ins.get("net_contribution_pct"))}">{pct_cell(ins.get("net_contribution_pct"), signed=True)}</div>
+        <div class="brief-detail">Sinal em relação ao GEX agregado</div>
+      </div>
+      <div class="brief-card">
         <div class="brief-label">Regime</div>
         <div class="brief-value {css_class(ins["gex_net"])}">Estático: {ins["regime"]}</div>
-        <div class="brief-detail">Modelado: {ins["model_regime"]} · Cobertura IV {ins["iv_coverage"]:.0%}</div>
+        <div class="brief-detail">Modelado: {ins["model_regime"]} · IV {coverage_pct(ins["iv_coverage"])}</div>
         <div class="brief-detail">Dominante em K{number_format(ins["dom_s"])}</div>
       </div>
       <div class="brief-card">
@@ -848,28 +950,54 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
   </article>'''
         )
 
-    dom_exp = max(insights, key=lambda x: abs(x['gex_net']) if x['gex_net'] is not None else -1)
-    dom_pct = round(abs(dom_exp['gex_net']) / abs(agg_gex_total) * 100) if agg_gex_total and dom_exp['gex_net'] is not None else 'N/A'
+    valid_gex = [i for i in insights if i.get('gex_net') is not None]
+    dom_exp = max(valid_gex, key=lambda x: abs(x['gex_net'])) if valid_gex else None
+    gross_leader = max([i for i in insights if i.get('gross_share_pct') is not None],
+                       key=lambda x: x['gross_share_pct']) if any(i.get('gross_share_pct') is not None for i in insights) else None
+    net_leader = max([i for i in insights if i.get('net_contribution_pct') is not None],
+                     key=lambda x: abs(x['net_contribution_pct'])) if any(i.get('net_contribution_pct') is not None for i in insights) else None
     key_levels = sorted({level for ins in insights for level in (ins['mp'], ins['dom_s']) if level is not None})
     levels_str = ", ".join(f"K{level:.0f}" for level in key_levels)
 
     changes = [i for i in insights if i['div_c_atm'] is not None]
     avg_div = sum(i['div_c_atm'] for i in changes) / len(changes) if changes else None
-    max_name = max(changes, key=lambda x: abs(x['div_c_atm']))['name'] if changes else 'N/A'
-    building = [i for i in insights if i['dcoi'] is not None and i['dpoi'] is not None and i['dcoi'] > 0 and i['dpoi'] > 0 and i['key'] != dom_exp['key']]
+    max_name = display_name(max(changes, key=lambda x: abs(x['div_c_atm']))) if changes else 'N/A'
+    building = [i for i in insights if i['dcoi'] is not None and i['dpoi'] is not None and i['dcoi'] > 0 and i['dpoi'] > 0 and (dom_exp is None or i['key'] != dom_exp['key'])]
+
+    concentration_text = 'Concentração indisponível.'
+    if gross_leader is not None:
+        concentration_text = (
+            f'Concentração bruta: <b>{display_name(gross_leader)}</b> com {pct_cell(gross_leader.get("gross_share_pct"))} '
+            f'da soma dos módulos por vencimento.'
+        )
+    contribution_text = 'Contribuição líquida indisponível.'
+    if net_leader is not None:
+        relation = 'mesmo sinal do agregado' if net_leader['net_contribution_pct'] >= 0 else 'sinal oposto ao agregado'
+        contribution_text = (
+            f'Contribuição líquida: <b>{display_name(net_leader)}</b> com '
+            f'{pct_cell(net_leader.get("net_contribution_pct"), signed=True)} do GEX líquido agregado ({relation}).'
+        )
 
     conclusion_points = [
-        f'Regime agregado em <b class="{regime_class}">{agg_regime}</b>, pelo sinal do GEX fornecido; gamma flip modelado {agg_flip if agg_flip is not None else aggregate_flip_status}.',
-        f'IV call ATM média em {iv_format(avg_iv)} e variação média de {change_format(avg_div)}; o extremo do dia ficou em <b>{max_name}</b>.',
-        f'Vencimento dominante: <b>{dom_exp["name"]}</b>, concentrando {dom_pct}% do GEX agregado.',
-        f'Faixa de níveis a monitorar: <b>{levels_str}</b>.',
+        f'Regime estático agregado em <b class="{regime_class}">{agg_regime}</b> (hipótese de inventário; não observa dealers); regime modelado {aggregate_model_regime}; flip {agg_flip if agg_flip is not None else aggregate_flip_status}.',
+        f'IV call ATM média em {iv_format(avg_iv)} · variação média {change_format(avg_div)} · maior variação em <b>{max_name}</b>.',
+        concentration_text,
+        contribution_text,
+        f'Níveis de referência (Max Pain e strike dominante): <b>{levels_str}</b>.',
     ]
     if building:
-        conclusion_points.insert(3, f'Construção simultânea de OI em <b>{", ".join(i["name"] for i in building)}</b>, sugerindo rolagem ou abertura nova.')
+        conclusion_points.insert(3, f'Variação simultânea de OI em calls e puts em <b>{", ".join(display_name(i) for i in building)}</b>; a fotografia não distingue abertura, encerramento ou rolagem.')
 
     conclusion_html = "".join(f"<li>{item}</li>" for item in conclusion_points)
     exp_html = "\n".join(exp_sections)
     selector_html = "".join(selector_items)
+    summary_table_html = (
+        '<section class="selector-wrap"><div class="selector-head">'
+        '<div><h3>Resumo por vencimento</h3><p>Cobertura e participação em ordem cronológica.</p></div></div>'
+        '<div class="table-wrap"><table><thead><tr><th>Vencimento</th><th>DTE</th><th>GEX</th>'
+        '<th>Part. bruta</th><th>Contrib. líquida</th><th>IV</th></tr></thead>'
+        f'<tbody>{"".join(summary_table_rows)}</tbody></table></div></section>'
+    )
 
     html = """<!DOCTYPE html>
 <html lang="pt-BR">
@@ -896,79 +1024,96 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
   --shadow:0 22px 50px rgba(0,0,0,.28);
 }
 *{margin:0;padding:0;box-sizing:border-box}
+html,body{max-width:100%;overflow-x:hidden}
 body{background:var(--bg);color:var(--text);font-family:var(--font);-webkit-font-smoothing:antialiased}
 button{font:inherit}
-.page{max-width:1320px;margin:0 auto;padding:28px 24px 44px}
-.page-header{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;margin-bottom:18px}
-.page-copy{max-width:72ch}
+button:focus-visible,summary:focus-visible{outline:2px solid var(--blu);outline-offset:2px}
+.page{max-width:1320px;width:100%;margin:0 auto;padding:28px 24px 44px;min-width:0}
+.page-header{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;margin-bottom:18px;flex-wrap:wrap}
+.page-copy{max-width:72ch;min-width:0}
 .page-kicker{font:.72rem var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--soft);margin-bottom:10px}
 .page-header h1{font-size:1.72rem;letter-spacing:-.05em;line-height:1.05}
-.page-desc{margin-top:8px;color:var(--muted);line-height:1.55}
-.theme-toggle{border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:999px;padding:9px 14px;cursor:pointer;transition:border-color .2s,color .2s}
+.page-desc{margin-top:8px;color:var(--muted);line-height:1.45}
+.theme-toggle{border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:999px;padding:9px 14px;min-height:44px;cursor:pointer;transition:border-color .2s,color .2s}
 .theme-toggle:hover{border-color:var(--blu);color:var(--blu)}
 .theme-toggle.hidden{display:none}
 .summary-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-bottom:14px}
-.summary-card,.conclusion-box,.selector-wrap,.exp-panel{background:var(--surface);border:1px solid var(--border);border-radius:22px;box-shadow:var(--shadow)}
+.summary-card,.conclusion-box,.selector-wrap,.exp-panel{background:var(--surface);border:1px solid var(--border);border-radius:22px;box-shadow:var(--shadow);min-width:0}
 .summary-card{padding:14px 16px}
 .sc-label{font:.68rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--soft)}
-.sc-value{margin-top:8px;font-size:1.28rem;font-weight:700;letter-spacing:-.04em}
-.sc-detail{margin-top:6px;font-size:.8rem;color:var(--muted);line-height:1.45}
+.sc-value{margin-top:8px;font-size:1.45rem;font-weight:700;letter-spacing:-.04em;overflow-wrap:anywhere}
+.sc-detail{margin-top:6px;font-size:.8rem;color:var(--muted);line-height:1.4}
 .conclusion-box{padding:18px 20px;margin-bottom:14px}
-.conclusion-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-end;margin-bottom:12px}
+.conclusion-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-end;margin-bottom:12px;flex-wrap:wrap}
 .conclusion-head h2{font-size:1.06rem;letter-spacing:-.03em}
 .conclusion-head span{font:.72rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--soft)}
-.conclusion-list{display:grid;gap:10px;padding-left:18px}
-.conclusion-list li{color:var(--muted);line-height:1.55}
+.conclusion-list{display:grid;gap:8px;padding-left:18px}
+.conclusion-list li{color:var(--muted);line-height:1.45;overflow-wrap:anywhere}
 .selector-wrap{padding:16px 18px;margin-bottom:14px}
-.selector-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-end;margin-bottom:12px}
+.selector-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-end;margin-bottom:12px;flex-wrap:wrap}
 .selector-head h3{font-size:1.02rem;letter-spacing:-.03em}
 .selector-head p{font-size:.82rem;color:var(--muted)}
 .exp-selector{display:flex;gap:8px;flex-wrap:wrap}
-.exp-chip{border:1px solid var(--border);background:var(--surface);color:var(--muted);border-radius:999px;padding:10px 14px;cursor:pointer;display:flex;flex-direction:column;gap:3px;transition:border-color .2s,background .2s,color .2s}
+.exp-chip{border:1px solid var(--border);background:var(--surface);color:var(--muted);border-radius:999px;padding:10px 14px;min-height:44px;cursor:pointer;display:flex;flex-direction:column;gap:3px;transition:border-color .2s,background .2s,color .2s}
 .exp-chip strong{font-size:.9rem;color:var(--text);font-weight:600}
 .exp-chip span{font:.72rem var(--mono);color:var(--soft)}
 .exp-chip.active{background:rgba(37,99,235,.08);border-color:rgba(37,99,235,.2)}
 .exp-panel{display:none;padding:18px 20px}
 .exp-panel.active{display:block}
-.exp-head{display:flex;justify-content:space-between;gap:18px;align-items:flex-start;padding-bottom:16px;border-bottom:1px solid var(--border)}
+.exp-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;padding-bottom:16px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.exp-head > div{min-width:0}
 .exp-eyebrow{font:.72rem var(--mono);letter-spacing:.08em;text-transform:uppercase;margin-bottom:8px}
 .exp-head h3{font-size:1.2rem;letter-spacing:-.04em}
-.exp-headline{margin-top:6px;color:var(--muted);line-height:1.55;max-width:62ch}
-.exp-meta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;min-width:min(520px,100%)}
-.mini-stat{padding:10px 12px;border:1px solid var(--border);border-radius:16px;background:var(--surface-2)}
+.exp-headline{margin-top:6px;color:var(--muted);line-height:1.45;max-width:62ch}
+.exp-meta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;min-width:0;width:100%;max-width:520px}
+.mini-stat{padding:10px 12px;border:1px solid var(--border);border-radius:16px;background:var(--surface-2);min-width:0}
 .mini-stat span{display:block;font:.68rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--soft)}
-.mini-stat strong{display:block;margin-top:6px;font-size:.95rem}
-.brief-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0}
-.brief-card{padding:14px;border:1px solid var(--border);border-radius:18px;background:var(--surface-2)}
+.mini-stat strong{display:block;margin-top:6px;font-size:.95rem;overflow-wrap:anywhere}
+.brief-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}
+.brief-card{padding:14px;border:1px solid var(--border);border-radius:18px;background:var(--surface-2);min-width:0}
 .brief-label{font:.68rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--soft)}
-.brief-value{margin-top:8px;font-size:1.08rem;font-weight:700;letter-spacing:-.03em}
-.brief-detail{margin-top:6px;font-size:.8rem;color:var(--muted);line-height:1.45}
+.brief-value{margin-top:8px;font-size:1.25rem;font-weight:700;letter-spacing:-.03em;overflow-wrap:anywhere}
+.brief-detail{margin-top:6px;font-size:.8rem;color:var(--muted);line-height:1.4}
 .exp-details{border-top:1px solid var(--border);padding-top:14px}
-.exp-details summary{cursor:pointer;list-style:none;font-weight:600;color:var(--text)}
+.exp-details summary{cursor:pointer;list-style:none;font-weight:600;color:var(--text);min-height:44px;display:flex;align-items:center}
+.exp-details summary::before{content:'▸';margin-right:8px;color:var(--soft)}
+.exp-details[open] summary::before{content:'▾'}
 .exp-details summary::-webkit-details-marker{display:none}
-.details-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
-.detail-card{padding:16px;border:1px solid var(--border);border-radius:18px;background:var(--surface-2)}
+.details-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:14px}
+.details-grid > *{min-width:0}
+.detail-card{padding:16px;border:1px solid var(--border);border-radius:18px;background:var(--surface-2);min-width:0}
 .detail-card.detail-wide{grid-column:1 / -1}
 .detail-card h4{font:.78rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--soft);margin-bottom:10px}
-.detail-row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid var(--border)}
+.detail-row{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--border);flex-wrap:wrap}
 .detail-row:first-child{padding-top:0;border-top:none}
-.detail-row span{color:var(--muted);font-size:.82rem}
-.detail-row strong{font:600 .85rem var(--mono)}
+.detail-row span{color:var(--muted);font-size:.82rem;min-width:0}
+.detail-row strong{font:600 .85rem var(--mono);overflow-wrap:anywhere}
 .detail-row em{font-style:normal;margin-left:6px}
+.table-wrap{width:100%;max-width:100%;overflow:auto;max-height:420px;border-top:1px solid var(--border);margin-top:10px}
+table{width:100%;border-collapse:collapse}
+th,td{padding:10px 8px;border-bottom:1px solid var(--border);text-align:right;white-space:nowrap;font-size:.82rem}
+th{position:sticky;top:0;background:var(--surface);z-index:2;color:var(--soft);font:500 .68rem var(--mono);letter-spacing:.08em;text-transform:uppercase}
+th:first-child,td:first-child{text-align:left}
 .bar-list{display:grid;gap:8px}
-.bar-row{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center}
+.bar-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center}
 .bar-row span,.bar-row strong{font:.8rem var(--mono)}
 .bar-track{height:10px;border-radius:999px;background:var(--surface-3);overflow:hidden}
 .bar-fill{height:100%;border-radius:999px}
-.narrative{color:var(--muted);line-height:1.65;font-size:.92rem}
+.narrative{color:var(--muted);line-height:1.55;font-size:.88rem;overflow-wrap:anywhere}
 .pos{color:var(--grn)} .neg{color:var(--red)} .neut{color:var(--muted)}
 .disclaimer{text-align:center;color:var(--soft);font:.72rem var(--mono);margin-top:26px}
 @media(max-width:1180px){.summary-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media(max-width:980px){.exp-meta,.brief-grid,.details-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:980px){.exp-meta,.brief-grid,.details-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
 @media(max-width:760px){
   .page{padding:20px 14px 32px}
   .page-header,.exp-head{flex-direction:column}
-  .summary-grid,.exp-meta,.brief-grid,.details-grid{grid-template-columns:1fr}
+  .summary-grid,.exp-meta,.brief-grid,.details-grid{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:360px){
+  .page{padding:16px 10px 28px}
+  .summary-grid{grid-template-columns:1fr}
+  .exp-panel,.selector-wrap,.conclusion-box{padding:14px}
+  .exp-chip,.theme-toggle{padding:10px 12px}
 }
 </style>
 </head>
@@ -978,9 +1123,9 @@ button{font:inherit}
     <div class="page-copy">
       <div class="page-kicker">Hoje / Insights</div>
       <h1>Insights analíticos</h1>
-      <p class="page-desc">Comparativo entre __DATA_D1__ e __DATA_D__/__ANO__ · Spot __SPOT__ · leitura rápida do dia no topo e detalhe por vencimento sob demanda.</p>
+      <p class="page-desc">__DATA_D1__ → __DATA_D__/__ANO__ · Spot __SPOT__ · resumo, cobertura e participação primeiro.</p>
     </div>
-    <div><button id="theme-toggle" class="theme-toggle" onclick="toggleTheme()">Tema</button></div>
+    <div><button id="theme-toggle" class="theme-toggle" aria-label="Alternar tema claro e escuro" onclick="toggleTheme()">Tema</button></div>
   </header>
 
   <section class="summary-grid">__SUMMARY_CARDS__</section>
@@ -993,9 +1138,11 @@ button{font:inherit}
     <ul class="conclusion-list">__CONCLUSION_LIST__</ul>
   </section>
 
+  __SUMMARY_TABLE__
+
   <section class="selector-wrap">
     <div class="selector-head">
-      <div><h3>Por vencimento</h3><p>Selecione um vencimento para manter a leitura focada.</p></div>
+      <div><h3>Por vencimento</h3><p>Detalhe sob demanda.</p></div>
     </div>
     <div class="exp-selector">__SELECTOR_HTML__</div>
   </section>
@@ -1024,10 +1171,11 @@ document.querySelectorAll('.exp-chip').forEach(chip => {
     replacements = {
         "__DATA_D1__": DATA_D1,
         "__DATA_D__": DATA_D,
-        "__ANO__": ANO,
+        "__ANO__": report_year,
         "__SPOT__": f"{spot:.2f}",
         "__SUMMARY_CARDS__": summary_cards_html,
         "__CONCLUSION_LIST__": conclusion_html,
+        "__SUMMARY_TABLE__": summary_table_html,
         "__SELECTOR_HTML__": selector_html,
         "__EXP_PANELS__": exp_html,
     }
@@ -1052,6 +1200,8 @@ def main():
     # Auto-descobre as datas
     print("  🔍 Detectando datas nos arquivos CSV...")
     TAG_D, TAG_D1 = discover_dates()
+    reference_iso = resolve_session_iso(TAG_D)
+    reference_year = reference_iso[:4] if reference_iso else ANO
     
     DATA_D = format_date_label(TAG_D)
     DATA_D1 = format_date_label(TAG_D1) if TAG_D1 else DATA_D
@@ -1067,8 +1217,8 @@ def main():
     print("=" * 65)
     print("  PROCESSANDO DADOS")
     print("=" * 65)
-    print(f"  D-1 : {DATA_D1}/{ANO}")
-    print(f"  D   : {DATA_D}/{ANO}")
+    print(f"  D-1 : {DATA_D1}/{reference_year}")
+    print(f"  D   : {DATA_D}/{reference_year}")
     print(f"  Dir : {os.path.abspath(CSV_DIR)}")
     print(f"  Spot: {SPOT:.2f}")
     print()
@@ -1077,13 +1227,11 @@ def main():
     if not exp_files:
         print(f"⚠ Nenhum vencimento encontrado para TAG_D='{TAG_D}' em '{CSV_DIR}'.")
         sys.exit(1)
-
-    mon_map = {'jan':1,'fev':2,'mar':3,'abr':4,'mai':5,'jun':6,'jul':7,'ago':8,'set':9,'out':10,'nov':11,'dez':12}
-    def exp_sort_key(label):
-        m = re.search(r'(\d{1,2})\s*([A-Za-zç]{3})', label.lower())
-        if m: return (mon_map.get(m.group(2)[:3], 99), int(m.group(1)), label)
-        return (99, 99, label)
-    exp_files.sort(key=lambda e: exp_sort_key(e["label"]))
+    exp_files.sort(key=lambda e: expiry_sort_key(e["label"], reference_iso))
+    exp_files = [e for e in exp_files if (expiry_dte(e["label"], reference_iso) or 0) > 0]
+    if not exp_files:
+        print(f"⚠ Nenhum vencimento ativo encontrado para TAG_D='{TAG_D}' em '{CSV_DIR}'.")
+        sys.exit(1)
 
     PALETTE = ["red", "blu", "grn", "yel", "pur", "org", "cyn"]
     VENCIMENTOS = []
@@ -1123,11 +1271,10 @@ def main():
         print("\n  ERRO: nenhum vencimento com fechamento válido.")
         sys.exit(1)
 
-    reference_iso = tag_to_iso(TAG_D, int(ANO))
     inventory = expiration_inventory(CSV_DIR, TAG_D, reference_iso)
     valid_names = {v['name'] for v in valid_vencimentos}
     missing_expiries = [e['label'] for e in inventory if e['exp_date'] and e['exp_date'] > reference_iso and e['label'] not in valid_names]
-    VENCIMENTOS = [v for v in valid_vencimentos if (get_dte(v['name'], DATA_D) or 0) > 0]
+    VENCIMENTOS = list(valid_vencimentos)
 
     print(f"\n  Spot (fornecido): {SPOT:.2f}")
 
@@ -1149,10 +1296,17 @@ def main():
     aggregate_model_regime = gamma_regime(current_profile.get('gex_net')) if model_complete else 'Indisponível'
     roots = find_profile_roots(agg_profile) if model_complete else []
     agg_flip = min(roots, key=lambda value: abs(value - SPOT)) if roots else None
+    total_gamma_oi = sum(g.get('oi_total', 0) or 0 for g in gex_data.values())
+    aggregate_gamma_coverage = (
+        sum((g.get('gamma_coverage', 0) or 0) * (g.get('oi_total', 0) or 0) for g in gex_data.values()) / total_gamma_oi
+        if total_gamma_oi else None
+    )
+    aggregate_iv_coverage = current_profile.get('iv_coverage') if current_profile else None
     print(f"  GEX estático agregado: {fP(gt_all)} | Flip modelado: {agg_flip} | Regime estático: {agg_regime}")
 
     # Generate insights
-    insights = generate_insights(rankings, gex_data, SPOT, DATA_D)
+    insights = generate_insights(rankings, gex_data, SPOT, DATA_D,
+                                 reference_date=reference_iso, agg_gex_total=gt_all)
 
     # Totals
     total_oi = nullable_sum(nullable_sum([r['coi'], r['poi']]) for r in rankings.values())
@@ -1162,7 +1316,9 @@ def main():
         total_oi = total_vol = None
     # Generate HTML
     generate_html(insights, SPOT, gt_all, agg_flip, agg_regime, total_oi, total_vol, DATA_D1, DATA_D,
-                  missing_expiries=missing_expiries, aggregate_flips=roots, aggregate_model_regime=aggregate_model_regime)
+                  missing_expiries=missing_expiries, aggregate_flips=roots, aggregate_model_regime=aggregate_model_regime,
+                  reference_date=reference_iso, aggregate_iv_coverage=aggregate_iv_coverage,
+                  aggregate_gamma_coverage=aggregate_gamma_coverage, data_year=reference_year)
     print("\n  CONCLUÍDO ✅")
 
 

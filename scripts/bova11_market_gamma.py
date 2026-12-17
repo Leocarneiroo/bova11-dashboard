@@ -89,9 +89,10 @@ def extract_label(filename: str) -> str:
     return ""
 
 
-def discover_expiries_for_tag(data_dir: str, ref_tag: str) -> List[dict]:
+def discover_expiries_for_tag(data_dir: str, ref_tag: str, ref_date: Optional[str] = None) -> List[dict]:
     out = []
     target = normalize_tag(ref_tag)
+    reference = ref_date or tag_to_iso(ref_tag, datetime.now().year)
     patterns = [
         os.path.join(data_dir, "venc * fechamento (*).csv"),
         os.path.join(data_dir, "venc_*_fechamento__*_.csv"),
@@ -113,21 +114,26 @@ def discover_expiries_for_tag(data_dir: str, ref_tag: str) -> List[dict]:
                 continue
             seen.add(key)
             out.append({"label": label, "path": path})
-    out.sort(key=lambda x: x["label"].lower())
+    out.sort(key=lambda x: (
+        expiry_label_to_iso_nearest(x["label"], reference) or "9999-99-99",
+        x["label"].lower(),
+    ))
     return out
 
 
-def missing_previous_expiries(data_dir, tag):
-    reference = tag_to_iso(tag, datetime.now().year)
+def missing_previous_expiries(data_dir, tag, ref_date: Optional[str] = None):
+    reference = ref_date or tag_to_iso(tag, datetime.now().year)
     tags = {extract_tag(os.path.basename(path)) for path in glob.glob(os.path.join(data_dir, "*.csv"))
             if is_primary_close(os.path.basename(path))}
     resolved = {value: tag_to_iso_nearest(value, reference) for value in tags if value}
     previous = [value for value, iso in resolved.items() if iso and reference and iso < reference]
     previous_tag = max(previous, key=lambda value: tag_to_iso_nearest(value, reference)) if previous else None
-    current = {entry["label"] for entry in discover_expiries_for_tag(data_dir, tag)}
-    prior = {entry["label"] for entry in discover_expiries_for_tag(data_dir, previous_tag)} if previous_tag else set()
-    missing = [label for label in sorted(prior - current)
+    current = {entry["label"] for entry in discover_expiries_for_tag(data_dir, tag, reference)}
+    prior = {entry["label"] for entry in discover_expiries_for_tag(data_dir, previous_tag, reference)} if previous_tag else set()
+    missing = [label for label in (prior - current)
                if (expiry_label_to_iso_nearest(label, reference) or reference) > reference]
+    missing.sort(key=lambda label: (
+        expiry_label_to_iso_nearest(label, reference) or "9999-99-99", label.lower()))
     return {"previous_tag": previous_tag, "missing_expiries": missing}
 
 
@@ -136,11 +142,11 @@ def greek_is_valid(raw, greek="gamma"):
     return value is not None and math.isfinite(value) and (value >= 0 if greek in ("gamma", "vega") else True)
 
 
-def summarize_gamma_profiles(expiries, tag, spot):
+def summarize_gamma_profiles(expiries, tag, spot, session_iso=None):
     """Reprice every expiry on the same spot grid before finding aggregate roots."""
     rows = [row for _, chain in expiries for row in chain]
     grid = gamma_model.build_spot_grid(rows, spot)
-    summaries = [gamma_model.gamma_profile_summary(chain, label, tag, spot, spot_range=grid)
+    summaries = [gamma_model.gamma_profile_summary(chain, label, tag, spot, spot_range=grid, session_iso=session_iso)
                  for label, chain in expiries]
     active = [summary for summary in summaries if summary.get("regime") != "Expirado"]
     empty = [label for (label, _), summary in zip(expiries, summaries)
@@ -243,6 +249,14 @@ def to_curve_payload(curve: Dict[float, dict], spot: float, model=None, strike_m
             "spot": spot, "flip": None, "gamma_atual": None,
             "gamma_min_neg": None, "gamma_max_pos": None, "gamma_score": None,
             "gamma_coverage": 0.0, "iv_coverage": 0.0, "regime": None, "spot_profile": [],
+            "static_regime": None, "model_regime": None,
+            "static": {"method": "Gamma do CSV B3 por strike (estático)", "regime": None,
+                       "gamma_atual": None, "gamma_coverage": 0.0, "gamma_score": None,
+                       "gamma_min_neg": None, "gamma_max_pos": None,
+                       "fracao_cobertura": 0.0},
+            "modeled": {"method": "Merton/Black-Scholes por spot com IV observada",
+                        "regime": None, "flip": None, "flips": [], "iv_coverage": 0.0,
+                        "flip_unavailable_reason": "Sem strikes visíveis para o modelo"},
         }
 
     gamma_atual = sum(nets) if all(value is not None for value in nets) else None
@@ -268,22 +282,60 @@ def to_curve_payload(curve: Dict[float, dict], spot: float, model=None, strike_m
 
     visible = [i for i, strike in enumerate(strikes)
                if (strike_min is None or strike >= strike_min) and (strike_max is None or strike <= strike_max)]
+    static_regime = ("Long Gamma" if gamma_atual > 0 else "Short Gamma" if gamma_atual < 0 else "Neutro") if gamma_coverage == 1 and gamma_atual is not None else None
+    model_flip = model.get("flip") if model else None
+    model_flips = list(model.get("flips", [])) if model else []
+    model_iv_coverage = model.get("iv_coverage") if model else None
+    model_regime = model.get("regime") if model else None
+    if not model:
+        model_reason = "Perfil modelado indisponível para esta seleção"
+    elif model_iv_coverage is None or model_iv_coverage < 1:
+        model_reason = "Cobertura de IV observada insuficiente para o flip modelado"
+    elif model_flip is None:
+        model_reason = "Cobertura completa, mas sem troca de sinal de GEX(spot)"
+    else:
+        model_reason = None
+    min_neg_value = {"strike": min_neg[0], "value": min_neg[1]} if min_neg else None
+    max_pos_value = {"strike": max_pos[0], "value": max_pos[1]} if max_pos else None
     return {
         "strikes": [strikes[i] for i in visible],
         "call": [calls[i] for i in visible],
         "put": [puts[i] for i in visible],
         "net": [nets[i] for i in visible],
         "spot": spot,
-        "flip": model["flip"] if model else None,
-        "spot_profile": model["profile"] if model else [],
-        "iv_coverage": model["iv_coverage"] if model else None,
+        "flip": model_flip,
+        "spot_profile": model.get("profile", []) if model else [],
+        "iv_coverage": model_iv_coverage,
         "gamma_coverage": gamma_coverage,
-        "regime": ("Long Gamma" if gamma_atual > 0 else "Short Gamma" if gamma_atual < 0 else "Neutro") if gamma_coverage == 1 and gamma_atual is not None else None,
+        "regime": static_regime,
+        "static_regime": static_regime,
+        "model_regime": model_regime,
         "gamma_atual": gamma_atual,
         "gamma_available": gamma_available,
-        "gamma_min_neg": {"strike": min_neg[0], "value": min_neg[1]} if min_neg else None,
-        "gamma_max_pos": {"strike": max_pos[0], "value": max_pos[1]} if max_pos else None,
+        "gamma_min_neg": min_neg_value,
+        "gamma_max_pos": max_pos_value,
         "gamma_score": gamma_score,
+        "static": {
+            "method": "Gamma do CSV B3 por strike (estático)",
+            "origin": "Gamma observado nos CSVs B3; GEX é hipótese call+/put− e não posição observada de dealers",
+            "units": "R$ por movimento de 1% do spot",
+            "regime": static_regime,
+            "gamma_atual": gamma_atual,
+            "gamma_coverage": gamma_coverage,
+            "gamma_score": gamma_score,
+            "gamma_min_neg": min_neg_value,
+            "gamma_max_pos": max_pos_value,
+        },
+        "modeled": {
+            "method": "Merton/Black-Scholes por spot com IV observada",
+            "origin": "IV e OI observados; perfil modelado sob hipótese call+/put−",
+            "units": "R$ por movimento de 1% do spot",
+            "regime": model_regime,
+            "flip": model_flip,
+            "flips": model_flips,
+            "iv_coverage": model_iv_coverage,
+            "flip_unavailable_reason": model_reason,
+        },
     }
 
 
@@ -301,133 +353,281 @@ def build_html(payload: dict) -> str:
     :root {
       --bg:#f4f6fb; --surface:#ffffff; --surface2:#eef2fa; --text:#111827; --muted:#5b6577;
       --line:#d4ddeb; --blue:#2563eb; --green:#15803d; --red:#b91c1c; --gold:#b45309;
-      --font:'Instrument Sans',system-ui,sans-serif; --mono:'JetBrains Mono',monospace;
+      --font:'Instrument Sans',system-ui,sans-serif; --mono:'JetBrains Mono',ui-monospace,monospace;
     }
     [data-theme="dark"] {
       --bg:#0f172a; --surface:#111c31; --surface2:#1a2a45; --text:#e7edf7; --muted:#9fb0c8;
-      --line:#314a70; --blue:#2f81f7; --green:#22c55e; --red:#ef4444; --gold:#facc15;
+      --line:#314a70; --blue:#60a5fa; --green:#4ade80; --red:#f87171; --gold:#facc15;
     }
     *{box-sizing:border-box;margin:0;padding:0}
-    body{background:var(--bg);color:var(--text);font-family:var(--font);padding:20px}
-    #theme-toggle{position:fixed;top:12px;right:12px;border:1px solid var(--line);background:var(--surface);color:var(--text);padding:8px 10px;border-radius:10px;cursor:pointer}
-    .page{max-width:1360px;margin:0 auto}
-    h1{text-align:center;font-size:3rem;letter-spacing:-.04em;margin:10px 0 14px}
-    .bar{display:flex;gap:10px;justify-content:center;align-items:center;flex-wrap:wrap;margin-bottom:14px}
-    .sel{border:1px solid var(--line);background:var(--surface);color:var(--text);padding:10px 12px;border-radius:10px;font-weight:600}
-    .chart-wrap{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:14px}
-    canvas{max-height:480px}
-    .cards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-top:14px}
-    .card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px}
-    .card .k{font:.72rem var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
-    .card .v{margin-top:6px;font:700 1.4rem var(--mono)}
-    @media(max-width:1100px){.cards{grid-template-columns:1fr 1fr}}
-    @media(max-width:680px){h1{font-size:2.2rem}.cards{grid-template-columns:1fr}}
+    html,body{max-width:100%;overflow-x:hidden}
+    body{background:var(--bg);color:var(--text);font-family:var(--font);padding:16px;line-height:1.45}
+    #theme-toggle{position:fixed;top:10px;right:10px;z-index:10;border:1px solid var(--line);background:var(--surface);color:var(--text);min-height:44px;min-width:44px;padding:8px 12px;border-radius:10px;cursor:pointer;font:600 .9rem var(--font)}
+    #theme-toggle:focus-visible,.sel:focus-visible,.view-btn:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+    .page{max-width:1360px;margin:0 auto;min-width:0}
+    h1{text-align:center;font-size:clamp(1.7rem,6vw,2.8rem);letter-spacing:-.03em;margin:6px 0 10px;padding-right:72px}
+    h2{font-size:clamp(1rem,3.4vw,1.2rem);margin-bottom:4px}
+    .bar{display:flex;gap:10px;justify-content:center;align-items:center;flex-wrap:wrap;margin-bottom:10px;min-width:0}
+    .sel{min-height:44px;max-width:100%;border:1px solid var(--line);background:var(--surface);color:var(--text);padding:8px 12px;border-radius:10px;font-weight:600;font-size:1rem}
+    #meta{flex:1 1 240px;min-width:0;font-size:.9rem;color:var(--muted);border:0;background:transparent;padding:4px 0;text-align:center}
+    .view-toggle{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+    .view-btn{min-height:44px;border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:10px;padding:8px 12px;font-weight:600;cursor:pointer;font-size:.9rem}
+    .view-btn[aria-pressed="true"]{background:var(--blue);border-color:var(--blue);color:#fff}
+    .method{color:var(--muted);margin:0 auto 12px;max-width:960px;font-size:.88rem;text-align:center}
+    .panels{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;margin-top:14px}
+    .panel{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:14px;min-width:0}
+    .panel-head{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline;justify-content:space-between;margin-bottom:6px}
+    .tag{font:.72rem var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+    .panel p{font-size:.9rem;color:var(--muted);margin-bottom:10px}
+    .chart-box{position:relative;width:100%;height:clamp(240px,55vw,420px);min-width:0}
+    canvas{display:block;width:100%!important;height:100%!important;max-width:100%}
+    .cards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-top:12px}
+    .card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:10px;min-width:0}
+    .card .k{font:.68rem var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.04em;overflow-wrap:anywhere}
+    .card .v{margin-top:4px;font:700 clamp(.95rem,3vw,1.25rem) var(--mono);overflow-wrap:anywhere}
+    .card .sign{font-size:.78rem;color:var(--muted);margin-top:2px}
+    .pos{color:var(--green)} .neg{color:var(--red)} .neutral{color:var(--muted)}
+    .fallback{display:none;background:var(--surface2);border:1px solid var(--line);border-radius:10px;padding:12px;font-size:.9rem;white-space:pre-line}
+    details{margin-top:12px;font-size:.9rem;color:var(--muted)}
+    summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
+    .table-scroll{overflow-x:auto;margin-top:8px}
+    table{border-collapse:collapse;width:100%;min-width:320px;font:0.82rem var(--mono)}
+    th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:right}
+    th:first-child,td:first-child{text-align:left}
+    @media(max-width:900px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    @media(max-width:520px){
+      body{padding:10px}
+      h1{text-align:left;padding-right:60px}
+      .bar{align-items:stretch}
+      #mode{width:100%}
+      .view-toggle{width:100%}
+      .view-btn{flex:1 1 100%}
+      .cards{grid-template-columns:minmax(0,1fr)}
+      .panel{padding:12px;border-radius:12px}
+    }
   </style>
 </head>
 <body>
-  <button id="theme-toggle" onclick="toggleTheme()">Tema</button>
-  <div class="page">
+  <button id="theme-toggle" type="button" onclick="toggleTheme()" aria-label="Alternar tema claro e escuro">◐ Tema</button>
+  <main class="page">
     <h1>Market Gamma</h1>
     <div class="bar">
+      <label for="mode" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Vencimento</label>
       <select id="mode" class="sel"></select>
-      <div id="meta" class="sel"></div>
+      <div id="meta" role="status" aria-live="polite"></div>
+      <div class="view-toggle" role="group" aria-label="Alternar visão de GEX">
+        <button type="button" id="btnStatic" class="view-btn" aria-pressed="true">GEX estático por strike</button>
+        <button type="button" id="btnModeled" class="view-btn" aria-pressed="false">GEX modelado por spot</button>
+      </div>
     </div>
-    <p style="color:var(--muted);margin-bottom:10px">GEX por strike no spot atual; flip calculado na curva agregada por spot simulado. Convenção estimada de dealers: calls + / puts −. Unidade: R$ por movimento de 1%.</p>
-    <div class="chart-wrap">
-      <canvas id="gamma"></canvas>
+    <p class="method" id="methodNote"></p>
+    <p class="method">Unidades: R$ por movimento de 1% do spot. Perfis estático (gamma do CSV B3 por strike) e modelado (Merton/Black-Scholes por spot com IV observada) são separados: o modelo não preenche lacunas do estático e vice-versa. GEX é uma hipótese call+/put−; posições de dealers não são observadas e não há previsão de direção.</p>
+
+    <div class="panels">
+      <section class="panel" aria-labelledby="staticTitle">
+        <div class="panel-head"><h2 id="staticTitle">Perfil estático por strike — gamma do CSV B3</h2><span class="tag" id="staticMethod">estático</span></div>
+        <p id="staticNote">Calcula GEX por strike usando o gamma do CSV B3 no spot atual. Não depende da IV nem do perfil modelado. Cobertura de gamma/IO e sinais ausentes aparecem como N/A.</p>
+        <div class="chart-box" id="staticChartBox"><canvas id="gamma" role="img" aria-label="Curva de GEX estático por strike"></canvas></div>
+        <div class="cards" id="staticCards">
+          <div class="card"><div class="k">GEX líquido no spot · R$/1%</div><div class="v" id="c-atual">-</div><div class="sign" id="s-atual"></div></div>
+          <div class="card"><div class="k">Regime estático</div><div class="v" id="c-regime">-</div><div class="sign">Convenção call+/put−</div></div>
+          <div class="card"><div class="k">GEX agregado / maior |GEX|</div><div class="v" id="c-score">-</div><div class="sign">Normalizado</div></div>
+          <div class="card"><div class="k">Cobertura de gamma do CSV</div><div class="v" id="c-gcov">-</div><div class="sign">OI com gamma válido</div></div>
+          <div class="card"><div class="k">Mínimo negativo / máximo positivo</div><div class="v" id="c-ext">-</div><div class="sign" id="s-ext"></div></div>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="modeledTitle">
+        <div class="panel-head"><h2 id="modeledTitle">Perfil modelado por spot — Merton/Black-Scholes</h2><span class="tag" id="modeledMethod">modelado</span></div>
+        <p id="modeledNote">Simula GEX(spot) com IV observada. O flip só é exibido com cobertura completa de IV e troca real de sinal; caso contrário permanece indisponível com o motivo explícito.</p>
+        <div class="chart-box" id="modeledChartBox"><canvas id="gammaModeled" role="img" aria-label="Curva de GEX modelado por spot simulado"></canvas></div>
+        <div class="cards" id="modeledCards">
+          <div class="card"><div class="k">Regime modelado</div><div class="v" id="m-regime">-</div><div class="sign">Cobertura completa exigida</div></div>
+          <div class="card"><div class="k">Flip modelado · R$</div><div class="v" id="m-flip">-</div><div class="sign" id="s-flip"></div></div>
+          <div class="card"><div class="k">Cobertura de IV observada</div><div class="v" id="m-ivcov">-</div><div class="sign">Peso no OI</div></div>
+          <div class="card"><div class="k">Raízes de GEX(spot)</div><div class="v" id="m-roots">-</div><div class="sign">Mudanças de sinal</div></div>
+          <div class="card"><div class="k">Motivo de flip ausente</div><div class="v" id="m-reason" style="font-size:.82rem;font-weight:600">-</div><div class="sign">Transparência de cobertura</div></div>
+        </div>
+      </section>
     </div>
-    <div class="cards">
-      <div class="card"><div class="k">GEX agregado / maior |GEX strike|</div><div class="v" id="c-score">-</div></div>
-      <div class="card"><div class="k">GEX Total no Spot · R$/1%</div><div class="v" id="c-atual">-</div></div>
-      <div class="card"><div class="k">Gamma Mínimo Negativo</div><div class="v" id="c-min">-</div></div>
-      <div class="card"><div class="k">Flip</div><div class="v" id="c-flip">-</div></div>
-      <div class="card"><div class="k">Gamma Máximo Positivo</div><div class="v" id="c-max">-</div></div>
-    </div>
-  </div>
+
+    <div id="fallback" class="fallback" role="status"></div>
+    <details>
+      <summary>Ver resumo textual e dados por strike</summary>
+      <div id="textSummary"></div>
+      <div class="table-scroll"><table id="dataTable"><thead><tr><th>Strike</th><th>Call GEX</th><th>Put GEX</th><th>Net GEX</th></tr></thead><tbody></tbody></table></div>
+      <div class="table-scroll"><table id="modelTable"><thead><tr><th>Spot</th><th>GEX modelado</th><th>IV coverage</th></tr></thead><tbody></tbody></table></div>
+    </details>
+  </main>
 
 <script>
 const DATA = __PAYLOAD__;
-let chart = null;
+let chartStatic = null;
+let chartModeled = null;
+let viewMode = 'static';
+const nf = (v, digits=2) => v == null || !Number.isFinite(v) ? 'N/A' : v.toLocaleString('pt-BR', {minimumFractionDigits: digits, maximumFractionDigits: digits});
 
 function fmtNum(v){
-  if (v === null || v === undefined) return 'N/A';
+  if (v === null || v === undefined || !Number.isFinite(v)) return 'N/A';
   const a = Math.abs(v);
-  if (a >= 1e9) return (v/1e9).toFixed(2)+'B';
-  if (a >= 1e6) return (v/1e6).toFixed(1)+'M';
-  if (a >= 1e3) return (v/1e3).toFixed(1)+'k';
-  return v.toFixed(0);
+  const sign = v > 0 ? '+' : v < 0 ? '−' : '';
+  if (a >= 1e9) return sign + (a/1e9).toLocaleString('pt-BR', {maximumFractionDigits:2}) + 'B';
+  if (a >= 1e6) return sign + (a/1e6).toLocaleString('pt-BR', {maximumFractionDigits:1}) + 'M';
+  if (a >= 1e3) return sign + (a/1e3).toLocaleString('pt-BR', {maximumFractionDigits:1}) + 'k';
+  return sign + a.toLocaleString('pt-BR', {maximumFractionDigits:0});
 }
-
-function draw(mode){
-  const c = DATA.curves[mode];
-  if (!c) return;
-  document.getElementById('meta').textContent = `${DATA.asset} · ${DATA.ref_display} · Spot R$ ${c.spot.toFixed(2)} · Gamma ${(100*(c.gamma_coverage ?? 0)).toFixed(1)}% · IV ${c.iv_coverage == null ? "N/A" : (100*c.iv_coverage).toFixed(1)+"%"}`;
-
+function signText(v){ return v == null || !Number.isFinite(v) ? 'Indisponível' : v > 0 ? 'Positivo' : v < 0 ? 'Negativo' : 'Neutro'; }
+function signClass(v){ return v == null || !Number.isFinite(v) ? 'neutral' : v > 0 ? 'pos' : v < 0 ? 'neg' : 'neutral'; }
+function setCardValue(id, value, signId){
+  const el = document.getElementById(id);
+  const txt = fmtNum(value);
+  el.textContent = txt;
+  el.className = 'v ' + signClass(value);
+  if (signId) document.getElementById(signId).textContent = signText(value);
+}
+function cssVar(name){ return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#5b6577'; }
+function rankedExpiries(){
+  const keys = Object.keys(DATA.curves || {});
+  const only = keys.filter(k => k !== 'AGREGADO').sort((a,b) => String(DATA.expiry_dates[a] || '').localeCompare(String(DATA.expiry_dates[b] || '')) || a.localeCompare(b));
+  return ['AGREGADO', ...only];
+}
+function populateSelect(){
+  const sel = document.getElementById('mode');
+  sel.innerHTML = '';
+  rankedExpiries().forEach(k => {
+    if (!DATA.curves[k]) return;
+    const o = document.createElement('option');
+    o.value = k;
+    const iso = DATA.expiry_dates && DATA.expiry_dates[k];
+    const dateLabel = iso ? ' · ' + iso.split('-').reverse().join('/') : '';
+    o.textContent = k === 'AGREGADO' ? 'Visão completa (agregado)' : k + dateLabel;
+    sel.appendChild(o);
+  });
+  sel.value = 'AGREGADO';
+}
+function updateCards(c){
+  document.getElementById('meta').textContent = `${DATA.asset} · ${DATA.ref_display} · Spot R$ ${nf(c.spot)} · ${c.static_regime || 'regime estático N/A'} · IV ${c.iv_coverage == null ? 'N/A' : (100*c.iv_coverage).toLocaleString('pt-BR',{maximumFractionDigits:1})+'%'}`;
   const missing = DATA.collection_warning?.missing_expiries || [];
-  if (missing.length) document.getElementById('meta').textContent += ' · Coleta parcial: ' + missing.join(', ');
   const empty = DATA.collection_warning?.empty_expiries || [];
+  if (missing.length) document.getElementById('meta').textContent += ' · Coleta parcial: ' + missing.join(', ');
   if (empty.length) document.getElementById('meta').textContent += ' · Vencimentos sem OI válido: ' + empty.join(', ');
-  if (c.gamma_coverage < 1) document.getElementById('meta').textContent += ' · Gamma parcial';
-  document.getElementById('c-score').textContent = c.gamma_score == null ? "N/A" : c.gamma_score.toFixed(2);
-  document.getElementById('c-atual').textContent = fmtNum(c.gamma_atual);
-  document.getElementById('c-min').textContent = c.gamma_min_neg ? `R$ ${c.gamma_min_neg.strike.toFixed(2)} · ${fmtNum(c.gamma_min_neg.value)}` : '-';
-  document.getElementById('c-flip').textContent = c.flip ? `R$ ${c.flip.toFixed(2)}` : '-';
-  document.getElementById('c-max').textContent = c.gamma_max_pos ? `R$ ${c.gamma_max_pos.strike.toFixed(2)} · ${fmtNum(c.gamma_max_pos.value)}` : '-';
-
-  const pos = c.net.map(v => v > 0 ? v : null);
-  const neg = c.net.map(v => v < 0 ? v : null);
-
-  const spotIdx = c.strikes.length ? c.strikes.reduce((best, s, i) => Math.abs(s-c.spot) < Math.abs(c.strikes[best]-c.spot) ? i : best, 0) : 0;
-
-  const vlinePlugin = {
-    id: 'vline',
-    afterDatasetsDraw(ch){
-      const {ctx, chartArea:{top,bottom}, scales:{x}} = ch;
-      ctx.save();
-      if (c.strikes.length) {
-        const xSpot = x.getPixelForValue(spotIdx);
-        ctx.strokeStyle = '#2f81f7'; ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.moveTo(xSpot, top); ctx.lineTo(xSpot, bottom); ctx.stroke();
-      }
-      ctx.restore();
-    }
-  };
-
-  if (chart) chart.destroy();
-  chart = new Chart(document.getElementById('gamma'), {
+  setCardValue('c-atual', c.static?.gamma_atual ?? c.gamma_atual, 's-atual');
+  document.getElementById('c-regime').textContent = c.static_regime || 'Indisponível';
+  document.getElementById('c-regime').className = 'v ' + signClass(c.static?.gamma_atual ?? c.gamma_atual);
+  document.getElementById('c-score').textContent = c.gamma_score == null ? 'N/A' : nf(c.gamma_score);
+  document.getElementById('c-gcov').textContent = c.gamma_coverage == null ? 'N/A' : (100*c.gamma_coverage).toLocaleString('pt-BR',{maximumFractionDigits:1})+'%';
+  const mn = c.gamma_min_neg, mx = c.gamma_max_pos;
+  const ext = document.getElementById('c-ext');
+  ext.textContent = (mn || mx) ? `${mn ? 'R$ '+nf(mn.strike)+' '+fmtNum(mn.value) : 'sem neg'} · ${mx ? 'R$ '+nf(mx.strike)+' '+fmtNum(mx.value) : 'sem pos'}` : 'N/A';
+  ext.className = 'v';
+  document.getElementById('m-regime').textContent = c.modeled?.regime || (c.modeled?.flip_unavailable_reason ? 'Indisponível' : 'N/A');
+  document.getElementById('m-regime').className = 'v ' + signClass(c.modeled?.regime === 'Long Gamma' ? 1 : c.modeled?.regime === 'Short Gamma' ? -1 : null);
+  document.getElementById('m-flip').textContent = c.modeled?.flip != null ? 'R$ ' + nf(c.modeled.flip) : 'N/A';
+  document.getElementById('s-flip').textContent = c.modeled?.flip != null ? 'Cruzamento de sinal' : (c.modeled?.flip_unavailable_reason || 'Indisponível');
+  document.getElementById('m-ivcov').textContent = c.modeled?.iv_coverage == null ? 'N/A' : (100*c.modeled.iv_coverage).toLocaleString('pt-BR',{maximumFractionDigits:1})+'%';
+  document.getElementById('m-roots').textContent = c.modeled?.flips?.length ? c.modeled.flips.map(x => 'R$ ' + nf(x)).join(', ') : (c.modeled?.flip != null ? '1 raiz' : '0');
+  document.getElementById('m-reason').textContent = c.modeled?.flip_unavailable_reason || 'Flip disponível';
+}
+function updateTextDetails(c){
+  const summary = document.getElementById('textSummary');
+  summary.textContent = `Estático: ${c.static_regime || 'Indisponível'}; GEX R$ ${fmtNum(c.static?.gamma_atual ?? c.gamma_atual)} por 1%; cobertura de gamma ${c.gamma_coverage == null ? 'N/A' : (100*c.gamma_coverage).toFixed(1)}%. Modelado: ${c.modeled?.regime || 'Indisponível'}; flip ${c.modeled?.flip != null ? 'R$ '+nf(c.modeled.flip) : 'indisponível ('+(c.modeled?.flip_unavailable_reason||'sem perfil')+')'}; cobertura de IV ${c.modeled?.iv_coverage == null ? 'N/A' : (100*c.modeled.iv_coverage).toFixed(1)}%.`;
+  const body = document.querySelector('#dataTable tbody');
+  body.innerHTML = c.strikes.map((s,i) => `<tr><td>${nf(s)}</td><td>${fmtNum(c.call[i])}</td><td>${fmtNum(c.put[i])}</td><td>${fmtNum(c.net[i])}</td></tr>`).join('');
+  const mbody = document.querySelector('#modelTable tbody');
+  mbody.innerHTML = (c.spot_profile || []).filter((_,i)=> i % Math.max(1, Math.floor((c.spot_profile||[]).length/80)) === 0)
+    .map(r => `<tr><td>${nf(r.spot)}</td><td>${fmtNum(r.gex_net)}</td><td>${r.iv_coverage == null ? 'N/A' : (100*r.iv_coverage).toFixed(1)+'%'}</td></tr>`).join('');
+}
+function makeLineChart(canvasId, labels, datasets, yTitle, plugins=[]){
+  if (typeof Chart === 'undefined') throw new Error('Chart.js indisponível');
+  const text = cssVar('--text'), muted = cssVar('--muted'), line = cssVar('--line');
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return null;
+  return new Chart(canvas.getContext('2d'), {
     type: 'line',
-    data: {
-      labels: c.strikes.map(s => s.toFixed(2)),
-      datasets: [
-        {label:'Positivo', data:pos, borderColor:'#22c55e', backgroundColor:'rgba(34,197,94,.25)', fill:true, pointRadius:0, tension:.25},
-        {label:'Negativo', data:neg, borderColor:'#ef4444', backgroundColor:'rgba(239,68,68,.25)', fill:true, pointRadius:0, tension:.25},
-        {label:'GEX líquido por strike (R$/1%)', data:c.net, borderColor:'#facc15', pointRadius:0, tension:.25, fill:false},
-      ]
-    },
+    data: {labels, datasets},
+    plugins,
     options: {
-      responsive:true,
-      maintainAspectRatio:false,
-      interaction:{mode:'index',intersect:false},
-      plugins:{legend:{labels:{color:getComputedStyle(document.documentElement).getPropertyValue('--text')}}},
-      scales:{
-        x:{ticks:{color:getComputedStyle(document.documentElement).getPropertyValue('--muted')}},
-        y:{ticks:{color:getComputedStyle(document.documentElement).getPropertyValue('--muted')}}
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: {mode:'index', intersect:false},
+      plugins: {
+        legend: {labels:{color:text}},
+        tooltip: {callbacks:{label: ctx => `${ctx.dataset.label}: ${fmtNum(ctx.parsed.y)} R$/1%`}}
+      },
+      scales: {
+        x: {ticks:{color:muted, maxRotation:45, autoSkip:true}, grid:{color:line}, title:{display:true, text:'Strike (R$)', color:muted}},
+        y: {ticks:{color:muted, callback: v => fmtNum(v)}, grid:{color:line}, title:{display:true, text:yTitle, color:muted}}
       }
-    },
-    plugins:[vlinePlugin]
+    }
   });
 }
-
-const sel = document.getElementById('mode');
-Object.keys(DATA.curves).forEach((k, i) => {
-  const o = document.createElement('option');
-  o.value = k;
-  o.textContent = i === 0 ? 'Visão Completa (Agregado)' : k;
-  sel.appendChild(o);
-});
-sel.value = 'AGREGADO';
-sel.addEventListener('change', () => draw(sel.value));
-draw('AGREGADO');
+function drawStatic(c){
+  const pos = c.net.map(v => v != null && v > 0 ? v : null);
+  const neg = c.net.map(v => v != null && v < 0 ? v : null);
+  const spotIdx = c.strikes.length ? c.strikes.reduce((best, s, i) => Math.abs(s-c.spot) < Math.abs(c.strikes[best]-c.spot) ? i : best, 0) : 0;
+  const vlinePlugin = {id:'vline', afterDatasetsDraw(ch){
+    const {ctx, chartArea:{top,bottom}, scales:{x}} = ch; if (!c.strikes.length) return;
+    ctx.save(); ctx.strokeStyle = cssVar('--blue'); ctx.lineWidth = 1.5;
+    const xp = x.getPixelForValue(spotIdx); ctx.beginPath(); ctx.moveTo(xp, top); ctx.lineTo(xp, bottom); ctx.stroke(); ctx.restore();
+  }};
+  if (chartStatic) chartStatic.destroy();
+  chartStatic = makeLineChart('gamma', c.strikes.map(s => nf(s)), [
+    {label:'Positivo', data:pos, borderColor:cssVar('--green'), backgroundColor:'rgba(34,197,94,.20)', fill:true, pointRadius:0, tension:.25},
+    {label:'Negativo', data:neg, borderColor:cssVar('--red'), backgroundColor:'rgba(239,68,68,.20)', fill:true, pointRadius:0, tension:.25},
+    {label:'GEX líquido por strike', data:c.net, borderColor:cssVar('--gold'), pointRadius:0, tension:.25, fill:false},
+  ], 'GEX estático · R$ por 1%', [vlinePlugin]);
+}
+function drawModeled(c){
+  const profile = c.spot_profile || [];
+  if (chartModeled) chartModeled.destroy();
+  chartModeled = makeLineChart('gammaModeled', profile.map(r => nf(r.spot)),
+    [{label:'GEX modelado por spot', data:profile.map(r => r.gex_net), borderColor:cssVar('--blue'), backgroundColor:'rgba(37,99,235,.16)', fill:true, pointRadius:0, tension:.25}],
+    'GEX modelado · R$ por 1%');
+}
+function showFallback(message){
+  const fb = document.getElementById('fallback');
+  fb.style.display = 'block';
+  fb.textContent = message;
+  document.getElementById('staticChartBox').style.display = 'none';
+  document.getElementById('modeledChartBox').style.display = 'none';
+  document.querySelector('details').open = true;
+}
+function setView(mode){
+  viewMode = mode;
+  document.getElementById('btnStatic').setAttribute('aria-pressed', String(mode === 'static'));
+  document.getElementById('btnModeled').setAttribute('aria-pressed', String(mode === 'modeled'));
+  document.getElementById('staticChartBox').style.display = mode === 'static' ? '' : 'none';
+  document.getElementById('modeledChartBox').style.display = mode === 'modeled' ? '' : 'none';
+  document.getElementById('methodNote').textContent = mode === 'static'
+    ? 'Visão estática: GEX por strike com gamma do CSV B3; não é o flip modelado.'
+    : 'Visão modelada: GEX(spot) por Merton/Black-Scholes; flip exige cobertura completa de IV.';
+  draw();
+}
+function draw(){
+  const c = DATA.curves[document.getElementById('mode').value];
+  if (!c) return;
+  updateCards(c);
+  updateTextDetails(c);
+  document.getElementById('staticChartBox').style.display = viewMode === 'static' ? '' : 'none';
+  document.getElementById('modeledChartBox').style.display = viewMode === 'modeled' ? '' : 'none';
+  try {
+    if (viewMode === 'static' && c.strikes.length) drawStatic(c);
+    if (viewMode === 'modeled' && (c.spot_profile || []).length) drawModeled(c);
+  } catch (err) {
+    showFallback('Não foi possível desenhar o gráfico (' + err.message + '). Resumo textual: ' + document.getElementById('textSummary').textContent);
+  }
+}
+populateSelect();
+document.getElementById('mode').addEventListener('change', draw);
+document.getElementById('btnStatic').addEventListener('click', () => setView('static'));
+document.getElementById('btnModeled').addEventListener('click', () => setView('modeled'));
+if (typeof Chart === 'undefined') {
+  setView('static');
+  showFallback('Biblioteca de gráficos externa (Chart.js 4.4.0) indisponível. Use o resumo textual e as tabelas abaixo.');
+} else {
+  setView('static');
+}
+window.addEventListener('bova11:themechange', () => draw());
 </script>
 </body>
 </html>
@@ -457,7 +657,7 @@ def main() -> None:
         fetcher=fetch_spot_close,
     )
 
-    expiries = discover_expiries_for_tag(args.data_dir, args.ref_tag)
+    expiries = discover_expiries_for_tag(args.data_dir, args.ref_tag, ref_iso)
     if not expiries:
         raise SystemExit(f"Nenhum vencimento encontrado para tag {args.ref_tag}")
     if spot is None or spot <= 0:
@@ -472,13 +672,13 @@ def main() -> None:
     agg: Dict[float, dict] = {}
 
     for e in expiries:
-        if gamma_model._resolve_session_and_expiry_t(e["label"], args.ref_tag) == 0:
+        if gamma_model._resolve_session_and_expiry_t(e["label"], args.ref_tag, ref_iso) == 0:
             expired_expiries.append(e["label"])
             continue
         c = parse_gamma_curve(e["path"], e["label"], float(spot), ref_date=ref_iso)
         model_rows = gamma_model.parse_csv(e["path"], ref_date=ref_iso)
         model_expiries.append((e["label"], model_rows))
-        model = gamma_model.gamma_profile_summary(model_rows, e["label"], args.ref_tag, float(spot))
+        model = gamma_model.gamma_profile_summary(model_rows, e["label"], args.ref_tag, float(spot), session_iso=ref_iso)
         payload = to_curve_payload(c, float(spot), model, strike_min, strike_max)
         if payload["strikes"]:
             curves[e["label"]] = payload
@@ -490,10 +690,10 @@ def main() -> None:
             for key in ("call_available", "put_available", "net_available", "oi_total", "oi_with_gamma"):
                 agg[s][key] = agg[s][key] + vals[key] if agg[s][key] is not None and vals[key] is not None else None
 
-    model = summarize_gamma_profiles(model_expiries, args.ref_tag, float(spot))
+    model = summarize_gamma_profiles(model_expiries, args.ref_tag, float(spot), session_iso=ref_iso)
     curves = {"AGREGADO": to_curve_payload(agg, float(spot), model, strike_min, strike_max), **curves}
 
-    collection_warning = missing_previous_expiries(args.data_dir, args.ref_tag)
+    collection_warning = missing_previous_expiries(args.data_dir, args.ref_tag, ref_iso)
     collection_warning["empty_expiries"] = model["empty_expiries"]
     collection_warning["expired_expiries"] = expired_expiries
     payload = {
@@ -501,6 +701,16 @@ def main() -> None:
         "asset": "BOVA11",
         "ref_date": ref_iso,
         "ref_display": datetime.strptime(ref_iso, "%Y-%m-%d").strftime("%d/%m/%Y"),
+        "units": "GEX em R$ por movimento de 1% do spot; GEX estático usa gamma do CSV B3; perfil modelado usa Merton/Black-Scholes por spot com IV observada",
+        "methodology": {
+            "static": "Distribuição por strike com gamma do CSV B3 no spot atual; hipótese call+/put−, não posição observada de dealers",
+            "modeled": "Simulação GEX(spot) com Merton/Black-Scholes e IV observada; flip só existe com cobertura completa e troca de sinal; lacunas não são preenchidas pelo estático",
+            "coverage": "OI e IV ausentes reduzem a cobertura; valores desconhecidos ficam nulos e nunca viram zero",
+        },
+        "expiry_dates": {
+            entry["label"]: expiry_label_to_iso_nearest(entry["label"], ref_iso)
+            for entry in expiries
+        },
         "curves": curves,
     }
 

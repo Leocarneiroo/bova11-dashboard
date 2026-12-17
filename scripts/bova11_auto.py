@@ -18,8 +18,12 @@ O script irá:
 
 import os, json, math, re, glob, sys
 from datetime import datetime
-from bova11_expiry_family import matches_expiry_label
-from bova11_shared import calc_gex_components, find_profile_roots, parse_br_number, expiry_label_to_iso_nearest, parse_b3_close_csv
+from bova11_expiry_family import matches_expiry_label, expiration_inventory
+from bova11_shared import (
+    calc_gex_components, find_profile_roots, parse_br_number,
+    expiry_label_to_iso_nearest, parse_b3_close_csv, tag_to_iso_nearest,
+    discover_date_tags, normalize_tag,
+)
 from bova11_tex_dex_vex import gamma_profile_summary, aggregate_spot_profiles, build_spot_grid, _resolve_session_and_expiry_t
 
 # ═══════════════════════════════════════
@@ -47,26 +51,33 @@ def extract_date_from_filename(filename):
         return m.group(1)
     return None
 
-def parse_date_tag(tag):
-    """Converte tag como '12fev' ou '13fev' para data."""
+def parse_date_tag(tag, year=None):
+    """Converte tag como '12fev' ou '13fev' para data, com ano explícito opcional."""
     meses = {
         'jan': 1, 'fev': 2, 'mar': 3, 'abr': 4, 'mai': 5, 'jun': 6,
         'jul': 7, 'ago': 8, 'set': 9, 'out': 10, 'nov': 11, 'dez': 12
     }
-    m = re.match(r'(\d{1,2})([a-z]{3})$', tag.lower())
+    normalized = normalize_tag(tag)
+    m = re.match(r'(\d{1,2})([a-z]{3})$', normalized)
     if m:
         dia = int(m.group(1))
-        mes = meses.get(m.group(2), 1)
-        return datetime(int(ANO), mes, dia)
+        mes = meses.get(m.group(2))
+        if mes is None:
+            return None
+        try:
+            return datetime(int(year or ANO), mes, dia)
+        except ValueError:
+            return None
     return None
 
 def format_date_label(tag):
-    """Formata tag como '12fev' para label '12/Fev'."""
+    """Formata tag como '12fev' ou '5posout' para label '12/Fev'."""
     meses = {
         'jan': 'Jan', 'fev': 'Fev', 'mar': 'Mar', 'abr': 'Abr', 'mai': 'Mai', 'jun': 'Jun',
         'jul': 'Jul', 'ago': 'Ago', 'set': 'Set', 'out': 'Out', 'nov': 'Nov', 'dez': 'Dez'
     }
-    m = re.match(r'(\d{1,2})([a-z]{3})$', tag.lower())
+    normalized = normalize_tag(tag)
+    m = re.match(r'(\d{1,2})([a-z]{3})$', normalized)
     if m:
         dia = m.group(1)
         mes = meses.get(m.group(2), m.group(2).capitalize())
@@ -94,63 +105,82 @@ def is_primary_fechamento_file(filename):
     )
 
 def discover_dates():
-    """Descobre as datas D-1 e D a partir dos arquivos no diretório."""
-    # Encontra todos os arquivos de fechamento
-    fechamento_files = []
-    
-    # Padrão underscore
-    for fpath in glob.glob(os.path.join(CSV_DIR, "venc_*_fechamento__*_.csv")):
-        filename = os.path.basename(fpath)
-        if not is_primary_fechamento_file(filename):
-            continue
-        tag = extract_date_from_filename(filename)
-        if tag:
-            mtime = os.path.getmtime(fpath)
-            fechamento_files.append((tag, mtime, fpath))
-    
-    # Padrão espaço
-    for fpath in glob.glob(os.path.join(CSV_DIR, "venc * fechamento (*).csv")):
-        filename = os.path.basename(fpath)
-        if not is_primary_fechamento_file(filename):
-            continue
-        tag = extract_date_from_filename(filename)
-        if tag:
-            mtime = os.path.getmtime(fpath)
-            fechamento_files.append((tag, mtime, fpath))
-    
-    if not fechamento_files:
+    """Descobre D-1 e D em ordem cronológica real, inclusive na virada do ano."""
+    tag_d, tag_d1 = discover_date_tags(CSV_DIR)
+    if not tag_d:
         print("❌ Nenhum arquivo de fechamento encontrado no diretório.")
         print("   Esperado: venc_*_fechamento__<tag>_.csv ou 'venc * fechamento (<tag>).csv'")
         sys.exit(1)
-    
-    tags_meta = {}
-    for tag, mtime, _fpath in fechamento_files:
-        meta = tags_meta.setdefault(tag, {"count": 0, "mtime": 0})
-        meta["count"] += 1
-        meta["mtime"] = max(meta["mtime"], mtime)
-
-    tags = [tag for tag, meta in tags_meta.items() if meta["count"] >= 2]
-    if not tags:
-        tags = list(tags_meta.keys())
-    
-    if len(tags) < 1:
-        print("❌ Não foi possível identificar datas nos arquivos.")
-        sys.exit(1)
-    
-    # Se só tem uma tag, usa ela como D (snapshot mode)
-    if len(tags) == 1:
-        print(f"⚠️  Apenas uma data encontrada: {tags[0]}")
+    if not tag_d1:
+        print(f"⚠️  Apenas uma data encontrada: {tag_d}")
         print("   Será usado modo snapshot (apenas D, sem comparação D-1)")
-        return tags[0], None
-    
-    # Ordena por data de modificação (mais antigo = D-1, mais novo = D)
-    tags_sorted = sorted(tags, key=tag_sort_key)
-    
-    # A maior tag cronológica é D; a anterior é D-1
-    tag_d = tags_sorted[-1]
-    tag_d1 = tags_sorted[-2] if len(tags_sorted) >= 2 else None
-    
     return tag_d, tag_d1
+
+
+def resolve_session_iso(tag, data_dir=None):
+    """Data ISO da sessão inferindo o ano pelo mtime dos arquivos da tag."""
+    base = data_dir or CSV_DIR
+    normalized = normalize_tag(tag)
+    best_mtime = None
+    for pattern in (
+        os.path.join(base, "venc_*_fechamento__*_.csv"),
+        os.path.join(base, "venc * fechamento (*).csv"),
+    ):
+        for path in glob.glob(pattern):
+            candidate = extract_date_from_filename(os.path.basename(path))
+            if candidate and normalize_tag(candidate) == normalized:
+                mtime = os.path.getmtime(path)
+                best_mtime = mtime if best_mtime is None else max(best_mtime, mtime)
+    reference = datetime.fromtimestamp(best_mtime).date() if best_mtime is not None else datetime.now().date()
+    return tag_to_iso_nearest(tag, reference)
+
+
+def expiry_iso(label, reference_iso=None):
+    return expiry_label_to_iso_nearest(label, reference_iso or datetime.now().date().isoformat())
+
+
+def expiry_sort_key(label, reference_iso=None):
+    iso = expiry_iso(label, reference_iso)
+    return (iso or "9999-99-99", str(label).lower())
+
+
+def expiry_dte(label, reference_iso):
+    iso = expiry_iso(label, reference_iso)
+    if not iso or not reference_iso:
+        return None
+    try:
+        return (datetime.fromisoformat(iso) - datetime.fromisoformat(reference_iso)).days
+    except ValueError:
+        return None
+
+
+def compute_concentration(values, net_total=None):
+    """Separa participação bruta (módulo) de contribuição líquida (sinal)."""
+    keys = list(values)
+    gross_total = sum(abs(values[key]) for key in keys if values[key] is not None)
+    if net_total is None:
+        net_total = sum(values[key] for key in keys) if values and all(values[key] is not None for key in keys) else None
+    items = {}
+    for key in keys:
+        value = values[key]
+        gross_pct = abs(value) / gross_total * 100 if value is not None and gross_total > 0 else None
+        net_pct = value / net_total * 100 if value is not None and net_total not in (None, 0) else None
+        items[key] = {
+            'gross_share_pct': round(gross_pct, 6) if gross_pct is not None else None,
+            'net_contribution_pct': round(net_pct, 6) if net_pct is not None else None,
+        }
+    return {
+        'gross_total': gross_total,
+        'net_total': net_total,
+        'items': items,
+    }
+
+
+def format_pct_br(value, signed=False):
+    if value is None:
+        return 'N/A'
+    text = f"{value:+.2f}" if signed else f"{value:.2f}"
+    return text.replace('.', ',') + '%'
 
 def ask_spot():
     """Solicita o spot price ao usuário."""
@@ -457,7 +487,7 @@ def build_exp_data(vinfo, rows_d, rows_d1, volmap_d, volmap_d1, spot):
             'dtv': safe_diff(nullable_sum([cv, pv]), nullable_sum([cv1, pv1])),
         })
 
-    mp = calc_max_pain(strikes_out) if strikes_out else 0
+    mp = calc_max_pain(strikes_out) if strikes_out else None
     def avg_iv(key, radius=2):
         vals = [x[key] for x in strikes_out if x[key] is not None and abs(x['s'] - spot) <= radius]
         return round(sum(vals)/len(vals), 2) if vals else None
@@ -467,6 +497,9 @@ def build_exp_data(vinfo, rows_d, rows_d1, volmap_d, volmap_d1, spot):
     pcr_oi1 = safe_ratio(tp_oi1, tc_oi1)
     pcr_vol = safe_ratio(tp_vol, tc_vol)
     pcr_vol1 = safe_ratio(tp_vol1, tc_vol1)
+    if not strikes_out:
+        tc_oi = tp_oi = tc_vol = tp_vol = tc_oi1 = tp_oi1 = tc_vol1 = tp_vol1 = None
+        pcr_oi = pcr_oi1 = pcr_vol = pcr_vol1 = None
 
     return {
         'name': vinfo['name'], 'color': vinfo['color'], 'strikes': strikes_out, 'mp': mp,
@@ -539,6 +572,8 @@ def main():
     # Auto-descobre as datas
     print("  🔍 Detectando datas nos arquivos CSV...")
     TAG_D, TAG_D1 = discover_dates()
+    reference_iso = resolve_session_iso(TAG_D)
+    reference_year = reference_iso[:4] if reference_iso else ANO
     
     DATA_D = format_date_label(TAG_D)
     DATA_D1 = format_date_label(TAG_D1) if TAG_D1 else DATA_D
@@ -554,24 +589,21 @@ def main():
     print("=" * 65)
     print("  PROCESSANDO DADOS")
     print("=" * 65)
-    print(f"  D-1 : {DATA_D1}/{ANO}")
-    print(f"  D   : {DATA_D}/{ANO}")
+    print(f"  D-1 : {DATA_D1}/{reference_year}")
+    print(f"  D   : {DATA_D}/{reference_year}")
     print(f"  Dir : {os.path.abspath(CSV_DIR)}")
     print(f"  Spot: {SPOT:.2f}")
     print()
 
     exp_files = discover_expirations(TAG_D, TAG_D1)
-    exp_files = [entry for entry in exp_files if _resolve_session_and_expiry_t(entry['label'], TAG_D) != 0]
+    exp_files = [
+        entry for entry in exp_files
+        if (expiry_dte(entry['label'], reference_iso) or 0) > 0
+    ]
     if not exp_files:
         print(f"⚠ Nenhum vencimento encontrado para TAG_D='{TAG_D}' em '{CSV_DIR}'.")
         sys.exit(1)
-
-    mon_map = {'jan':1,'fev':2,'mar':3,'abr':4,'mai':5,'jun':6,'jul':7,'ago':8,'set':9,'out':10,'nov':11,'dez':12}
-    def exp_sort_key(label):
-        m = re.search(r'(\d{1,2})\s*([A-Za-zç]{3})', label.lower())
-        if m: return (mon_map.get(m.group(2)[:3], 99), int(m.group(1)), label)
-        return (99, 99, label)
-    exp_files.sort(key=lambda e: exp_sort_key(e["label"]))
+    exp_files.sort(key=lambda e: expiry_sort_key(e["label"], reference_iso))
 
     PALETTE = ["red", "blu", "grn", "yel", "pur", "org", "cyn"]
     VENCIMENTOS = []
@@ -587,6 +619,7 @@ def main():
         })
 
     fech_d, vol_d, fech_d1, vol_d1 = {}, {}, {}, {}
+    valid_vencimentos = []
     for v in VENCIMENTOS:
         k = v["key"]
         fech_d[k]  = parse_fech_csv(v["fech_csv"])
@@ -594,7 +627,16 @@ def main():
         fech_d1[k] = parse_fech_csv(v["fech_csv_d1"]) if v.get("fech_csv_d1") else []
         vol_d1[k]  = parse_vol_csv(v["vol_csv_d1"]) if v.get("vol_csv_d1") else {}
         s1 = f"OK ({len(fech_d1[k])} strikes)" if fech_d1[k] else "N/A (snapshot)"
-        print(f"  ✓ {k}: {v['name']:20s} | D: {len(fech_d[k]):3d} | D-1: {s1}")
+        if fech_d[k]:
+            valid_vencimentos.append(v)
+            print(f"  ✓ {k}: {v['name']:20s} | D: {len(fech_d[k]):3d} | D-1: {s1}")
+        else:
+            print(f"  ⚠ {k}: {v['name']:20s} | D: {len(fech_d[k]):3d} | D-1: {s1} — removido")
+
+    if not valid_vencimentos:
+        print("\n  ERRO: nenhum vencimento com fechamento válido.")
+        sys.exit(1)
+    VENCIMENTOS = valid_vencimentos
 
     print(f"\n  Spot (fornecido): {SPOT:.2f}")
 
@@ -609,10 +651,20 @@ def main():
     all_rows = [row for rows in fech_d.values() for row in rows]
     grid = build_spot_grid(all_rows, SPOT)
     models = {v['key']: gamma_profile_summary(fech_d[v['key']], v['name'], TAG_D, SPOT, spot_range=grid) for v in VENCIMENTOS}
-    previous_labels = {e['label'] for e in discover_expirations(TAG_D1, None)} if TAG_D1 else set()
-    reference = parse_date_tag(TAG_D).date().isoformat()
-    missing_expiries = sorted(label for label in previous_labels - {v['name'] for v in VENCIMENTOS}
-        if (expiry_label_to_iso_nearest(label, reference) or reference) >= reference)
+    valid_names = {v['name'] for v in VENCIMENTOS}
+    inventory = expiration_inventory(CSV_DIR, TAG_D, reference_iso)
+    if inventory:
+        missing_expiries = sorted(
+            entry['label'] for entry in inventory
+            if entry.get('exp_date') and entry['exp_date'] > reference_iso
+            and entry['label'] not in valid_names
+        )
+    else:
+        previous_labels = {e['label'] for e in discover_expirations(TAG_D1, None)} if TAG_D1 else set()
+        missing_expiries = sorted(
+            label for label in previous_labels - valid_names
+            if (expiry_iso(label, reference_iso) or reference_iso) > reference_iso
+        )
     aggregate_model = aggregate_model_summary(models, SPOT, missing_expiries)
     profile, roots = aggregate_model['profile'], aggregate_model['flips']
     agg_gex = []
@@ -628,7 +680,8 @@ def main():
     known_strikes = [row for row in agg_gex if row['n'] is not None]
     dominant = max(known_strikes, key=lambda x: abs(x['n'])) if known_strikes else {'s': 0, 'n': None}
     gt = {k: round(sum(vv['n'] for vv in gex_by_exp[k].values())) if gex_by_exp[k] and all(not vv['partial'] for vv in gex_by_exp[k].values()) else None for k in gex_by_exp}
-    gt_all = sum(gt.values()) if all(value is not None for value in gt.values()) else None
+    gt_all = sum(gt.values()) if not missing_expiries and all(value is not None for value in gt.values()) else None
+    concentration = compute_concentration({v['key']: gt[v['key']] for v in VENCIMENTOS}, gt_all)
     print(f"  GEX: {gf(gt_all)} | Flip: {flip} | Dom: K{dominant['s']}")
 
     agg_ranks = build_agg_ranks(rankings, VENCIMENTOS)
@@ -645,8 +698,13 @@ def main():
     for v in VENCIMENTOS:
         k = v['key']
         r = rankings[k]
+        metrics = concentration['items'].get(k, {})
         exp_list.append({
             'key': k, 'name': v['name'], 'color': v['color'], 'gex': gt[k],
+            'exp_date': expiry_iso(v['name'], reference_iso),
+            'dte': expiry_dte(v['name'], reference_iso),
+            'gross_share_pct': metrics.get('gross_share_pct'),
+            'net_contribution_pct': metrics.get('net_contribution_pct'),
             'iv_c_atm': r['iv_c_atm'], 'div_c_atm': r['div_c_atm'],
             'iv_p_atm': r['iv_p_atm'], 'div_p_atm': r['div_p_atm'],
             'mp': r['mp'],
@@ -671,9 +729,14 @@ def main():
         exp_dom = max(known, key=lambda x: abs(x['n'])) if known else {'s': 0, 'n': None}
         oi_total = sum(row['oi_total'] for row in gex_map.values())
         gamma_coverage = sum(row['oi_with_gamma'] for row in gex_map.values()) / oi_total if oi_total else 0
+        metrics = concentration['items'].get(k, {})
         gex_per_exp[k] = {
             'strikes': gex_strikes,
             'net': gt[k],
+            'exp_date': expiry_iso(v['name'], reference_iso),
+            'dte': expiry_dte(v['name'], reference_iso),
+            'gross_share_pct': metrics.get('gross_share_pct'),
+            'net_contribution_pct': metrics.get('net_contribution_pct'),
             'flip': exp_flip,
             'dom_s': exp_dom['s'],
             'dom_n': exp_dom['n'],
@@ -681,48 +744,84 @@ def main():
             'gamma_coverage': gamma_coverage, 'oi_total': oi_total,
         }
     total_oi = sum(row['oi_total'] for row in gex_per_exp.values())
+    gamma_coverage_total = sum(row['oi_total'] * row['gamma_coverage'] for row in gex_per_exp.values()) / total_oi if total_oi else 0
     gex_per_exp['AGG'] = {'iv_coverage': aggregate_model['iv_coverage'],
-        'gamma_coverage': sum(row['oi_total'] * row['gamma_coverage'] for row in gex_per_exp.values()) / total_oi if total_oi else 0,
+        'gamma_coverage': gamma_coverage_total,
         'regime': aggregate_model['regime'],
-        'missing_expiries': missing_expiries, 'flips': roots}
+        'missing_expiries': missing_expiries, 'flips': roots,
+        'gross_total': concentration['gross_total'],
+        'net_total': concentration['net_total']}
     gex_per_exp_json = json.dumps(gex_per_exp, ensure_ascii=False)
+    coverage = {
+        'missing_expiries': missing_expiries,
+        'iv_coverage': aggregate_model['iv_coverage'],
+        'gamma_coverage': gamma_coverage_total,
+        'expiries_present': len(VENCIMENTOS),
+    }
+    coverage_json = json.dumps(coverage, ensure_ascii=False)
 
     # ═══════════════════════════════════════════════════
     # GENERATE HTMLs
     # ═══════════════════════════════════════════════════
-    generate_html1(rankings_json, keys_js, names_js, agg_ranks_json, SPOT, TAG_D1 or TAG_D, TAG_D, DATA_D1, DATA_D)
-    generate_html2(exp_json, agg_gex_json, gex_per_exp_json, keys_js, names_js, gt, gt_all, flip, dominant, SPOT, TAG_D1 or TAG_D, TAG_D, DATA_D1, DATA_D)
+    generate_html1(rankings_json, keys_js, names_js, agg_ranks_json, SPOT, TAG_D1 or TAG_D, TAG_D, DATA_D1, DATA_D,
+                   reference_year=reference_year, coverage_json=coverage_json)
+    generate_html2(exp_json, agg_gex_json, gex_per_exp_json, keys_js, names_js, gt, gt_all, flip, dominant, SPOT, TAG_D1 or TAG_D, TAG_D, DATA_D1, DATA_D,
+                   reference_year=reference_year, coverage_json=coverage_json)
     print("\n  CONCLUÍDO ✅")
 
 
 # ═══════════════════════════════════════
 # HTML GENERATION
 # ═══════════════════════════════════════
-def generate_html1(rankings_json, keys_js, names_js, agg_ranks_json, SPOT, TAG_D1, TAG_D, DATA_D1, DATA_D):
+def generate_html1(rankings_json, keys_js, names_js, agg_ranks_json, SPOT, TAG_D1, TAG_D, DATA_D1, DATA_D,
+                   reference_year=None, coverage_json=None):
     """HTML 1: Rankings + Tabela + Gregas + Agregado."""
     html = HTML1_TEMPLATE
     for k, v in {
-        '__DATA_D1__': DATA_D1, '__DATA_D__': DATA_D, '__ANO__': ANO,
+        '__DATA_D1__': DATA_D1, '__DATA_D__': DATA_D, '__ANO__': reference_year or ANO,
         '__SPOT__': f"{SPOT:.2f}", '__SPOT_NUM__': f"{SPOT:.2f}",
         '__RANKINGS_JSON__': rankings_json, '__KEYS_JS__': keys_js,
         '__NAMES_JS__': names_js, '__AGG_RANKS_JSON__': agg_ranks_json,
+        '__COVERAGE_JSON__': coverage_json or '{}',
     }.items():
-        html = html.replace(k, v)
+        html = html.replace(k, str(v))
     out = os.path.join(OUTPUT_DIR, f"bova11_rankings_pro_{TAG_D1}_vs_{TAG_D}.html")
     with open(out, "w", encoding="utf-8") as f:
         f.write(html)
     print(f"\n  ✅ HTML 1 (Rankings PRO): {out}")
 
 
-def generate_html2(exp_json, agg_gex_json, gex_per_exp_json, keys_js, names_js, gt, gt_all, flip, dominant, SPOT, TAG_D1, TAG_D, DATA_D1, DATA_D):
+def generate_html2(exp_json, agg_gex_json, gex_per_exp_json, keys_js, names_js, gt, gt_all, flip, dominant, SPOT, TAG_D1, TAG_D, DATA_D1, DATA_D,
+                   reference_year=None, coverage_json=None):
     """HTML 2: GEX por vencimento + agregado."""
     metadata = json.loads(gex_per_exp_json).get('AGG', {})
+    exp_entries = json.loads(exp_json)
+    gross_entries = [entry for entry in exp_entries if entry.get('gross_share_pct') is not None]
+    net_entries = [entry for entry in exp_entries if entry.get('net_contribution_pct') is not None]
+    concentration_note = 'Concentração bruta indisponível.'
+    if gross_entries:
+        leader = max(gross_entries, key=lambda entry: entry['gross_share_pct'])
+        contribution = max(net_entries, key=lambda entry: abs(entry['net_contribution_pct'])) if net_entries else None
+        note = (
+            f'Concentração bruta: {leader["name"]} · '
+            f'<span data-share="{leader["gross_share_pct"]:.2f}">{format_pct_br(leader["gross_share_pct"])}</span> '
+            f'da soma dos módulos por vencimento'
+        )
+        if contribution:
+            relation = 'mesmo sinal do agregado' if contribution['net_contribution_pct'] >= 0 else 'sinal oposto ao agregado'
+            note += (
+                f'; contribuição líquida: {contribution["name"]} · '
+                f'<span data-contribution="{contribution["net_contribution_pct"]:.2f}">'
+                f'{format_pct_br(contribution["net_contribution_pct"], signed=True)}</span> '
+                f'do GEX líquido ({relation})'
+            )
+        concentration_note = note + '.'
     gex_color = "neut" if gt_all is None else "pos" if gt_all >= 0 else "neg"
     reg = metadata.get('regime', 'Indisponível')
     reg_color = 'pos' if reg == 'Long Gamma' else 'neg' if reg == 'Short Gamma' else 'neut'
     html = HTML2_TEMPLATE
     for k, v in {
-        '__DATA_D__': DATA_D, '__DATA_D1__': DATA_D1, '__ANO__': ANO,
+        '__DATA_D__': DATA_D, '__DATA_D1__': DATA_D1, '__ANO__': reference_year or ANO,
         '__SPOT__': f"{SPOT:.2f}",
         '__FLIP__': str(flip if flip is not None else "–"),
         '__GEX_COLOR__': gex_color,
@@ -734,8 +833,10 @@ def generate_html2(exp_json, agg_gex_json, gex_per_exp_json, keys_js, names_js, 
         '__EXP_JSON__': exp_json, '__AGG_JSON__': agg_gex_json,
         '__GEX_PER_EXP_JSON__': gex_per_exp_json,
         '__KEYS_JS__': keys_js, '__NAMES_JS__': names_js,
+        '__COVERAGE_JSON__': coverage_json or '{}',
+        '__CONCENTRATION_NOTE__': concentration_note,
     }.items():
-        html = html.replace(k, v)
+        html = html.replace(k, str(v))
     out = os.path.join(OUTPUT_DIR, f"bova11_gex_pro_{TAG_D1}_vs_{TAG_D}.html")
     with open(out, "w", encoding="utf-8") as f:
         f.write(html)
@@ -773,71 +874,83 @@ HTML1_TEMPLATE = r"""<!DOCTYPE html>
   --shadow:0 22px 50px rgba(0,0,0,.28);
 }
 *{margin:0;padding:0;box-sizing:border-box}
+html,body{max-width:100%;overflow-x:hidden}
 body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14px;-webkit-font-smoothing:antialiased}
 button{font:inherit}
-.page{max-width:1480px;margin:0 auto;padding:28px 24px 44px}
-.page-header{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;margin-bottom:18px}
-.page-copy{max-width:68ch}
+button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.page{max-width:1480px;width:100%;margin:0 auto;padding:28px 24px 44px;min-width:0}
+.page-header{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;margin-bottom:18px;flex-wrap:wrap}
+.page-copy{max-width:68ch;min-width:0}
 .page-kicker{font:500 .72rem var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--soft);margin-bottom:10px}
 .page-header h1{font-size:1.7rem;letter-spacing:-.05em;line-height:1.05}
-.page-desc{margin-top:8px;color:var(--muted);line-height:1.55}
+.page-desc{margin-top:8px;color:var(--muted);line-height:1.45}
 .page-tools{display:flex;align-items:flex-start;gap:10px}
-.theme-toggle{border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:999px;padding:9px 14px;cursor:pointer;transition:border-color .2s,color .2s}
+.theme-toggle{border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:999px;padding:9px 14px;min-height:44px;cursor:pointer;transition:border-color .2s,color .2s}
 .theme-toggle:hover{border-color:var(--accent);color:var(--accent)}
 .theme-toggle.hidden{display:none}
-.scope{background:var(--surface);border:1px solid var(--border);border-radius:22px;padding:18px 20px;box-shadow:var(--shadow);display:flex;justify-content:space-between;gap:20px;align-items:flex-start}
-.scope-copy{max-width:70ch}
+.scope{background:var(--surface);border:1px solid var(--border);border-radius:22px;padding:18px 20px;box-shadow:var(--shadow);display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.scope-copy{max-width:70ch;min-width:0}
 .scope-label{font:.72rem var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--soft);margin-bottom:8px}
 .scope h2{font-size:1.2rem;letter-spacing:-.03em;margin-bottom:6px}
-.scope p{color:var(--muted);line-height:1.55}
-.view-switch{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.scope p{color:var(--muted);line-height:1.45}
+.view-switch{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-start}
 .exp-tabs,.view-switch{margin-top:14px}
 .exp-tabs{display:flex;gap:8px;flex-wrap:wrap}
-.tab,.view-btn{border:1px solid var(--border);background:var(--surface);color:var(--muted);border-radius:999px;padding:10px 14px;cursor:pointer;transition:border-color .2s,background .2s,color .2s}
+.tab,.view-btn{border:1px solid var(--border);background:var(--surface);color:var(--muted);border-radius:999px;padding:10px 14px;min-height:44px;cursor:pointer;transition:border-color .2s,background .2s,color .2s}
 .tab:hover,.view-btn:hover{border-color:var(--accent);color:var(--text)}
 .tab.active,.view-btn.active{background:var(--accent-soft);border-color:rgba(37,99,235,.2);color:var(--accent)}
 .summary-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin:16px 0}
-.kpi{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:14px 16px;box-shadow:var(--shadow)}
+.kpi{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:14px 16px;box-shadow:var(--shadow);min-width:0}
 .kpi .label{font:.68rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--soft)}
-.kpi .value{margin-top:8px;font-size:1.3rem;font-weight:700;letter-spacing:-.04em}
-.kpi .detail{margin-top:6px;color:var(--muted);font-size:.8rem;line-height:1.45}
-.view-panel{display:none}
+.kpi .value{margin-top:8px;font-size:1.5rem;font-weight:700;letter-spacing:-.04em;overflow-wrap:anywhere}
+.kpi .detail{margin-top:6px;color:var(--muted);font-size:.8rem;line-height:1.4}
+.view-panel{display:none;min-width:0}
 .view-panel.active{display:block}
 .summary-layout{display:grid;grid-template-columns:1.1fr .9fr;gap:14px;margin-bottom:14px}
-.panel{background:var(--surface);border:1px solid var(--border);border-radius:22px;padding:18px;box-shadow:var(--shadow)}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:22px;padding:18px;box-shadow:var(--shadow);min-width:0}
 .panel + .panel{margin-top:14px}
-.panel-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:14px}
+.panel-head{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+.panel-head > *{min-width:0}
 .panel-head h3{font-size:1.02rem;letter-spacing:-.03em}
 .panel-kicker{font:.72rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--soft)}
-.panel-sub{color:var(--muted);font-size:.84rem;line-height:1.45}
+.panel-sub{color:var(--muted);font-size:.82rem;line-height:1.4}
 .signal-list{display:grid;gap:10px}
-.signal-row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--border)}
+.signal-row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--border);flex-wrap:wrap}
+.signal-row > div{min-width:0}
 .signal-row:first-child{padding-top:0;border-top:none}
-.signal-row strong{display:block;font-size:.92rem;letter-spacing:-.01em}
-.signal-row span{display:block;margin-top:3px;color:var(--muted);font-size:.79rem;line-height:1.45}
-.signal-value{text-align:right;white-space:nowrap;font:600 .9rem var(--mono)}
+.signal-row strong{display:block;font-size:.9rem;letter-spacing:-.01em}
+.signal-row span{display:block;margin-top:3px;color:var(--muted);font-size:.78rem;line-height:1.4}
+.signal-value{text-align:right;white-space:nowrap;font:700 .98rem var(--mono);margin-left:auto}
 .pos{color:var(--positive)} .neg{color:var(--negative)} .neut{color:var(--muted)} .warn{color:var(--warning)} .cyn{color:var(--cyan)}
 .strike-list{display:grid;gap:10px}
-.strike-item{padding:12px 14px;border:1px solid var(--border);border-radius:16px;background:var(--surface-2)}
-.strike-top{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.strike-item{padding:12px 14px;border:1px solid var(--border);border-radius:16px;background:var(--surface-2);min-width:0}
+.strike-top{display:flex;justify-content:space-between;gap:12px;align-items:baseline;flex-wrap:wrap}
 .strike-top strong{font-size:.95rem}
-.strike-meta{margin-top:4px;color:var(--muted);font-size:.78rem;line-height:1.45}
+.strike-top span{font:700 .95rem var(--mono)}
+.strike-meta{margin-top:4px;color:var(--muted);font-size:.78rem;line-height:1.4;overflow-wrap:anywhere}
 .section-title{font:.8rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--soft);margin:18px 0 10px}
-.table-wrap{overflow:auto;max-height:560px;border-top:1px solid var(--border)}
+.table-wrap{width:100%;max-width:100%;overflow:auto;max-height:560px;border-top:1px solid var(--border)}
 table{width:100%;border-collapse:collapse}
 th,td{padding:11px 10px;border-bottom:1px solid var(--border);text-align:right;white-space:nowrap;font-size:.83rem}
 th{position:sticky;top:0;background:var(--surface);z-index:2;color:var(--soft);font:500 .68rem var(--mono);letter-spacing:.08em;text-transform:uppercase}
 th:first-child,td:first-child{text-align:left}
 tr.focus{background:var(--accent-soft)}
-.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.grid-2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+.grid-2 > *{min-width:0}
 @media(max-width:1180px){.summary-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media(max-width:960px){.summary-layout,.grid-2{grid-template-columns:1fr}}
+@media(max-width:960px){.summary-layout,.grid-2{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:720px){
   .page{padding:20px 14px 32px}
   .page-header,.scope{flex-direction:column}
   .summary-grid{grid-template-columns:1fr 1fr}
+  .summary-layout{grid-template-columns:minmax(0,1fr)}
 }
-@media(max-width:520px){.summary-grid{grid-template-columns:1fr}}
+@media(max-width:360px){
+  .page{padding:16px 10px 28px}
+  .summary-grid{grid-template-columns:1fr}
+  .panel{padding:14px}
+  .tab,.view-btn,.theme-toggle{padding:10px 12px}
+}
 </style>
 </head>
 <body>
@@ -846,10 +959,10 @@ tr.focus{background:var(--accent-soft)}
     <div class="page-copy">
       <div class="page-kicker">Hoje / Rankings</div>
       <h1>Rankings & Overview</h1>
-      <p class="page-desc">Comparativo __DATA_D1__ → __DATA_D__/__ANO__ · Spot __SPOT__ · o resumo abre agregado e o detalhe fica em segundo nível.</p>
+      <p class="page-desc">__DATA_D1__ → __DATA_D__/__ANO__ · Spot __SPOT__ · resumo primeiro, detalhe sob demanda.</p>
     </div>
     <div class="page-tools">
-      <button id="theme-toggle" class="theme-toggle" onclick="toggleTheme()">Tema</button>
+      <button id="theme-toggle" class="theme-toggle" aria-label="Alternar tema claro e escuro" onclick="toggleTheme()">Tema</button>
     </div>
   </header>
 
@@ -857,7 +970,7 @@ tr.focus{background:var(--accent-soft)}
     <div class="scope-copy">
       <div class="scope-label" id="scopeLabel">Agregado do dia</div>
       <h2 id="scopeTitle">Leitura consolidada dos vencimentos</h2>
-      <p id="scopeDesc">Resumo técnico para entender volume, OI e variações implícitas antes de abrir tabela completa.</p>
+      <p id="scopeDesc">Dados, mudança e cobertura antes do detalhe por strike.</p>
     </div>
     <div class="view-switch" id="viewSel"></div>
   </section>
@@ -875,7 +988,9 @@ const D = __RANKINGS_JSON__;
 const KEYS = __KEYS_JS__;
 const NAMES = __NAMES_JS__;
 const AGG = __AGG_RANKS_JSON__;
+const COVERAGE = __COVERAGE_JSON__;
 const SPOT = __SPOT_NUM__;
+const REPORT_YEAR = '__ANO__';
 let cur = 'AGG';
 let view = 'summary';
 
@@ -937,7 +1052,9 @@ function renderScope() {
   if (cur === 'AGG') {
     label.textContent = 'Agregado do dia';
     title.textContent = 'Leitura consolidada dos vencimentos';
-    desc.textContent = `Use este resumo para localizar onde volume, OI e IV estão mais ativos antes de abrir o detalhe por strike. ${KEYS.length} vencimentos foram consolidados.`;
+    const cov = COVERAGE || {};
+    const missing = (cov.missing_expiries || []).length ? ` · Ausentes: ${cov.missing_expiries.join(', ')}` : ' · Vencimentos completos';
+    desc.textContent = `${KEYS.length} vencimentos · IV ${cov.iv_coverage == null ? 'N/A' : (cov.iv_coverage * 100).toFixed(1) + '%'} · Gamma ${cov.gamma_coverage == null ? 'N/A' : (cov.gamma_coverage * 100).toFixed(1) + '%'}${missing}`;
     return;
   }
   const e = D[cur];
@@ -954,8 +1071,9 @@ function renderKPIs() {
     const doi = nullableSum([sum('dcoi'), sum('dpoi')]);
     const dvol = sum('d_tvol');
     const pcr = tpo == null || tco == null ? 'N/A' : (tpo / Math.max(tco, 1)).toFixed(2);
+    const cov = COVERAGE || {};
     el.innerHTML = [
-      ['Vencimentos', KEYS.length, 'Cobertura consolidada do dia', 'cyn'],
+      ['Vencimentos', KEYS.length, `IV ${cov.iv_coverage == null ? 'N/A' : (cov.iv_coverage * 100).toFixed(1) + '%'} · Gamma ${cov.gamma_coverage == null ? 'N/A' : (cov.gamma_coverage * 100).toFixed(1) + '%'}`, 'cyn'],
       ['OI Total', fI(nullableSum([tco, tpo])), `Call ${fI(tco)} · Put ${fI(tpo)}`, ''],
       ['ΔOI Total', fI(doi), `Call ${fI(sum('dcoi'))} · Put ${fI(sum('dpoi'))}`, pc(doi)],
       ['Volume D', fI(nullableSum([tcv, tpv])), `Call ${fI(tcv)} · Put ${fI(tpv)}`, ''],
@@ -1001,7 +1119,7 @@ function renderSummary() {
       <section class="panel">
         <div class="panel-head">
           <div><div class="panel-kicker">Resumo</div><h3>Top movimentos</h3></div>
-          <div class="panel-sub">Leitura rápida para decidir se vale abrir o detalhe por strike.</div>
+          <div class="panel-sub">Destaques do período; detalhe por strike abaixo.</div>
         </div>
         <div class="signal-list">
           ${topVolume ? signalRow('Maior volume total', `K${topVolume.s} · ${fI(topVolume.tv)}`, `Call ${fI(topVolume.cv)} · Put ${fI(topVolume.pv)}`) : ''}
@@ -1015,7 +1133,7 @@ function renderSummary() {
       <section class="panel">
         <div class="panel-head">
           <div><div class="panel-kicker">Foco</div><h3>Strikes de atenção</h3></div>
-          <div class="panel-sub">Os níveis com maior combinação de volume e deslocamento.</div>
+          <div class="panel-sub">Maior volume e deslocamento.</div>
         </div>
         <div class="strike-list">${strikeCards}</div>
       </section>
@@ -1037,7 +1155,7 @@ function renderSummary() {
       <section class="panel">
         <div class="panel-head">
           <div><div class="panel-kicker">Cobertura</div><h3>Resumo por vencimento</h3></div>
-          <div class="panel-sub">Comparação rápida antes de aprofundar em um vencimento específico.</div>
+          <div class="panel-sub">Comparação entre vencimentos ativos.</div>
         </div>
         <div class="table-wrap">
           <table>
@@ -1054,7 +1172,7 @@ function renderSummary() {
       <section class="panel">
         <div class="panel-head">
           <div><div class="panel-kicker">Contexto</div><h3>Leitura do vencimento</h3></div>
-          <div class="panel-sub">Resumo para leitura técnica sem abrir a tabela completa.</div>
+          <div class="panel-sub">Síntese do vencimento; tabela completa sob demanda.</div>
         </div>
         <div class="signal-list">
           ${signalRow('OI total', fI(nullableSum([exp.coi, exp.poi])), `Call ${fI(exp.coi)} · Put ${fI(exp.poi)}`)}
@@ -1202,66 +1320,78 @@ HTML2_TEMPLATE = r"""<!DOCTYPE html>
   --shadow:0 22px 50px rgba(0,0,0,.28);
 }
 *{margin:0;padding:0;box-sizing:border-box}
+html,body{max-width:100%;overflow-x:hidden}
 body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14px;-webkit-font-smoothing:antialiased}
 button{font:inherit}
-.page{max-width:1440px;margin:0 auto;padding:28px 24px 44px}
-.page-header{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;margin-bottom:18px}
+button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.page{max-width:1440px;width:100%;margin:0 auto;padding:28px 24px 44px;min-width:0}
+.page-header{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;margin-bottom:18px;flex-wrap:wrap}
+.page-header > div{min-width:0}
 .page-kicker{font:.72rem var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--soft);margin-bottom:10px}
 .page-header h1{font-size:1.7rem;letter-spacing:-.05em;line-height:1.05}
-.page-desc{margin-top:8px;color:var(--muted);line-height:1.55;max-width:70ch}
-.theme-toggle{border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:999px;padding:9px 14px;cursor:pointer;transition:border-color .2s,color .2s}
+.page-desc{margin-top:8px;color:var(--muted);line-height:1.45;max-width:70ch}
+.theme-toggle{border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:999px;padding:9px 14px;min-height:44px;cursor:pointer;transition:border-color .2s,color .2s}
 .theme-toggle:hover{border-color:var(--accent);color:var(--accent)}
 .theme-toggle.hidden{display:none}
-.scope{background:var(--surface);border:1px solid var(--border);border-radius:22px;padding:18px 20px;box-shadow:var(--shadow);display:flex;justify-content:space-between;gap:20px;align-items:flex-start}
-.scope-copy{max-width:70ch}
+.scope{background:var(--surface);border:1px solid var(--border);border-radius:22px;padding:18px 20px;box-shadow:var(--shadow);display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.scope-copy{max-width:70ch;min-width:0}
 .scope-label{font:.72rem var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--soft);margin-bottom:8px}
 .scope h2{font-size:1.2rem;letter-spacing:-.03em;margin-bottom:6px}
-.scope p{color:var(--muted);line-height:1.55}
+.scope p{color:var(--muted);line-height:1.45}
 .view-switch,.tabs{margin-top:14px;display:flex;gap:8px;flex-wrap:wrap}
-.tab,.view-btn{border:1px solid var(--border);background:var(--surface);color:var(--muted);border-radius:999px;padding:10px 14px;cursor:pointer;transition:border-color .2s,background .2s,color .2s}
+.tab,.view-btn{border:1px solid var(--border);background:var(--surface);color:var(--muted);border-radius:999px;padding:10px 14px;min-height:44px;cursor:pointer;transition:border-color .2s,background .2s,color .2s}
 .tab:hover,.view-btn:hover{border-color:var(--accent);color:var(--text)}
 .tab.active,.view-btn.active{background:var(--accent-soft);border-color:rgba(37,99,235,.2);color:var(--accent)}
 .summary-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin:16px 0}
-.kpi{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:14px 16px;box-shadow:var(--shadow)}
+.kpi{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:14px 16px;box-shadow:var(--shadow);min-width:0}
 .kpi .label{font:.68rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--soft)}
-.kpi .value{margin-top:8px;font-size:1.3rem;font-weight:700;letter-spacing:-.04em}
-.kpi .detail{margin-top:6px;color:var(--muted);font-size:.8rem;line-height:1.45}
-.view-panel{display:none}
+.kpi .value{margin-top:8px;font-size:1.5rem;font-weight:700;letter-spacing:-.04em;overflow-wrap:anywhere}
+.kpi .detail{margin-top:6px;color:var(--muted);font-size:.8rem;line-height:1.4}
+.view-panel{display:none;min-width:0}
 .view-panel.active{display:block}
-.layout{display:grid;grid-template-columns:1.05fr .95fr;gap:14px;margin-bottom:14px}
-.panel{background:var(--surface);border:1px solid var(--border);border-radius:22px;padding:18px;box-shadow:var(--shadow)}
+.layout{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:14px;margin-bottom:14px}
+.layout > *{min-width:0}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:22px;padding:18px;box-shadow:var(--shadow);min-width:0}
 .panel + .panel{margin-top:14px}
-.panel-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:14px}
+.panel-head{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+.panel-head > *{min-width:0}
 .panel-head h3{font-size:1.02rem;letter-spacing:-.03em}
 .panel-kicker{font:.72rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--soft)}
-.panel-sub{color:var(--muted);font-size:.84rem;line-height:1.45}
+.panel-sub{color:var(--muted);font-size:.82rem;line-height:1.4}
 .signal-list{display:grid;gap:10px}
-.signal-row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--border)}
+.signal-row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--border);flex-wrap:wrap}
+.signal-row > div{min-width:0}
 .signal-row:first-child{padding-top:0;border-top:none}
-.signal-row strong{display:block;font-size:.92rem;letter-spacing:-.01em}
-.signal-row span{display:block;margin-top:3px;color:var(--muted);font-size:.79rem;line-height:1.45}
-.signal-value{text-align:right;white-space:nowrap;font:600 .9rem var(--mono)}
+.signal-row strong{display:block;font-size:.9rem;letter-spacing:-.01em}
+.signal-row span{display:block;margin-top:3px;color:var(--muted);font-size:.78rem;line-height:1.4}
+.signal-value{text-align:right;white-space:nowrap;font:700 .98rem var(--mono);margin-left:auto}
 .pos{color:var(--positive)} .neg{color:var(--negative)} .neut{color:var(--muted)} .warn{color:var(--warning)} .cyn{color:var(--cyan)}
 .bar-list{display:grid;gap:10px}
-.bar-item{display:grid;gap:6px;padding:12px 14px;border:1px solid var(--border);border-radius:16px;background:var(--surface-2)}
-.bar-top{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
-.bar-meta{font-size:.78rem;color:var(--muted);line-height:1.45}
+.bar-item{display:grid;gap:6px;padding:12px 14px;border:1px solid var(--border);border-radius:16px;background:var(--surface-2);min-width:0}
+.bar-top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.bar-top span{font:700 .95rem var(--mono)}
+.bar-meta{font-size:.78rem;color:var(--muted);line-height:1.4;overflow-wrap:anywhere}
 .bar-track{height:10px;border-radius:999px;background:var(--surface-3);overflow:hidden}
 .bar-fill{height:100%;border-radius:999px}
-.table-wrap{overflow:auto;max-height:600px;border-top:1px solid var(--border)}
+.table-wrap{width:100%;max-width:100%;overflow:auto;max-height:600px;border-top:1px solid var(--border)}
 table{width:100%;border-collapse:collapse}
 th,td{padding:11px 10px;border-bottom:1px solid var(--border);text-align:right;white-space:nowrap;font-size:.83rem}
 th{position:sticky;top:0;background:var(--surface);z-index:2;color:var(--soft);font:500 .68rem var(--mono);letter-spacing:.08em;text-transform:uppercase}
 th:first-child,td:first-child{text-align:left}
 tr.focus{background:var(--accent-soft)}
 @media(max-width:1180px){.summary-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media(max-width:960px){.layout{grid-template-columns:1fr}}
+@media(max-width:960px){.layout{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:720px){
   .page{padding:20px 14px 32px}
   .page-header,.scope{flex-direction:column}
   .summary-grid{grid-template-columns:1fr 1fr}
 }
-@media(max-width:520px){.summary-grid{grid-template-columns:1fr}}
+@media(max-width:360px){
+  .page{padding:16px 10px 28px}
+  .summary-grid{grid-template-columns:1fr}
+  .panel{padding:14px}
+  .tab,.view-btn,.theme-toggle{padding:10px 12px}
+}
 </style>
 </head>
 <body>
@@ -1270,10 +1400,10 @@ tr.focus{background:var(--accent-soft)}
     <div>
       <div class="page-kicker">Hoje / GEX</div>
       <h1>GEX & MaxPain</h1>
-      <p class="page-desc">Comparativo __DATA_D1__ → __DATA_D__/__ANO__ · Spot __SPOT__ · abertura em regime agregado, com detalhe por vencimento apenas quando necessário.</p>
+      <p class="page-desc">__DATA_D1__ → __DATA_D__/__ANO__ · Spot __SPOT__ · agregado primeiro; participação bruta e contribuição líquida separadas.</p>
     </div>
     <div>
-      <button id="theme-toggle" class="theme-toggle" onclick="toggleTheme()">Tema</button>
+      <button id="theme-toggle" class="theme-toggle" aria-label="Alternar tema claro e escuro" onclick="toggleTheme()">Tema</button>
     </div>
   </header>
 
@@ -1281,7 +1411,7 @@ tr.focus{background:var(--accent-soft)}
     <div class="scope-copy">
       <div class="scope-label" id="scopeLabel">Agregado do dia</div>
       <h2 id="scopeTitle">Regime gamma consolidado</h2>
-      <p id="scopeDesc">Visão inicial do flip, do strike dominante e do balanço líquido de exposição antes do detalhe por vencimento.</p>
+      <p id="scopeDesc">__CONCENTRATION_NOTE__</p>
     </div>
     <div class="view-switch" id="viewSel"></div>
   </section>
@@ -1300,6 +1430,8 @@ const GEX_EXP = __GEX_PER_EXP_JSON__;
 const KEYS = __KEYS_JS__;
 const NAMES = __NAMES_JS__;
 const SPOT = parseFloat('__SPOT__');
+const COVERAGE = __COVERAGE_JSON__;
+const REPORT_YEAR = '__ANO__';
 let gexCur = 'AGG';
 let gexView = 'summary';
 
@@ -1308,6 +1440,8 @@ const pc = n => n == null ? 'neut' : n >= 0 ? 'pos' : 'neg';
 const nullableSum = values => values.every(value => value != null) ? values.reduce((a, b) => a + b, 0) : null;
 const fI = n => { if(n == null) return '–'; const a = Math.abs(n); return a >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : a >= 1e3 ? (n / 1e3).toFixed(0) + 'k' : String(Math.round(n)); };
 const fG = n => n == null ? '–' : `${n >= 0 ? '+' : '−'}${fI(Math.abs(n))}`;
+const fShare = (n, signed=false) => n == null ? 'N/A' : `${signed && n >= 0 ? '+' : ''}${n.toFixed(2).replace('.', ',')}%`;
+const expLabel = exp => exp.exp_date && String(exp.exp_date).slice(0, 4) !== REPORT_YEAR ? `${exp.name} (${String(exp.exp_date).slice(0, 4)})` : exp.name;
 const signalRow = (label, value, detail, tone = '') => `<div class="signal-row"><div><strong>${label}</strong><span>${detail}</span></div><div class="signal-value ${tone}">${value}</div></div>`;
 const currentMeta = () => GEX_EXP[gexCur];
 const currentRows = () => gexCur === 'AGG' ? AGG : GEX_EXP[gexCur].strikes;
@@ -1317,7 +1451,7 @@ function renderTabs() {
   const tabs = [`<button class="tab ${gexCur === 'AGG' ? 'active' : ''}" data-k="AGG">Agregado</button>`];
   KEYS.forEach((key, index) => {
     const exp = EXP.find(item => item.key === key);
-    tabs.push(`<button class="tab ${gexCur === key ? 'active' : ''}" data-k="${key}" style="${gexCur === key ? `border-color:${cc(exp.color)};color:${cc(exp.color)}` : ''}">${NAMES[index]}</button>`);
+    tabs.push(`<button class="tab ${gexCur === key ? 'active' : ''}" data-k="${key}" style="${gexCur === key ? `border-color:${cc(exp.color)};color:${cc(exp.color)}` : ''}">${expLabel(exp)}</button>`);
   });
   el.innerHTML = tabs.join('');
   el.querySelectorAll('.tab').forEach(tab => {
@@ -1347,14 +1481,15 @@ function renderScope() {
   if (gexCur === 'AGG') {
     label.textContent = 'Agregado do dia';
     title.textContent = 'Regime gamma consolidado';
-    desc.textContent = 'Resumo operacional do flip agregado, do strike dominante e da distribuição líquida de GEX.';
+    const cov = COVERAGE || {};
+    desc.textContent = `Flip ${'__FLIP__'} · ${KEYS.length} vencimentos · IV ${cov.iv_coverage == null ? 'N/A' : (cov.iv_coverage * 100).toFixed(1) + '%'} · Gamma ${cov.gamma_coverage == null ? 'N/A' : (cov.gamma_coverage * 100).toFixed(1) + '%'}${(cov.missing_expiries || []).length ? ' · Ausentes: ' + cov.missing_expiries.join(', ') : ''}`;
     return;
   }
   const exp = EXP.find(item => item.key === gexCur);
   const g = GEX_EXP[gexCur];
   const regime = g.regime || 'Indisponível';
-  label.textContent = exp.name;
-  title.textContent = `Leitura de ${exp.name}`;
+  label.textContent = expLabel(exp);
+  title.textContent = `Leitura de ${expLabel(exp)}`;
   desc.textContent = `${regime} com dominante em K${g.dom_s} e exposição líquida ${fG(g.net)}.`;
 }
 
@@ -1366,7 +1501,7 @@ function renderKpis() {
       ['Regime', '__REG__', 'Leitura do flip agregado', '__REG_COLOR__', ''],
       ['Flip agregado', '__FLIP__', 'Referência versus spot __SPOT__', 'warn', ''],
       ['Dominante', 'K__DOM_K__', 'Net __DOM_GEX__ no strike dominante', '', ''],
-      ['Vencimentos', KEYS.length, 'Cobertura agregada do dia', 'cyn', ''],
+      ['Vencimentos', KEYS.length, `IV ${COVERAGE.iv_coverage == null ? 'N/A' : (COVERAGE.iv_coverage * 100).toFixed(1) + '%'} · Gamma ${COVERAGE.gamma_coverage == null ? 'N/A' : (COVERAGE.gamma_coverage * 100).toFixed(1) + '%'}`, 'cyn', ''],
     ].map(([label, value, detail, tone, style]) => `<div class="kpi"><div class="label">${label}</div><div class="value ${tone}" style="${style}">${value}</div><div class="detail">${detail}</div></div>`).join('');
     return;
   }
@@ -1375,7 +1510,7 @@ function renderKpis() {
   const regime = g.regime || 'Indisponível';
   const regClass = regime === 'Long Gamma' ? 'pos' : regime === 'Short Gamma' ? 'neg' : 'neut';
   el.innerHTML = [
-    ['Vencimento', exp.name, `Max pain K${exp.mp}`, '', `color:${cc(exp.color)}`],
+    ['Vencimento', expLabel(exp), `Max pain K${exp.mp == null ? 'N/A' : exp.mp}`, '', `color:${cc(exp.color)}`],
     ['Net GEX', fG(g.net), `Dominante K${g.dom_s} (${fG(g.dom_n)})`, pc(g.net), ''],
     ['Flip', g.flip == null ? '–' : g.flip, regime, 'warn', ''],
     ['Regime', regime, `Spot ${SPOT.toFixed(2)}`, regClass, ''],
@@ -1406,38 +1541,45 @@ function renderSummary() {
     const g = GEX_EXP[exp.key];
     return `
       <tr>
-        <td style="color:${cc(exp.color)}">${exp.name}</td>
+        <td style="color:${cc(exp.color)}">${expLabel(exp)}</td>
         <td class="${pc(g.net)}">${fG(g.net)}</td>
+        <td>${exp.gross_share_pct == null ? 'N/A' : `<span data-share="${exp.gross_share_pct.toFixed(2)}">${fShare(exp.gross_share_pct)}</span>`}</td>
+        <td class="${pc(exp.net_contribution_pct)}">${exp.net_contribution_pct == null ? 'N/A' : `<span data-contribution="${exp.net_contribution_pct.toFixed(2)}">${fShare(exp.net_contribution_pct, true)}</span>`}</td>
         <td>${g.flip == null ? '–' : g.flip}</td>
         <td>K${g.dom_s}</td>
         <td>${exp.iv_c_atm == null ? 'N/A' : exp.iv_c_atm + '%'}</td>
         <td class="${pc(exp.div_c_atm)}">${exp.div_c_atm == null ? 'N/A' : (exp.div_c_atm >= 0 ? '+' : '') + exp.div_c_atm.toFixed(2) + 'pp'}</td>
-        <td>${exp.pcr_oi}</td>
+        <td>${exp.pcr_oi == null ? 'N/A' : exp.pcr_oi}</td>
       </tr>`;
   }).join('');
+  const grossRows = EXP.filter(exp => exp.gross_share_pct != null);
+  const netRows = EXP.filter(exp => exp.net_contribution_pct != null);
+  const grossLeader = grossRows.length ? [...grossRows].sort((a,b) => b.gross_share_pct - a.gross_share_pct)[0] : null;
+  const netLeader = netRows.length ? [...netRows].sort((a,b) => Math.abs(b.net_contribution_pct) - Math.abs(a.net_contribution_pct))[0] : null;
 
   let html = `
     <div class="layout">
       <section class="panel">
         <div class="panel-head">
           <div><div class="panel-kicker">Resumo</div><h3>Leitura do regime</h3></div>
-          <div class="panel-sub">Use este bloco antes de abrir o detalhe por strike.</div>
+          <div class="panel-sub">Número, mudança e cobertura antes do detalhe.</div>
         </div>
         <div class="signal-list">
-          ${gexCur === 'AGG' ? signalRow('Regime agregado', '__REG__', `Flip __FLIP__ versus spot __SPOT__`, '__REG_COLOR__') : signalRow('Regime do vencimento', GEX_EXP[gexCur].regime || 'Indisponível', `Flip ${GEX_EXP[gexCur].flip == null ? '–' : GEX_EXP[gexCur].flip}`, GEX_EXP[gexCur].regime === 'Long Gamma' ? 'pos' : GEX_EXP[gexCur].regime === 'Short Gamma' ? 'neg' : 'neut')}
+          ${gexCur === 'AGG' ? signalRow('Regime agregado', '__REG__', `Flip __FLIP__ · Spot __SPOT__`, '__REG_COLOR__') : signalRow('Regime do vencimento', GEX_EXP[gexCur].regime || 'Indisponível', `Flip ${GEX_EXP[gexCur].flip == null ? '–' : GEX_EXP[gexCur].flip}`, GEX_EXP[gexCur].regime === 'Long Gamma' ? 'pos' : GEX_EXP[gexCur].regime === 'Short Gamma' ? 'neg' : 'neut')}
+          ${grossLeader ? signalRow('Concentração bruta', `${expLabel(grossLeader)} · ${fShare(grossLeader.gross_share_pct)}`, 'Módulo do vencimento / soma dos módulos; soma 100% quando há exposição.', '') : ''}
+          ${netLeader ? signalRow('Contribuição líquida', `${expLabel(netLeader)} · ${fShare(netLeader.net_contribution_pct, true)}`, 'Sinal explícito em relação ao GEX líquido agregado.', pc(netLeader.net_contribution_pct)) : ''}
           ${topPositive ? signalRow('Maior GEX positivo', `K${topPositive.s} · ${fG(topPositive.n)}`, `Call ${fG(topPositive.c)} · Put ${fG(topPositive.p)}`, pc(topPositive.n)) : ''}
           ${topNegative ? signalRow('Maior GEX negativo', `K${topNegative.s} · ${fG(topNegative.n)}`, `Call ${fG(topNegative.c)} · Put ${fG(topNegative.p)}`, pc(topNegative.n)) : ''}
-          ${signalRow('Cobertura das gregas', (100 * (currentMeta().gamma_coverage || 0)).toFixed(1) + '% gamma · ' + (100 * (currentMeta().iv_coverage || 0)).toFixed(1) + '% IV', 'Percentual do OI com dados disponíveis. Exposição parcial não define regime.', '')}
-          ${signalRow('Hipótese de inventário', 'Call + / Put −', 'GEX estimado em R$ por movimento de 1%; posições dos dealers não são observadas.', '')}
-          ${gexCur === 'AGG' && currentMeta().missing_expiries.length ? signalRow('Vencimentos ausentes versus D-1', currentMeta().missing_expiries.join(', '), 'Comparação diária com cobertura diferente.', 'warn') : ''}
-          ${signalRow('Spot monitorado', SPOT.toFixed(2), 'Referência usada na leitura de regime', 'cyn')}
-          ${signalRow('Range útil', '__RMIN__–__RMAX__', 'Janela usada para o mapa de GEX por strike', '')}
+          ${signalRow('Cobertura das gregas', (100 * (currentMeta().gamma_coverage || 0)).toFixed(1) + '% gamma · ' + (100 * (currentMeta().iv_coverage || 0)).toFixed(1) + '% IV', 'Percentual do OI com dado observado; parcial não define regime.', '')}
+          ${signalRow('Hipótese de inventário', 'Call + / Put −', 'GEX estimado por 1% de movimento; posições de dealers não são observadas.', '')}
+          ${gexCur === 'AGG' && (currentMeta().missing_expiries || []).length ? signalRow('Vencimentos ausentes versus D-1', currentMeta().missing_expiries.join(', '), 'Cobertura diária diferente; totais ficam indisponíveis.', 'warn') : ''}
+          ${signalRow('Spot monitorado', SPOT.toFixed(2), 'Referência usada no regime', 'cyn')}
         </div>
       </section>
       <section class="panel">
         <div class="panel-head">
           <div><div class="panel-kicker">Mapa</div><h3>Strikes dominantes</h3></div>
-          <div class="panel-sub">Os níveis com maior impacto líquido na exposição.</div>
+          <div class="panel-sub">Maior impacto líquido no GEX.</div>
         </div>
         <div class="bar-list">${renderBarList(topAbs)}</div>
       </section>
@@ -1445,11 +1587,11 @@ function renderSummary() {
     <section class="panel">
       <div class="panel-head">
         <div><div class="panel-kicker">Cobertura</div><h3>Resumo por vencimento</h3></div>
-        <div class="panel-sub">Comparação rápida para decidir qual vencimento merece aprofundamento.</div>
+        <div class="panel-sub">Ordem cronológica; participação bruta e contribuição líquida em campos separados.</div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Vencimento</th><th>Net GEX</th><th>Flip</th><th>Dominante</th><th>IV C ATM</th><th>ΔIV C</th><th>PCR OI</th></tr></thead>
+          <thead><tr><th>Vencimento</th><th>Net GEX</th><th>Part. bruta</th><th>Contrib. líquida</th><th>Flip</th><th>Dominante</th><th>IV C ATM</th><th>ΔIV C</th><th>PCR OI</th></tr></thead>
           <tbody>${summaryRows}</tbody>
         </table>
       </div>
@@ -1473,7 +1615,7 @@ function renderDetail() {
     <section class="panel">
       <div class="panel-head">
         <div><div class="panel-kicker">Detalhe</div><h3>${title}</h3></div>
-        <div class="panel-sub">Tabela completa por strike disponível sob demanda.</div>
+        <div class="panel-sub">Detalhe por strike.</div>
       </div>
       <div class="table-wrap">
         <table>

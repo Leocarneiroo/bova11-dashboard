@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Relatório de gregas secundárias (charm, vanna, vomma, color, speed).
+Relatório de gregas secundárias (charm, vanna, vega, vomma, color, speed).
 
 Lê as cadeias de opções de data/ para as duas sessões mais recentes com CSV,
 calcula as gregas que não vêm prontas da B3 via Black-Scholes (r = q = 0) e
 grava docs/relatorio_grex_secundarias_<sessão>.md.
+
+As datas de sessão são resolvidas a partir do nome do arquivo e da mtime,
+sem fixar o ano; vencimentos usam o mesmo resolvedor de calendário do painel.
 
 Uso:
   python3 scripts/bova11_greek_secondary.py
@@ -22,68 +25,115 @@ _BASEDIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.join(_BASEDIR, '..')
 sys.path.insert(0, _BASEDIR)
 
-from bova11_shared import parse_b3_close_csv  # noqa: E402
+from bova11_shared import (  # noqa: E402
+    expiry_label_to_iso_nearest,
+    parse_b3_close_csv,
+    tag_to_iso_nearest,
+)
 from bova11_skew_history import is_primary_fechamento_file, extract_date_from_filename  # noqa: E402
 from bova11_expiry_family import matches_expiry_label  # noqa: E402
 
 DATA = os.path.join(_ROOT, 'data')
 DOCS = os.path.join(_ROOT, 'docs')
+SPOT_HISTORY = os.path.join(_ROOT, 'history', 'bova11_spot_history.json')
 MESES = {'jan': 1, 'fev': 2, 'mar': 3, 'abr': 4, 'mai': 5, 'jun': 6,
          'jul': 7, 'ago': 8, 'set': 9, 'out': 10, 'nov': 11, 'dez': 12}
-def _session_files(session):
-    for f in os.listdir(DATA):
-        if not is_primary_fechamento_file(f):
-            continue
-        d, m, _ = extract_date_from_filename(f)
-        if not d or not m or dt.date(2026, MESES[m], int(d)) != session:
-            continue
-        yield os.path.join(DATA, f)
 
 
-def _session_has_greeks(session):
+def _session_date_from_file(path):
+    """Resolve a data da sessão pelo nome do arquivo e mtime (sem ano fixo)."""
+    filename = os.path.basename(path)
+    if not is_primary_fechamento_file(filename):
+        return None
+    d, m, _ = extract_date_from_filename(filename)
+    if not d or not m or m not in MESES:
+        return None
+    try:
+        reference = dt.datetime.fromtimestamp(os.path.getmtime(path)).date()
+    except OSError:
+        reference = dt.date.today()
+    tag = f"{int(d)}{m}"
+    iso = tag_to_iso_nearest(tag, reference)
+    if not iso:
+        return None
+    try:
+        return dt.date.fromisoformat(iso)
+    except ValueError:
+        return None
+
+
+def _session_files(session, data_dir=None):
+    directory = data_dir or DATA
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for f in names:
+        path = os.path.join(directory, f)
+        if _session_date_from_file(path) == session:
+            yield path
+
+
+def _session_has_greeks(session, data_dir=None):
     """Só serve sessão cujo fechamento traz delta/gamma/IV (não a tabela de volume)."""
     return any(parse_b3_close_csv(path, ref_date=session.isoformat())
-               for path in _session_files(session))
+               for path in _session_files(session, data_dir))
 
 
-def discover_sessions():
+def discover_sessions(data_dir=None, history_file=None):
     """As duas sessões mais recentes com fechamento completo (com gregas) e seus spots."""
     import json
 
+    directory = data_dir or DATA
+    history_path = history_file or SPOT_HISTORY
     found = set()
-    for f in os.listdir(DATA):
-        if not is_primary_fechamento_file(f):
-            continue
-        d, m, _ = extract_date_from_filename(f)
-        if d and m in MESES:
-            found.add(dt.date(2026, MESES[m], int(d)))
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        names = []
+    for f in names:
+        path = os.path.join(directory, f)
+        session = _session_date_from_file(path)
+        if session:
+            found.add(session)
     found = sorted(found)
     if len(found) < 2:
         raise SystemExit('preciso de pelo menos duas sessões com CSV em data/')
-    complete = [d for d in reversed(found) if _session_has_greeks(d)][:2]
+    complete = [d for d in reversed(found) if _session_has_greeks(d, directory)][:2]
     if len(complete) < 2:
         raise SystemExit('preciso de pelo menos duas sessões com gregas em data/')
     d1, d2 = complete[1], complete[0]
-    with open(os.path.join(_ROOT, 'history', 'bova11_spot_history.json'), encoding='utf-8') as f:
+    with open(history_path, encoding='utf-8') as f:
         hist = json.load(f)
     spots = {d: hist.get(d.isoformat(), {}).get('spot') for d in (d1, d2)}
     return d1, d2, spots
 
 
-D1, D2, SPOTS = discover_sessions()
-
-
 def expiry_date(label, session):
-    m = re.match(r'(\d{1,2})\s+([a-z]{3})', label.lower())
-    if not m:
+    """Data de vencimento ISO mais próxima da sessão, compatível com o painel."""
+    iso = expiry_label_to_iso_nearest(label, session)
+    if not iso:
         return None
-    month, day = MESES[m.group(2)], int(m.group(1))
-    year = session.year + (1 if (month, day) < (session.month, session.day) else 0)
-    return dt.date(year, month, day)
+    try:
+        return dt.date.fromisoformat(iso)
+    except ValueError:
+        return None
+
+
+def expiry_display(label, session):
+    date_value = expiry_date(label, session)
+    if not date_value:
+        return str(label)
+    return f"{label} ({date_value.strftime('%d/%m/%Y')})"
 
 
 def bs_secondary(S, K, sigma, t):
-    """Gregas secundárias por contrato (BS europeu, r = q = 0)."""
+    """Gregas secundárias por contrato (BS europeu, r = q = 0).
+
+    ``sigma`` é decimal (ex.: 0,20 para 20%). Vanna está em delta por 1,00 de
+    volatilidade (100 p.p.) e vega em R$ por 1,00 de volatilidade (100 p.p.);
+    para 1 p.p., multiplicar ambos por 0,01.
+    """
     if sigma <= 0 or t <= 0 or S <= 0 or K <= 0:
         return None
     st = sigma * math.sqrt(t)
@@ -106,32 +156,30 @@ def bs_secondary(S, K, sigma, t):
         # decaindo com o passar do tempo, r = q = 0
         'charm': pdf * d2 / (2.0 * t),
         'vanna': -pdf * d2 / sigma,
+        'vega': vega,
         'vomma': vega * d1 * d2 / sigma,
         'speed': -gamma / S * (d1 / st + 1),
         'color': color_per_day,
     }
 
 
-def load(session):
+def load(session, data_dir=None):
     rows = []
-    for f in os.listdir(DATA):
-        if not is_primary_fechamento_file(f):
-            continue
-        d, m, _ = extract_date_from_filename(f)
-        if not d or not m or dt.date(2026, MESES[m], int(d)) != session:
-            continue
-        label = f.split('venc ', 1)[-1].split(' fechamento', 1)[0].strip()
-        for r in parse_b3_close_csv(os.path.join(DATA, f), ref_date=session.isoformat()):
+    for path in _session_files(session, data_dir):
+        filename = os.path.basename(path)
+        label = filename.split('venc ', 1)[-1].split(' fechamento', 1)[0].strip()
+        for r in parse_b3_close_csv(path, ref_date=session.isoformat()):
             if not matches_expiry_label(r['call_ticker'], r['put_ticker'], label):
                 continue
-            T = (expiry_date(label, session) - session).days
-            if T > 0:
+            exp_date = expiry_date(label, session)
+            T = (exp_date - session).days if exp_date else None
+            if T is not None and T > 0:
                 rows.append({'label': label, 'T': T, **r})
     return rows
 
 
 def analyse(rows, spot):
-    """Agrega as gregas por vencimento e por strike, ponderando por OI."""
+    """Agrega as gregas modeladas por vencimento e por strike, ponderando por OI."""
     oi_all = oi_iv = 0.0
     by_exp = defaultdict(lambda: defaultdict(float))
     by_strike = defaultdict(lambda: defaultdict(float))
@@ -183,180 +231,224 @@ def mil(v):
     return '%+.3fM' % (v / 1e6)
 
 
-def build_report(a1, a2, path):
+def _fmt_big(v):
+    if v == 0:
+        return '0'
+    if abs(v) >= 1e9:
+        return '%+.2fB' % (v / 1e9)
+    if abs(v) >= 1e6:
+        return '%+.1fM' % (v / 1e6)
+    return '%+.2e' % v
+
+
+def _fmt_money(v):
+    if v == 0:
+        return '0'
+    if abs(v) >= 1e9:
+        return '%+.2fB' % (v / 1e9)
+    if abs(v) >= 1e6:
+        return '%+.2fM' % (v / 1e6)
+    return '%+.2f' % v
+
+
+def build_report(a1, a2, path, d1=None, d2=None, spots=None):
+    d1 = d1 or D1
+    d2 = d2 or D2
+    spots = spots or SPOTS
     lines = []
     w = lines.append
 
     w('# Relatório de gregas secundárias')
     w('')
     w('Sessões: **%s** (spot %.2f) e **%s** (spot %.2f). Gerado em %s.' % (
-        D1.strftime('%d/%m/%Y'), SPOTS[D1], D2.strftime('%d/%m/%Y'), SPOTS[D2],
+        d1.strftime('%d/%m/%Y'), spots[d1], d2.strftime('%d/%m/%Y'), spots[d2],
         dt.datetime.now().strftime('%d/%m/%Y %H:%M')))
     w('')
     w('Reproduzir: `.venv/bin/python scripts/bova11_greek_secondary.py`')
     w('')
-    w('## 1. O que existe nos dados')
+    w('## 1. O que existe nos dados e unidades')
     w('')
-    w('| Grega | Origem | Precisa de |')
-    w('|---|---|---|')
-    w('| Delta, gamma, theta, vega, rho | direto do CSV da B3 | — |')
-    w('| Open interest, volume | arquivo ` Volume).csv` | — |')
-    w('| Volatilidade implícita | CSV de fechamento | — |')
-    w('| **Charm** (dΔ/dT) | derivada | IV, T, spot |')
-    w('| **Vanna** (d²V/dSdσ) | derivada | IV, T, spot |')
-    w('| **Vomma** (d²V/dσ²) | derivada | IV, T, spot |')
-    w('| **Color** (dΓ/dT) | derivada por diferença finita de 1 dia | IV, T, spot |')
-    w('| **Speed** (d³V/dS³) | derivada | IV, T, spot |')
+    w('| Grega | Origem | Unidade desta versão | Precisa de |')
+    w('|---|---|---|---|')
+    w('| Delta, gamma, theta, vega, rho | CSV da B3 | escala do arquivo; vega do fornecedor pendente de confirmação | — |')
+    w('| Open interest, volume | arquivo ` Volume).csv` | contratos / contratos | — |')
+    w('| Volatilidade implícita | CSV de fechamento | % ao ano | — |')
+    w('| **Charm** (dΔ/dT) | modelado BS europeu | cotas por dia (charm_tau/365) | IV, T, spot |')
+    w('| **Vanna** (∂Δ/∂σ) | modelado BS europeu | cotas por 1,00 de σ (100 p.p.); ×0,01 para 1 p.p. | IV, T, spot |')
+    w('| **Vega** (∂V/∂σ) | modelado BS europeu | R$ por 1,00 de σ (100 p.p.); ×0,01 para 1 p.p. | IV, T, spot |')
+    w('| **Vomma** (∂²V/∂σ²) | modelado BS europeu | R$ por (1,00 de σ)² | IV, T, spot |')
+    w('| **Color** (dΓ/dT) | diferença finita de 1 dia | gamma por dia | IV, T, spot |')
+    w('| **Speed** (dΓ/dS) | modelado BS europeu | gamma por R$ de spot | IV, T, spot |')
     w('')
-    w('Fórmulas em Black-Scholes europeu com `r = q = 0` (a mesma convenção do módulo CEX do dashboard).')
+    w('Fórmulas em Black-Scholes europeu com `r = q = 0` (mesma convenção do CEX do painel). '
+      'Vanna e Vega são gregas distintas: Vanna mede ∂Δ/∂σ (em cotas) e Vega mede ∂V/∂σ (em R$). '
+      'Não somar Vanna com Vega nem tratá-las como a mesma exposição.')
     w('')
     w('## 2. Cobertura')
     w('')
     w('| Sessão | Pernas | Sem IV (com OI) | OI com IV |')
     w('|---|---:|---:|---:|')
-    for d, a in ((D1, a1), (D2, a2)):
+    for d, a in ((d1, a1), (d2, a2)):
         w('| %s | %d | %.0f%% | %.0f%% (%.0fM de %.0fM) |' % (
-            d.strftime('%d/%m'), a['n_legs'], 100 * a['n_noiv'] / a['n_legs'],
+            d.strftime('%d/%m/%Y'), a['n_legs'], 100 * a['n_noiv'] / a['n_legs'],
             100 * a['oi_iv'] / a['oi_all'] if a['oi_all'] else 0,
             a['oi_iv'] / 1e6, a['oi_all'] / 1e6))
     w('')
     w('As gregas secundárias só existem para contratos com IV. As pernas sem IV (com ou sem OI) '
       'são %.0f%% em %s e %.0f%% em %s; a cobertura de OI da tabela mostra o peso que isso tem '
-      'no agregado.' % (
-          100 * a1['n_noiv_all'] / a1['n_legs'], D1.strftime('%d/%m'),
-          100 * a2['n_noiv_all'] / a2['n_legs'], D2.strftime('%d/%m')))
+      'no agregado — valores ausentes não são preenchidos com zero.' % (
+          100 * a1['n_noiv_all'] / a1['n_legs'], d1.strftime('%d/%m/%Y'),
+          100 * a2['n_noiv_all'] / a2['n_legs'], d2.strftime('%d/%m/%Y')))
     w('')
-    w('## 3. Resumo por sessão (agregado ponderado por OI)')
+    w('## 3. Resumo por sessão (agregado modelado ponderado por OI)')
     w('')
-    w('| Grega | %s | %s | Variação |' % (D1.strftime('%d/%m'), D2.strftime('%d/%m')))
+    w('| Grega (unidade) | %s | %s | Variação |' % (d1.strftime('%d/%m'), d2.strftime('%d/%m')))
     w('|---|---:|---:|---:|')
-    labels = [('cex', 'CEX (charm/dia × OI)'), ('vanna', 'Vanna (× OI)'),
-              ('vomma', 'Vomma (× OI)'), ('color', 'Color (ΔΓ/dia × OI)'),
-              ('speed', 'Speed (dΓ/dS × OI)')]
-    for key, name in labels:
+    labels = [
+        ('cex', 'CEX — charm/dia × OI (cotas/dia)', mil),
+        ('vanna', 'Vanna × OI (cotas por 1,00 de σ)', _fmt_big),
+        ('vega', 'Vega × OI (R$ por 1,00 de σ)', _fmt_money),
+        ('vomma', 'Vomma × OI (R$ por 1,00 de σ²)', sci),
+        ('color', 'Color × OI (gamma/dia)', sci),
+        ('speed', 'Speed × OI (gamma/R$)', sci),
+    ]
+    for key, name, fmt in labels:
         v1, v2 = a1['total'].get(key, 0.0), a2['total'].get(key, 0.0)
-        if key == 'cex':
-            fmt = mil
-        elif key == 'vanna':
-            fmt = lambda v: '%.2fB' % (v / 1e9)
-        else:
-            fmt = sci
         var = ('%+.0f%%' % (100 * (v2 / v1 - 1))) if v1 else '—'
         w('| %s | %s | %s | %s |' % (name, fmt(v1), fmt(v2), var))
     w('')
-    w('Como ler o sinal: vanna positiva = a exposição a vol cresce quando o spot sobe; '
-      'vomma positivo = choque de vol aumenta o vega; color é dΓ/dT por dia (negativo = o gamma '
-      'cresce conforme o vencimento se aproxima, positivo = diminui); speed é dΓ/dS.')
+    w('Vega modelado em R$ por 1,00 de volatilidade (100 p.p.); para 1 p.p. multiplicar por 0,01. '
+      'Vanna não é Vega. Como ler o sinal, condicionado ao modelo e mantidos os demais parâmetros: '
+      'vanna positiva indica delta crescendo quando a vol sobe (∂Δ/∂σ > 0); vomma positiva indica '
+      'vega crescendo com a vol; color é dΓ/dT por dia (negativo = gamma aumenta com a aproximação '
+      'do vencimento, positivo = diminui); speed é dΓ/dS. Isso não identifica posição de dealer nem '
+      'prevê direção do spot.')
     w('')
-    w('## 4. Charm por vencimento (CEX, %s)' % D2.strftime('%d/%m'))
+    w('## 4. Charm por vencimento (CEX, %s)' % d2.strftime('%d/%m/%Y'))
     w('')
-    w('| Vencimento | T (dias) | CEX |')
+    w('| Vencimento | T (dias) | CEX (cotas/dia) |')
     w('|---|---:|---:|')
-    for lab in sorted(a2['by_exp'], key=lambda x: a2['T'][x]):
-        w('| %s | %d | %s |' % (lab, a2['T'][lab], mil(a2['by_exp'][lab]['cex'])))
+    by_exp_sorted = sorted(a2['by_exp'], key=lambda x: (expiry_date(x, d2) or dt.date.max, x))
+    for lab in by_exp_sorted:
+        w('| %s | %d | %s |' % (expiry_display(lab, d2), a2['T'][lab], mil(a2['by_exp'][lab]['cex'])))
     w('')
-    front_exp = max(a2['by_exp'], key=lambda lab: abs(a2['by_exp'][lab].get('cex', 0.0)))
-    front_share_exp = 0.0
-    cex_gross = sum(abs(a2['by_exp'][lab].get('cex', 0.0)) for lab in a2['by_exp'])
-    if cex_gross:
-        front_share_exp = 100 * abs(a2['by_exp'][front_exp].get('cex', 0.0)) / cex_gross
-    w('O maior |CEX| está em **%s** (T = %d dias), com %.0f%% da soma dos módulos por '
-      'vencimento. A magnitude depende do OI com IV de cada série — não só de T — e no '
-      'próprio dia do vencimento (T = 0) o charm diverge e deixa de ser confiável.' % (
-          front_exp, a2['T'][front_exp], front_share_exp))
+    if by_exp_sorted:
+        front_exp = max(by_exp_sorted, key=lambda lab: abs(a2['by_exp'][lab].get('cex', 0.0)))
+        cex_gross = sum(abs(a2['by_exp'][lab].get('cex', 0.0)) for lab in by_exp_sorted)
+        front_share_exp = (100 * abs(a2['by_exp'][front_exp].get('cex', 0.0)) / cex_gross) if cex_gross else 0.0
+        w('O maior |CEX| está em **%s** (T = %d dias), com %.0f%% da soma dos módulos por '
+          'vencimento. A magnitude depende do OI com IV de cada série — não só de T — e no '
+          'próprio dia do vencimento (T = 0) o charm diverge e deixa de ser confiável.' % (
+              expiry_display(front_exp, d2), a2['T'][front_exp], front_share_exp))
     w('')
-    w('## 5. Top strikes por grega (%s)' % D2.strftime('%d/%m'))
+    w('## 5. Top strikes por grega (%s)' % d2.strftime('%d/%m/%Y'))
     w('')
     w('| Grega | Strikes dominantes |')
     w('|---|---|')
-    for key, name in (('cex', 'Charm (CEX)'), ('vomma', 'Vomma'), ('color', 'Color'), ('speed', 'Speed')):
+    for key, name in (('cex', 'Charm (CEX, cotas/dia)'), ('vanna', 'Vanna (cotas/1,00 σ)'),
+                      ('vega', 'Vega (R$/1,00 σ)'), ('vomma', 'Vomma (R$/1,00 σ²)'),
+                      ('color', 'Color (gamma/dia)'), ('speed', 'Speed (gamma/R$)')):
         top = sorted(((k, v[key]) for k, v in a2['by_strike'].items() if v.get(key)),
                      key=lambda x: -abs(x[1]))[:6]
         if key == 'cex':
             cell = ', '.join('K%g %s' % (k, mil(v)) for k, v in top)
+        elif key == 'vega':
+            cell = ', '.join('K%g %s' % (k, _fmt_money(v)) for k, v in top)
+        elif key == 'vanna':
+            cell = ', '.join('K%g %s' % (k, _fmt_big(v)) for k, v in top)
         else:
             cell = ', '.join('K%g %s' % (k, sci(v)) for k, v in top)
         w('| %s | %s |' % (name, cell))
     w('')
-    spot_ref = int(round(SPOTS[D2]))
+    spot_ref = int(round(spots[d2]))
     w('## 6. Região em torno do spot (%d–%d, %s)' % (
-        spot_ref - 8, spot_ref + 8, D2.strftime('%d/%m')))
+        spot_ref - 8, spot_ref + 8, d2.strftime('%d/%m/%Y')))
     w('')
-    w('| Strike | CEX | Vomma | Color | Speed |')
-    w('|---:|---:|---:|---:|---:|')
+    w('| Strike | CEX (cotas/dia) | Vanna (cotas/1,00 σ) | Vega (R$/1,00 σ) | Vomma (R$/1,00 σ²) | Color (gamma/dia) | Speed (gamma/R$) |')
+    w('|---:|---:|---:|---:|---:|---:|---:|')
     for k in range(spot_ref - 8, spot_ref + 9):
         v = a2['by_strike'].get(float(k))
         if not v:
             continue
-        w('| %d | %s | %s | %s | %s |' % (
-            k, mil(v['cex']), sci(v['vomma']), sci(v['color']), sci(v['speed'])))
+        w('| %d | %s | %s | %s | %s | %s | %s |' % (
+            k, mil(v['cex']), _fmt_big(v['vanna']), _fmt_money(v['vega']),
+            sci(v['vomma']), sci(v['color']), sci(v['speed'])))
     w('')
-    w('## 7. Leitura')
+    w('## 7. Leitura condicionada ao modelo')
     w('')
     cex1, cex2 = a1['total'].get('cex', 0.0), a2['total'].get('cex', 0.0)
     if cex1 and cex2 and cex1 * cex2 > 0:
         if abs(cex2) > abs(cex1):
-            cex_change = 'ficou %.1f× mais intenso' % (abs(cex2 / cex1))
+            cex_change = 'ficou %.1f× maior em módulo' % (abs(cex2 / cex1))
         else:
-            cex_change = 'recuou para %.0f%% do valor anterior' % (100 * abs(cex2 / cex1))
+            cex_change = 'recuou para %.0f%% do valor anterior em módulo' % (100 * abs(cex2 / cex1))
     else:
         cex_change = 'passou de %s para %s' % (mil(cex1), mil(cex2))
-    front = max(a2['by_exp'], key=lambda lab: abs(a2['by_exp'][lab].get('cex', 0.0)))
-    front_share = 0.0
-    cex_gross2 = sum(abs(a2['by_exp'][lab].get('cex', 0.0)) for lab in a2['by_exp'])
-    if cex_gross2:
-        front_share = 100 * abs(a2['by_exp'][front].get('cex', 0.0)) / cex_gross2
+    if by_exp_sorted:
+        front = max(by_exp_sorted, key=lambda lab: abs(a2['by_exp'][lab].get('cex', 0.0)))
+        front_share = (100 * abs(a2['by_exp'][front].get('cex', 0.0)) / cex_gross) if cex_gross else 0.0
+    else:
+        front, front_share = '—', 0.0
 
     top_color = sorted(((k, v.get('color', 0.0)) for k, v in a2['by_strike'].items()),
                        key=lambda x: -abs(x[1]))[:3]
     top_charm = sorted(((k, v.get('cex', 0.0)) for k, v in a2['by_strike'].items()),
                        key=lambda x: -abs(x[1]))[:3]
-    w('- Color (dΓ/dT) se concentra em %s; charm (CEX) em %s — o miolo em volta do spot %.2f.' % (
-        ', '.join('K%g (%s)' % (k, sci(v)) for k, v in top_color),
-        ', '.join('K%g (%s)' % (k, mil(v)) for k, v in top_charm),
-        SPOTS[D2]))
+    w('- No modelo, color (dΓ/dT) concentra-se em %s; charm (CEX) em %s — o miolo em volta do spot %.2f. '
+      'São sensibilidades condicionais, não fluxo observado.' % (
+          ', '.join('K%g (%s)' % (k, sci(v)) for k, v in top_color),
+          ', '.join('K%g (%s)' % (k, mil(v)) for k, v in top_charm),
+          spots[d2]))
     w('- O CEX %s entre as sessões (de %s para %s); o maior módulo por vencimento é **%s** '
-      '(%.0f%% da soma dos módulos). Charm é o decaimento de delta do livro por dia e é '
-      'amplificado pelo OI com IV, não apenas pelo prazo.' % (
-          cex_change, mil(cex1), mil(cex2), front, front_share))
+      '(%.0f%% da soma dos módulos). Charm é o decaimento de delta do livro por dia no modelo e '
+      'é ponderado pelo OI com IV, não apenas pelo prazo.' % (
+          cex_change, mil(cex1), mil(cex2), expiry_display(front, d2) if front != '—' else '—', front_share))
     color2 = a2['total'].get('color', 0.0)
     if color2 < 0:
-        w('- Color negativo: o gamma **cresce** conforme o vencimento se aproxima, amplificando '
-          'movimentos até a data de exercício.')
+        w('- Color agregado negativo: sob o modelo, o gamma cresceria com a aproximação do '
+          'vencimento mantidos spot e IV. Não é previsão de movimento nem garantia de realização.')
     else:
-        w('- Color positivo: o gamma **diminui** conforme o vencimento se aproxima — a '
-          'amplificação está cedendo, não aumentando.')
+        w('- Color agregado positivo: sob o modelo, o gamma diminuiria com a aproximação do '
+          'vencimento mantidos spot e IV. Não é previsão de movimento nem garantia de realização.')
     sp1, sp2 = a1['total'].get('speed', 0.0), a2['total'].get('speed', 0.0)
     if sp1:
-        w('- Speed %s (de %s para %s): o perfil de gamma ao redor do spot está %s.' % (
-            'mais que dobrou' if abs(sp2) > 2 * abs(sp1) else 'variou',
-            sci(sp1), sci(sp2),
-            'mais pontudo' if abs(sp2) > abs(sp1) else 'menos pontudo'))
+        w('- Speed %s (de %s para %s): sob o modelo, o perfil de gamma ao redor do spot ficou %s. '
+          'A medida depende de IV, OI e T e não identifica posição de participantes.' % (
+              'mais que dobrou em módulo' if abs(sp2) > 2 * abs(sp1) else 'variou',
+              sci(sp1), sci(sp2),
+              'mais pontudo' if abs(sp2) > abs(sp1) else 'menos pontudo'))
     vom2 = a2['total'].get('vomma', 0.0)
-    w('- Vomma %s no miolo: um choque de IV %s a exposição a vol onde está o OI grande.' % (
-        'positivo' if vom2 > 0 else 'negativo',
-        'aumenta' if vom2 > 0 else 'reduz'))
+    w('- Vomma agregado %s (%s) no miolo: no modelo, um choque de IV %s a sensibilidade de vega '
+      'onde está o OI com IV, condicionado aos demais parâmetros.' % (
+          'positivo' if vom2 > 0 else 'negativo' if vom2 < 0 else 'nulo',
+          sci(vom2),
+          'aumentaria' if vom2 > 0 else 'reduziria' if vom2 < 0 else 'não alteraria'))
     w('')
-    w('## 8. Limitações')
+    w('## 8. Limitações e pendências')
     w('')
-    w('- Modelo **europeu**; opções da B3 são americanas e carregam prêmio de exercício antecipado.')
-    w('- `r = q = 0`; juros e dividendos do período ignorados.')
-    w('- Unidades de vomma/color/speed **não são R$**: servem para comparar concentração e sinal, '
-      'não para somar com GEX/DEX.')
+    w('- Modelo **europeu**; opções da B3 são americanas e podem carregar prêmio de exercício antecipado.')
+    w('- `r = q = 0`; juros e dividendos do período são ignorados.')
+    w('- Unidades explícitas: Vanna em cotas por 1,00 de σ (100 p.p.); Vega em R$ por 1,00 de σ '
+      '(100 p.p.); Charm/CEX em cotas por dia; Theta diário em R$/dia quando usado no painel. '
+      'Para 1 p.p., multiplicar Vanna ou Vega por 0,01. A escala do vega do CSV B3 precisa ser '
+      'confirmada com o fornecedor antes de rotular ou alterar cortes.')
+    w('- Vomma, color e speed não são R$ somáveis a GEX/DEX/TEX; servem para concentração e sinal no modelo.')
     w('- Color calculado por diferença finita de 1 dia, não por fórmula fechada.')
     w('- Charm e color divergem quando T → 0; não usar no próprio dia do vencimento.')
-    w('- IV ausente em parte dos contratos (seção 2) e IV ruidosa em séries finas (ex.: 30 dez W5).')
-    w('')
+    w('- IV ausente em parte dos contratos (seção 2) e IV ruidosa em séries finas (ex.: 30 dez W5). '
+      'Sem IV, a grega secundária fica indisponível e não entra no agregado.')
+    w('- Nenhuma posição de dealer, intenção ou relação causal é observada nos CSVs.')
 
     with open(path, 'w', encoding='utf-8') as f:
         f.write('\n'.join(lines))
 
 
 def main():
-    a1 = analyse(load(D1), SPOTS[D1])
-    a2 = analyse(load(D2), SPOTS[D2])
-    path = os.path.join(DOCS, 'relatorio_grex_secundarias_%s.md' % D2.isoformat())
-    build_report(a1, a2, path)
+    d1, d2, spots = D1, D2, SPOTS
+    a1 = analyse(load(d1), spots[d1])
+    a2 = analyse(load(d2), spots[d2])
+    path = os.path.join(DOCS, 'relatorio_grex_secundarias_%s.md' % d2.isoformat())
+    build_report(a1, a2, path, d1=d1, d2=d2, spots=spots)
     print('CEX %s: %s -> %s' % ('charm/dia', mil(a1['total']['cex']), mil(a2['total']['cex'])))
     print('vomma: %s -> %s | color: %s -> %s | speed: %s -> %s' % (
         sci(a1['total']['vomma']), sci(a2['total']['vomma']),
@@ -364,6 +456,9 @@ def main():
         sci(a1['total']['speed']), sci(a2['total']['speed'])))
     print('Relatório: %s' % path)
     return 0
+
+
+D1, D2, SPOTS = discover_sessions()
 
 
 if __name__ == '__main__':

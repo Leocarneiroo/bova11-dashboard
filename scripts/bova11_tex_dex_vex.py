@@ -9,10 +9,11 @@ e IV dos CSVs B3, agora com modelo de Merton (r, q) por vencimento
 via forward implícito de put-call parity, mantendo a página clássica
 de GEX separada.
 
-GEX = OI × Gamma × Spot² / 100
-DEX = perfil BS por spot (retail e FM)
-VEX = OI × Vanna
-TEX = OI × Theta diário (perspectiva do vendedor)
+GEX = OI × Gamma × Spot² / 100 (R$ por movimento de 1% do spot)
+DEX = perfil BS por spot (retail e FM; cotas; delta financeiro = cotas × spot)
+VEX = OI × Vanna (cotas por 1,00 de volatilidade; NÃO é Vega)
+Vega = OI × Vega BS (R$ por 1,00 de volatilidade; separado de Vanna)
+TEX = OI × Theta diário (R$/dia, perspectiva do vendedor)
 CEX = OI × Charm de calendário / 365 (cotas por dia)
 
 Uso:
@@ -60,10 +61,20 @@ FORWARD_MIN_TOTAL_OI = 10_000.0
 # AUTO-DISCOVERY DE DATAS
 # ═══════════════════════════════════════
 
-def parse_vencimento_for_sort(venc_str):
-    """Extrai (mês, dia) de um vencimento para ordenação cronológica.
-    Ex: "13 mar W2" -> (3, 13), "2 abr W1" -> (4, 2)
+def parse_vencimento_for_sort(venc_str, reference_date=None):
+    """Extrai chave cronológica de um vencimento.
+
+    Com ``reference_date`` resolve o ano pelo mesmo critério de
+    ``expiry_label_to_iso_nearest`` (ex.: sessão em dez/2026 -> jan/2027);
+    sem referência mantém a chave legada (mês, dia) para compatibilidade.
     """
+    if reference_date is not None:
+        iso = expiry_label_to_iso_nearest(venc_str, reference_date)
+        if iso:
+            try:
+                return tuple(int(part) for part in iso.split('-'))
+            except ValueError:
+                pass
     m = re.match(r'(\d{1,2})\s+([a-z]{3})', venc_str.lower())
     if m:
         meses = {'jan': 1, 'fev': 2, 'mar': 3, 'abr': 4, 'mai': 5, 'jun': 6,
@@ -72,6 +83,36 @@ def parse_vencimento_for_sort(venc_str):
         month = meses.get(m.group(2), 1)
         return (month, day)
     return (99, 99)
+
+
+def expiry_sort_key(label, reference_date=None):
+    """Chave de ordenação estável: vencimentos resolvidos por data ISO primeiro."""
+    if reference_date is not None:
+        iso = expiry_label_to_iso_nearest(label, reference_date)
+        if iso:
+            return (0, iso, str(label))
+    return (1, parse_vencimento_for_sort(label), str(label))
+
+
+def session_date_for_tag(tag, data_dir=None):
+    """Data de referência de uma tag de sessão, inferida pela mtime dos CSVs."""
+    directory = data_dir if data_dir is not None else DATA_DIR
+    mtimes = []
+    for pattern in (
+        os.path.join(directory, f"venc_*_fechamento__{tag}_.csv"),
+        os.path.join(directory, f"venc * fechamento ({tag}).csv"),
+    ):
+        for fp in glob.glob(pattern):
+            try:
+                mtimes.append(datetime.fromtimestamp(os.path.getmtime(fp)))
+            except OSError:
+                continue
+    return max(mtimes).date() if mtimes else datetime.now().date()
+
+
+def tag_session_iso(tag, data_dir=None, reference_date=None):
+    reference = reference_date if reference_date is not None else session_date_for_tag(tag, data_dir)
+    return tag_to_iso_nearest(tag, reference)
 
 def extract_tag_from_filename(filename):
     """Extrai a tag de data do nome do arquivo (ex: '26fev')."""
@@ -83,19 +124,28 @@ def extract_tag_from_filename(filename):
         return m.group(1)
     return None
 
-def format_date_label(tag):
-    """Formata tag como '26fev' para label '26/Fev'."""
+def format_date_label(tag, reference_date=None, include_year=True):
+    """Formata tag como '26fev' para '26/Fev/2026' (ano resolvido por referência)."""
     meses = {
-        'jan': 'Jan', 'fev': 'Fev', 'mar': 'Mar', 'abr': 'Abr',
-        'mai': 'Mai', 'jun': 'Jun', 'jul': 'Jul', 'ago': 'Ago',
-        'set': 'Set', 'out': 'Out', 'nov': 'Nov', 'dez': 'Dez'
+        1: 'Jan', 2: 'Fev', 3: 'Mar', 4: 'Abr', 5: 'Mai', 6: 'Jun',
+        7: 'Jul', 8: 'Ago', 9: 'Set', 10: 'Out', 11: 'Nov', 12: 'Dez',
     }
-    m = re.match(r'(\d{1,2})([a-z]{3})$', tag.lower())
+    iso = tag_to_iso_nearest(tag, reference_date)
+    if iso:
+        try:
+            dt = datetime.strptime(iso, "%Y-%m-%d")
+            base = f"{dt.day}/{meses[dt.month]}"
+            return f"{base}/{dt.year}" if include_year else base
+        except ValueError:
+            pass
+    m = re.match(r'(\d{1,2})([a-z]{3})$', str(tag).lower())
     if m:
         dia = m.group(1)
-        mes = meses.get(m.group(2), m.group(2).capitalize())
+        mes = {'jan': 'Jan', 'fev': 'Fev', 'mar': 'Mar', 'abr': 'Abr',
+               'mai': 'Mai', 'jun': 'Jun', 'jul': 'Jul', 'ago': 'Ago',
+               'set': 'Set', 'out': 'Out', 'nov': 'Nov', 'dez': 'Dez'}.get(m.group(2), m.group(2).capitalize())
         return f"{dia}/{mes}"
-    return tag
+    return str(tag)
 
 def discover_dates():
     dates = discover_date_tags(DATA_DIR)
@@ -116,18 +166,21 @@ def ask_spot(label):
         except ValueError:
             print("  ❌ Valor inválido. Ex: 188.50")
 
-def discover_expirations(tag):
-    """Retorna dict {nome_vencimento: filepath} para uma tag de data."""
+def discover_expirations(tag, reference_date=None):
+    """Retorna dict {nome_vencimento: filepath} para uma tag de data, em ordem cronológica."""
+    if reference_date is None:
+        reference_date = tag_session_iso(tag)
     found = {}
     for fp in sorted(glob.glob(os.path.join(DATA_DIR, f"venc_*_fechamento__{tag}_.csv"))):
         m = re.match(r'venc_(.+?)_fechamento__', os.path.basename(fp))
-        if m:
+        if m and m.group(1).replace('_', ' ') not in found:
             found[m.group(1).replace('_', ' ')] = fp
     for fp in sorted(glob.glob(os.path.join(DATA_DIR, f"venc * fechamento ({tag}).csv"))):
         m = re.match(r'venc (.+) fechamento \(', os.path.basename(fp))
         if m and m.group(1) not in found:
             found[m.group(1)] = fp
-    return found
+    ordered = sorted(found.items(), key=lambda item: expiry_sort_key(item[0], reference_date))
+    return dict(ordered)
 
 # ═══════════════════════════════════════
 # PARSERS
@@ -183,9 +236,9 @@ def parse_csv(fp, *, ref_date=None):
 # TEX / DEX / VEX CALCULATION
 # ═══════════════════════════════════════
 
-def _resolve_session_and_expiry_t(venc_name, tag_d):
+def _resolve_session_and_expiry_t(venc_name, tag_d, reference_date=None):
     """Tempo restante em dias corridos/365; contratos expirados têm T=0."""
-    session_iso = tag_to_iso_nearest(tag_d)
+    session_iso = tag_to_iso_nearest(tag_d, reference_date)
     expiry_iso = expiry_label_to_iso_nearest(venc_name, session_iso)
     if not session_iso or not expiry_iso:
         return None
@@ -202,9 +255,79 @@ PROFILE_VALUE_KEYS = [
     'dex_retail_call', 'dex_retail_put', 'dex_retail_net',
     'dex_fm_call', 'dex_fm_put', 'dex_fm_net',
     'vex_call', 'vex_put', 'vex_net',
+    'vega_call', 'vega_put', 'vega_net',
     'tex_call', 'tex_put', 'tex_net',
     'cex_call', 'cex_put', 'cex_net',
 ]
+
+# Metadados explícitos de unidade, origem e cobertura. Não alteram as
+# fórmulas existentes; documentam a leitura para painel e API.
+EXPOSURE_SPECS = {
+    'gex': {
+        'greek': 'Gamma',
+        'label': 'GEX — Gamma Exposure',
+        'unit': 'R$ por movimento de 1% do spot (hipótese call+/put−)',
+        'formula': 'OI × gamma × spot² × 0,01',
+        'origin': 'Modelado (Merton/Black-Scholes) a partir de IV e OI observados; não representa posição observada de dealers',
+    },
+    'dex_retail': {
+        'greek': 'Delta (comprador)',
+        'label': 'DEX comprador',
+        'unit': 'cotas do ativo (delta × OI); delta financeiro = cotas × spot em R$',
+        'formula': 'OI × delta',
+        'origin': 'Modelado (Merton/Black-Scholes) a partir de IV e OI observados',
+    },
+    'dex_fm': {
+        'greek': 'Delta (formador)',
+        'label': 'DEX formador de mercado',
+        'unit': 'cotas do ativo (delta × OI, sinal invertido); delta financeiro = cotas × spot em R$',
+        'formula': '−OI × delta',
+        'origin': 'Hipótese de hedge contrário ao comprador; não representa posição observada de dealers',
+    },
+    'vex': {
+        'greek': 'Vanna',
+        'label': 'VEX — Vanna Exposure',
+        'unit': 'cotas por 1,00 de volatilidade implícita (100 p.p.); para 1 p.p. multiplicar por 0,01',
+        'formula': 'OI × vanna (∂Δ/∂σ)',
+        'origin': 'Modelado (Merton/Black-Scholes) a partir de IV e OI observados',
+        'warning': 'VEX aqui é Vanna × OI, não Vega × OI',
+    },
+    'vega': {
+        'greek': 'Vega',
+        'label': 'Exposição de Vega',
+        'unit': 'R$ por 1,00 de volatilidade implícita (100 p.p.); para 1 p.p. multiplicar por 0,01',
+        'formula': 'OI × vega (spot·φ(d1)·√T)',
+        'origin': 'Modelado (Merton/Black-Scholes) a partir de IV e OI observados',
+        'warning': 'Escala do vega do fornecedor (por 1,00 ou 1 p.p.) precisa ser confirmada; não confundir com Vanna',
+    },
+    'tex': {
+        'greek': 'Theta',
+        'label': 'TEX — Theta Exposure',
+        'unit': 'R$ por dia corrido (theta diário × OI, perspectiva do vendedor); confirmar base diária do arquivo B3',
+        'formula': '−OI × theta_diário',
+        'origin': 'Modelado (Merton/Black-Scholes) a partir de IV e OI observados',
+    },
+    'cex': {
+        'greek': 'Charm',
+        'label': 'CEX — Charm Exposure',
+        'unit': 'cotas por dia (charm de calendário / 365 × OI)',
+        'formula': 'OI × (charm_tau / 365)',
+        'origin': 'Modelado (Merton/Black-Scholes) a partir de IV e OI observados',
+    },
+}
+
+
+def exposure_metadata():
+    """Retorna cópia dos metadados de unidade, origem e cobertura."""
+    return {
+        'units': {key: dict(value) for key, value in EXPOSURE_SPECS.items()},
+        'coverage_policy': (
+            'OI e IV observados vêm dos CSVs B3; gregas são modeladas em Merton/Black-Scholes. '
+            'IV ausente nunca vira zero: reduz a cobertura e torna o agregado indisponível. '
+            'Perfil com IV interpolada é separado e só interpola entre strikes do mesmo lado '
+            'e vencimento distantes até R$ 5; o perfil estático de GEX por strike usa o gamma do CSV e não preenche o modelado.'
+        ),
+    }
 
 
 def _sigma_from_iv(iv):
@@ -267,9 +390,9 @@ def derive_forward_from_rows(rows, t_years, rate=DEFAULT_RATE, min_total_oi=FORW
     return sum(fwd * wt for fwd, wt in zip(forwards, weights)) / sum(weights)
 
 
-def resolve_pricing_context(rows, venc_name, tag_d, spot_ref, rate=DEFAULT_RATE):
+def resolve_pricing_context(rows, venc_name, tag_d, spot_ref, rate=DEFAULT_RATE, session_iso=None):
     """Resolve T, forward implícito e q contínuo por vencimento."""
-    t_years = _resolve_session_and_expiry_t(venc_name, tag_d)
+    t_years = _resolve_session_and_expiry_t(venc_name, tag_d, session_iso)
     try:
         spot_base = float(spot_ref)
     except Exception:
@@ -329,11 +452,24 @@ def _empty_spot_row(spot):
     return row
 
 
-def build_unified_spot_profile(rows, venc_name, tag_d, spot_range, spot_ref=None, rate=DEFAULT_RATE, gamma_only=False):
-    """Calcula GEX/DEX/VEX/TEX/CEX por spot simulado para um vencimento."""
+def _bs_vega(spot, strike, sigma, t, r=0.0, q=0.0):
+    """Vega de Black-Scholes/Merton em R$ por 1,00 de volatilidade decimal."""
+    if spot <= 0 or strike <= 0 or sigma <= 0 or t <= 0:
+        return None
+    root_t = math.sqrt(t)
+    try:
+        d1 = (math.log(spot / strike) + ((r - q) + 0.5 * sigma * sigma) * t) / (sigma * root_t)
+        pdf = math.exp(-0.5 * d1 * d1) / math.sqrt(2.0 * math.pi)
+        return spot * math.exp(-q * t) * pdf * root_t
+    except Exception:
+        return None
+
+
+def build_unified_spot_profile(rows, venc_name, tag_d, spot_range, spot_ref=None, rate=DEFAULT_RATE, gamma_only=False, session_iso=None):
+    """Calcula GEX/DEX/VEX (Vanna)/Vega/TEX/CEX por spot simulado para um vencimento."""
     rows = deduplicate_option_records(rows, ticker_keys=("c_ticker", "p_ticker"))
     spot_ref = float(spot_ref) if spot_ref is not None else float(spot_range[0] if spot_range else 0.0)
-    pricing_ctx = resolve_pricing_context(rows, venc_name, tag_d, spot_ref, rate=rate)
+    pricing_ctx = resolve_pricing_context(rows, venc_name, tag_d, spot_ref, rate=rate, session_iso=session_iso)
     t_years = pricing_ctx['t_years']
     q = pricing_ctx['q']
     oi_known = all(finite_number(r.get(f'{side}_oi')) is not None and r[f'{side}_oi'] >= 0 for r in rows for side in ('c', 'p'))
@@ -366,12 +502,14 @@ def build_unified_spot_profile(rows, venc_name, tag_d, spot_range, spot_ref=None
                 if not gamma_only:
                     c_delta = bs_delta(spot=spot_sim, strike=strike, sigma=c_sigma, t=t_years, option_type='call', r=rate, q=q) or 0.0
                     c_vanna = bs_vanna(spot=spot_sim, strike=strike, sigma=c_sigma, t=t_years, r=rate, q=q) or 0.0
+                    c_vega = _bs_vega(spot=spot_sim, strike=strike, sigma=c_sigma, t=t_years, r=rate, q=q) or 0.0
                     c_theta = bs_theta_per_day(spot=spot_sim, strike=strike, sigma=c_sigma, t=t_years, option_type='call', r=rate, q=q) or 0.0
                     c_charm = bs_charm_delta(spot=spot_sim, strike=strike, sigma=c_sigma, t=t_years, r=rate, q=q, option_type='call') or 0.0
 
                     row['dex_retail_call'] += c_delta * c_oi
                     row['dex_fm_call'] += -c_delta * c_oi
                     row['vex_call'] += c_vanna * c_oi
+                    row['vega_call'] += c_vega * c_oi
                     row['tex_call'] += (-c_theta) * c_oi
                     row['cex_call'] += (c_charm / 365.0) * c_oi
 
@@ -381,23 +519,25 @@ def build_unified_spot_profile(rows, venc_name, tag_d, spot_range, spot_ref=None
                 if not gamma_only:
                     p_delta = bs_delta(spot=spot_sim, strike=strike, sigma=p_sigma, t=t_years, option_type='put', r=rate, q=q) or 0.0
                     p_vanna = bs_vanna(spot=spot_sim, strike=strike, sigma=p_sigma, t=t_years, r=rate, q=q) or 0.0
+                    p_vega = _bs_vega(spot=spot_sim, strike=strike, sigma=p_sigma, t=t_years, r=rate, q=q) or 0.0
                     p_theta = bs_theta_per_day(spot=spot_sim, strike=strike, sigma=p_sigma, t=t_years, option_type='put', r=rate, q=q) or 0.0
                     p_charm = bs_charm_delta(spot=spot_sim, strike=strike, sigma=p_sigma, t=t_years, r=rate, q=q, option_type='put') or 0.0
 
                     row['dex_retail_put'] += p_delta * p_oi
                     row['dex_fm_put'] += -p_delta * p_oi
                     row['vex_put'] += p_vanna * p_oi
+                    row['vega_put'] += p_vega * p_oi
                     row['tex_put'] += (-p_theta) * p_oi
                     row['cex_put'] += (p_charm / 365.0) * p_oi
 
-        for prefix in ('gex', 'dex_retail', 'dex_fm', 'vex', 'tex', 'cex'):
+        for prefix in ('gex', 'dex_retail', 'dex_fm', 'vex', 'vega', 'tex', 'cex'):
             row[f'partial_{prefix}_net'] = row[f'{prefix}_call'] + row[f'{prefix}_put']
         for short, side in (('c', 'call'), ('p', 'put')):
             if any(finite_number(r.get(f'{short}_oi')) is None or r[f'{short}_oi'] < 0 or (r[f'{short}_oi'] > 0 and not _sigma_from_iv(r.get(f'{short}_iv'))) for r in rows):
-                for prefix in ('gex', 'dex_retail', 'dex_fm', 'vex', 'tex', 'cex'):
+                for prefix in ('gex', 'dex_retail', 'dex_fm', 'vex', 'vega', 'tex', 'cex'):
                     row[f'{prefix}_{side}'] = None
 
-        for prefix in ('gex', 'dex_retail', 'dex_fm', 'vex', 'tex', 'cex'):
+        for prefix in ('gex', 'dex_retail', 'dex_fm', 'vex', 'vega', 'tex', 'cex'):
             call, put = row[f'{prefix}_call'], row[f'{prefix}_put']
             row[f'{prefix}_net'] = call + put if call is not None and put is not None else None
         profile.append(row)
@@ -405,15 +545,15 @@ def build_unified_spot_profile(rows, venc_name, tag_d, spot_range, spot_ref=None
     return profile
 
 
-def gamma_profile_summary(rows, venc_name, tag_d, spot_ref, rate=DEFAULT_RATE, spot_range=None):
+def gamma_profile_summary(rows, venc_name, tag_d, spot_ref, rate=DEFAULT_RATE, spot_range=None, session_iso=None):
     profile = build_unified_spot_profile(rows, venc_name, tag_d,
-        spot_range if spot_range is not None else build_spot_grid(rows, spot_ref), spot_ref=spot_ref, rate=rate, gamma_only=True)
+        spot_range if spot_range is not None else build_spot_grid(rows, spot_ref), spot_ref=spot_ref, rate=rate, gamma_only=True, session_iso=session_iso)
     current = min(profile, key=lambda r: abs(r['spot'] - spot_ref)) if profile else {}
     coverage = current.get('iv_coverage', 0.0)
     roots = find_profile_roots(profile) if coverage >= 1.0 else []
     value = current.get('gex_net')
     regime = 'Indisponível'
-    if _resolve_session_and_expiry_t(venc_name, tag_d) == 0:
+    if _resolve_session_and_expiry_t(venc_name, tag_d, session_iso) == 0:
         regime = 'Expirado'
     elif coverage >= 1.0 and value is not None:
         regime = 'Long Gamma' if value > 0 else 'Short Gamma' if value < 0 else 'Neutro'
@@ -463,6 +603,10 @@ def build_cex_profile(rows, venc_name, tag_d, spot_range, spot_ref=None, rate=DE
     return _metric_profile(build_unified_spot_profile(rows, venc_name, tag_d, spot_range, spot_ref=spot_ref, rate=rate), 'cex')
 
 
+def build_vega_profile(rows, venc_name, tag_d, spot_range, spot_ref=None, rate=DEFAULT_RATE):
+    return _metric_profile(build_unified_spot_profile(rows, venc_name, tag_d, spot_range, spot_ref=spot_ref, rate=rate), 'vega')
+
+
 def aggregate_spot_profiles(per_exp_profiles):
     """Agrega perfis por spot entre múltiplos vencimentos."""
     agg = {}
@@ -508,7 +652,7 @@ def interpolate_profile_iv(rows):
     return result
 
 
-def estimated_profile_bundle(per_exp_rows, tag, spot, grid, missing_expiries):
+def estimated_profile_bundle(per_exp_rows, tag, spot, grid, missing_expiries, session_iso=None):
     """Build independent estimated profiles and IV sensitivity at current spot."""
     entries = {}
     for label, original in per_exp_rows.items():
@@ -520,12 +664,12 @@ def estimated_profile_bundle(per_exp_rows, tag, spot, grid, missing_expiries):
                        if known and _sigma_from_iv(r.get(f'{s}_iv')) and not r[f'{s}_iv_interpolated'])
         interpolated = sum(r[f'{s}_oi'] for r in rows for s in ('c', 'p')
                            if known and r[f'{s}_iv_interpolated'])
-        valid_time = bool(_resolve_session_and_expiry_t(label, tag))
+        valid_time = bool(_resolve_session_and_expiry_t(label, tag, session_iso))
         complete = bool(known and valid_time and (total == 0 or observed + interpolated >= total))
         coverage = {k: (v / total if total else (0.0 if known and total == 0 else None))
                     for k, v in (('observed', observed), ('interpolated', interpolated),
                                  ('missing', total - observed - interpolated if known else 0))}
-        profile = build_unified_spot_profile(rows, label, tag, grid, spot_ref=spot)
+        profile = build_unified_spot_profile(rows, label, tag, grid, spot_ref=spot, session_iso=session_iso)
         sensitivity = {}
         for name, factor in (('low', .8), ('high', 1.2)):
             varied = [dict(r) for r in rows]
@@ -533,14 +677,14 @@ def estimated_profile_bundle(per_exp_rows, tag, spot, grid, missing_expiries):
                 for s in ('c', 'p'):
                     if r[f'{s}_iv_interpolated']:
                         r[f'{s}_iv'] *= factor
-            sensitivity[name] = build_unified_spot_profile(varied, label, tag, [spot], spot_ref=spot)[0]
+            sensitivity[name] = build_unified_spot_profile(varied, label, tag, [spot], spot_ref=spot, session_iso=session_iso)[0]
         roots = find_profile_roots(profile) if complete else []
         entries[label] = dict(profile=profile, complete=complete, coverage=coverage,
                               oi_total=total, oi_observed=observed, oi_interpolated=interpolated,
                               sensitivity=sensitivity, flip=min(roots, key=lambda x: abs(x - spot)) if roots else None)
     profiles = [e['profile'] for e in entries.values()]
     if missing_expiries:
-        profiles.extend(build_unified_spot_profile([], label, tag, grid, spot_ref=spot) for label in missing_expiries)
+        profiles.extend(build_unified_spot_profile([], label, tag, grid, spot_ref=spot, session_iso=session_iso) for label in missing_expiries)
     aggregate = aggregate_spot_profiles(profiles)
     known = bool(entries) and not missing_expiries and all(e['oi_total'] is not None for e in entries.values())
     total = sum(e['oi_total'] for e in entries.values()) if known else None
@@ -552,7 +696,7 @@ def estimated_profile_bundle(per_exp_rows, tag, spot, grid, missing_expiries):
     sensitivity = {}
     for name in ('low', 'high'):
         parts = [[e['sensitivity'][name]] for e in entries.values()]
-        parts += [build_unified_spot_profile([], label, tag, [spot], spot_ref=spot) for label in missing_expiries]
+        parts += [build_unified_spot_profile([], label, tag, [spot], spot_ref=spot, session_iso=session_iso) for label in missing_expiries]
         sensitivity[name] = aggregate_spot_profiles(parts)[0] if parts else {}
     roots = find_profile_roots(aggregate) if complete else []
     entries['AGG'] = dict(profile=aggregate, complete=complete, coverage=coverage,
@@ -629,41 +773,37 @@ def fmt_num(v):
     return f"{sign}{abs_v:.0f}"
 
 def generate_html(agg, iv_ctx, tag_d1, tag_d, label_d1, label_d, spot_d1, spot_d, per_exp_data, exp_keys, missing_expiries=(), estimated=None, *, output_file=None):
-    """Gera o HTML e, com output_file, grava um script de dados por vencimento."""
-
+    # Gera o HTML e, com output_file, grava um script de dados por vencimento.
     PALETTE = ["#f85149", "#58a6ff", "#3fb950", "#d29922", "#bc8cff", "#ffa657", "#79c0ff"]
 
-    def closest_row(rows, spot_ref):
-        if not rows:
-            return {'spot': float(spot_ref)}
-        return min(rows, key=lambda r: abs(float(r['spot']) - float(spot_ref)))
-
-    def metric_extrema(rows, key):
-        valid = [r for r in rows if r.get(key) is not None]
-        if not valid:
-            return None, None
-        max_row = max(valid, key=lambda r: float(r[key]))
-        min_row = min(valid, key=lambda r: float(r[key]))
-        return float(max_row['spot']), float(min_row['spot'])
+    def serialize_row(r):
+        return {
+            'spot': float(r.get('spot', 0.0)),
+            'iv_coverage': r.get('iv_coverage', 0),
+            'oi_total': r.get('oi_total'),
+            'oi_with_iv': r.get('oi_with_iv'),
+            **{k: v for k, v in r.items() if k.startswith('partial_')},
+            **{k: round(float(r[k]), 6) if r.get(k) is not None else None for k in PROFILE_VALUE_KEYS},
+        }
 
     def serialize_profile_data(data_dict):
-        result = {}
-        for venc_name, rows in data_dict.items():
-            result[venc_name] = [
-                {'spot': float(r['spot']), 'iv_coverage': r.get('iv_coverage', 0), 'oi_total': r.get('oi_total'), 'oi_with_iv':r.get('oi_with_iv'), **{k:v for k,v in r.items() if k.startswith('partial_')}, **{k: round(float(r[k]), 6) if r.get(k) is not None else None for k in PROFILE_VALUE_KEYS}}
-                for r in rows
-            ]
-        return result
+        return {name: [serialize_row(r) for r in rows] for name, rows in data_dict.items()}
 
-    agg_serialized = [
-        {'spot': float(r['spot']), 'iv_coverage': r.get('iv_coverage', 0), 'oi_total': r.get('oi_total'), 'oi_with_iv':r.get('oi_with_iv'), **{k:v for k,v in r.items() if k.startswith('partial_')}, **{k: round(float(r[k]), 6) if r.get(k) is not None else None for k in PROFILE_VALUE_KEYS}}
-        for r in agg
-    ]
+    session_iso = tag_session_iso(tag_d)
+    ordered_exp_keys = sorted(
+        list(exp_keys),
+        key=lambda label: expiry_sort_key(label, session_iso) if session_iso else parse_vencimento_for_sort(label),
+    )
+    expiry_dates = {
+        name: expiry_label_to_iso_nearest(name, session_iso) for name in ordered_exp_keys
+    }
+
+    agg_serialized = [serialize_row(r) for r in agg]
     estimated = estimated or {}
     per_exp_serialized = serialize_profile_data(per_exp_data)
     expiry_profiles = {
         name: {'observed': per_exp_serialized.get(name, []), 'estimated': estimated.get(name)}
-        for name in exp_keys
+        for name in ordered_exp_keys
     }
     expiry_files = {}
     if output_file is not None:
@@ -674,919 +814,565 @@ def generate_html(agg, iv_ctx, tag_d1, tag_d, label_d1, label_d, spot_d1, spot_d
             filename = f'{output_file.stem}.expiry-{index}-{digest}.js'
             output_file.with_name(filename).write_text(script, encoding='utf-8')
             expiry_files[name] = filename
-        expiry_profiles = {}
-
-    cur_row = closest_row(agg, spot_d)
-
-    gex_now = cur_row['gex_net'] if cur_row.get('gex_net') is not None else None
-    dex_fm_now = cur_row['dex_fm_net'] if cur_row.get('dex_fm_net') is not None else None
-    vex_now = cur_row['vex_net'] if cur_row.get('vex_net') is not None else None
-    tex_now = cur_row['tex_net'] if cur_row.get('tex_net') is not None else None
-    cex_now = cur_row['cex_net'] if cur_row.get('cex_net') is not None else None
-
-    max_gex_spot, min_gex_spot = metric_extrema(agg, 'gex_net')
-    max_dex_spot, min_dex_spot = metric_extrema(agg, 'dex_fm_net')
-    max_vex_spot, min_vex_spot = metric_extrema(agg, 'vex_net')
-    max_tex_spot, min_tex_spot = metric_extrema(agg, 'tex_net')
-    max_cex_spot, min_cex_spot = metric_extrema(agg, 'cex_net')
-
-    def format_spot(value):
-        return f'R${value:.1f}' if value is not None else 'N/A'
-
-    # IV Context
-    avg_iv_d = iv_ctx['avg_iv_d']
-    avg_iv_d1 = iv_ctx['avg_iv_d1']
-    iv_direction = iv_ctx['iv_direction'] or 'unknown'
-    avg_iv_d_fmt = f"{avg_iv_d:.2f}%" if avg_iv_d is not None else "N/A"
-    avg_iv_d1_fmt = f"{avg_iv_d1:.2f}%" if avg_iv_d1 is not None else "N/A"
-    iv_delta_display = "N/A"
-
-    if avg_iv_d is None or avg_iv_d1 is None:
-        iv_color = '#8b949e'
-        iv_symbol = '•'
-        iv_text = "IV média indisponível para comparação histórica."
-        iv_signal = "Contexto de volatilidade insuficiente"
-        iv_signal_color = '#8b949e'
-    elif iv_direction == 'rising':
-        iv_color = '#f85149'  # red
-        iv_symbol = '↑'
-        iv_text = f"IV subiu de {avg_iv_d1:.2f}% para {avg_iv_d:.2f}% (+{avg_iv_d - avg_iv_d1:.2f}pp)"
-        iv_delta_display = f"+{avg_iv_d - avg_iv_d1:.2f}pp"
-        iv_signal = "VENDER volatilidade — IV acima do recente"
-        iv_signal_color = '#f85149'
-    elif iv_direction == 'falling':
-        iv_color = '#3fb950'  # green
-        iv_symbol = '↓'
-        iv_text = f"IV caiu de {avg_iv_d1:.2f}% para {avg_iv_d:.2f}% ({avg_iv_d - avg_iv_d1:.2f}pp)"
-        iv_delta_display = f"{avg_iv_d - avg_iv_d1:.2f}pp"
-        iv_signal = "COMPRAR volatilidade — IV abaixo do recente"
-        iv_signal_color = '#3fb950'
+        inline_profiles = {}
     else:
-        iv_color = '#8b949e'  # gray
-        iv_symbol = '→'
-        iv_text = f"IV estável: {avg_iv_d:.2f}%"
-        iv_delta_display = "0.00pp"
-        iv_signal = "Sem sinal claro de volatilidade"
-        iv_signal_color = '#8b949e'
+        inline_profiles = expiry_profiles
 
-    html = f'''<!DOCTYPE html>
+    agg_profile = {
+        'observed': agg_serialized,
+        'estimated': estimated.get('AGG'),
+    }
+    metadata = exposure_metadata()
+    metadata['expiry_dates'] = expiry_dates
+    metadata['observado_vs_estimado'] = {
+        'modeled_observed_iv': 'Perfil modelado principal: usa somente IV observada nos CSVs; IV ausente fica nula e reduz a cobertura.',
+        'modeled_estimated_iv': 'Perfil estimado separado: interpola IV ausente apenas entre strikes do mesmo lado e vencimento, distância <= R$ 5; cenário de sensibilidade, não observação.',
+        'static_gex': 'A página de Market Gamma mantém o perfil estático por strike com gamma do CSV; não preenche este perfil modelado.',
+    }
+
+    missing_text = ', '.join(missing_expiries) if missing_expiries else 'nenhum detectado'
+    template = r'''<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>GEX DEX VEX TEX CEX — {label_d1} vs {label_d}</title>
+    <title>GEX DEX VEX TEX CEX — __TITLE_DATES__</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-<script src="shared.js"></script>
+    <script src="shared.js"></script>
     <style>
-        :root {{
-            --bg:   #ffffff; --bg2:  #f6f8fa; --bg3:  #eaeef2;
-            --text: #1f2328; --text2: #636c76; --border: #d0d7de;
-            --grn:  #1a7f37; --red:  #cf222e; --blu:  #0969da;
-            --yel:  #9a6700; --pur:  #8250df;
-        }}
-        [data-theme="dark"] {{
-            --bg:   #0d1117; --bg2:  #161b22; --bg3:  #21262d;
-            --text: #c9d1d9; --text2: #8b949e; --border: #30363d;
-            --grn:  #3fb950; --red:  #f85149; --blu:  #58a6ff;
-            --yel:  #d29922; --pur:  #bc8cff;
-        }}
-
-        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-
-        body {{
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-            background: var(--bg);
-            color: var(--text);
-            padding: 30px;
-            line-height: 1.6;
-        }}
-
-        header {{
-            margin-bottom: 40px;
-            border-bottom: 1px solid var(--border);
-            padding-bottom: 20px;
-        }}
-
-        h1 {{
-            font-size: 2rem;
-            margin-bottom: 8px;
-            color: var(--t1);
-        }}
-
-        .header-meta {{
-            font-size: 0.95rem;
-            color: var(--text2);
-        }}
-
-        .cards-grid {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 16px;
-            margin-bottom: 40px;
-        }}
-
-        .card {{
-            background: var(--bg2);
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            padding: 16px;
-            text-align: center;
-        }}
-
-        .card-label {{
-            font-size: 0.85rem;
-            color: var(--text2);
-            margin-bottom: 8px;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-        }}
-
-        .card-value {{
-            font-size: 1.5rem;
-            font-weight: bold;
-        }}
-
-        .chart-section {{
-            background: var(--bg2);
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            padding: 24px;
-            margin-bottom: 30px;
-        }}
-
-        h2 {{
-            font-size: 1.3rem;
-            margin-bottom: 8px;
-            color: var(--t1);
-        }}
-
-        .legend {{
-            font-size: 0.9rem;
-            color: var(--text2);
-            margin-bottom: 16px;
-            font-style: italic;
-        }}
-
-
-        .mechanic-box {{
-            background: var(--bg3);
-            border: 1px solid var(--border);
-            border-left: 4px solid var(--blu);
-            border-radius: 8px;
-            padding: 16px;
-            margin-bottom: 24px;
-            font-size: 0.95rem;
-            line-height: 1.7;
-        }}
-
-        .mechanic-title {{
-            font-weight: bold;
-            color: var(--blu);
-            margin-bottom: 10px;
-        }}
-
-        .mechanic-positive {{
-            color: var(--grn);
-            font-weight: 500;
-        }}
-
-        .mechanic-negative {{
-            color: var(--red);
-            font-weight: 500;
-        }}
-
-        canvas {{
-            max-height: 300px;
-        }}
-
-        .context-box {{
-            background: var(--bg2);
-            border: 1px solid var(--border);
-            border-left: 4px solid;
-            border-radius: 8px;
-            padding: 24px;
-            margin-top: 30px;
-        }}
-
-        .iv-summary {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-            gap: 16px;
-            margin: 16px 0;
-        }}
-
-        .iv-item {{
-            padding: 12px;
-            background: var(--bg3);
-            border-radius: 6px;
-            text-align: center;
-            border: 1px solid var(--border);
-        }}
-
-        .iv-item-label {{
-            font-size: 0.85rem;
-            color: var(--text2);
-            margin-bottom: 6px;
-        }}
-
-        .iv-item-value {{
-            font-size: 1.2rem;
-            font-weight: bold;
-        }}
-
-        .interpretation {{
-            margin: 16px 0;
-            padding: 12px;
-            background: var(--bg3);
-            border: 1px solid var(--border);
-            border-left: 3px solid var(--blu);
-            border-radius: 8px;
-        }}
-
-        .strategy-chips {{
-            display: flex;
-            gap: 12px;
-            flex-wrap: wrap;
-            margin-top: 16px;
-        }}
-
-        .chip {{
-            padding: 8px 12px;
-            border-radius: 20px;
-            font-size: 0.85rem;
-            font-weight: 500;
-            display: inline-block;
-        }}
-
-        .chip-buy {{
-            background: rgba(63, 185, 80, 0.2);
-            color: var(--grn);
-            border: 1px solid var(--grn);
-        }}
-
-        .chip-sell {{
-            background: rgba(248, 81, 73, 0.2);
-            color: var(--red);
-            border: 1px solid var(--red);
-        }}
-
-        .chip-neutral {{
-            background: rgba(88, 166, 255, 0.2);
-            color: var(--blu);
-            border: 1px solid var(--blu);
-        }}
-
-        .exp-tabs {{
-            display: flex;
-            gap: 8px;
-            flex-wrap: wrap;
-            margin-bottom: 24px;
-            padding: 16px;
-            background: var(--bg2);
-            border-radius: 8px;
-            border: 1px solid var(--border);
-        }}
-
-        .exp-tab {{
-            padding: 8px 14px;
-            border: 1px solid var(--border);
-            background: var(--card);
-            border-radius: 8px;
-            color: var(--text2);
-            cursor: pointer;
-            font-weight: 700;
-            font-size: 12px;
-            transition: all 0.2s;
-        }}
-
-        .exp-tab:hover {{
-            border-color: var(--text2);
-        }}
-
-        .exp-tab.on {{
-            color: #fff;
-            border-color: transparent;
-            box-shadow: 0 2px 8px rgba(0,0,0,.3);
-        }}
-
-        .exp-tab.agg {{
-            background: linear-gradient(135deg,#1a237e,#283593);
-            color: #fff;
-            border-color: #3949ab;
-        }}
-        #expStatus:empty {{ display: none; }}
+        :root {
+            --bg:#ffffff; --bg2:#f6f8fa; --bg3:#eaeef2; --text:#1f2328; --text2:#57606a;
+            --border:#d0d7de; --grn:#1a7f37; --red:#cf222e; --blu:#0969da; --yel:#9a6700; --pur:#8250df;
+        }
+        [data-theme="dark"] {
+            --bg:#0d1117; --bg2:#161b22; --bg3:#21262d; --text:#c9d1d9; --text2:#8b949e;
+            --border:#30363d; --grn:#3fb950; --red:#f85149; --blu:#58a6ff; --yel:#d29922; --pur:#bc8cff;
+        }
+        * { margin:0; padding:0; box-sizing:border-box; }
+        html, body { max-width:100%; overflow-x:hidden; }
+        body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:clamp(10px,3vw,30px); line-height:1.5; }
+        button, select { font:inherit; }
+        button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline:3px solid var(--blu); outline-offset:2px; }
+        #theme-toggle { position:fixed; top:10px; right:10px; z-index:100; background:var(--bg2); border:1px solid var(--border); color:var(--text); border-radius:10px; min-height:44px; min-width:44px; padding:8px 12px; cursor:pointer; font-size:.95rem; }
+        header { margin-bottom:20px; border-bottom:1px solid var(--border); padding-bottom:14px; padding-right:64px; }
+        h1 { font-size:clamp(1.35rem,5vw,2rem); margin-bottom:6px; line-height:1.2; }
+        h2 { font-size:clamp(1.05rem,3.6vw,1.3rem); margin-bottom:6px; }
+        h3 { font-size:1rem; margin:12px 0 6px; }
+        .header-meta, .muted { font-size:.9rem; color:var(--text2); }
+        .meta-block { display:grid; gap:4px; margin-bottom:10px; }
+        .exp-tabs, .greek-tabs { display:flex; gap:8px; flex-wrap:wrap; margin:10px 0; padding:10px; background:var(--bg2); border:1px solid var(--border); border-radius:10px; min-width:0; }
+        .exp-tab, .greek-tab { min-height:44px; padding:8px 12px; border:1px solid var(--border); background:var(--bg); color:var(--text); border-radius:8px; cursor:pointer; font-weight:600; font-size:.85rem; text-align:left; max-width:100%; }
+        .exp-tab[aria-selected="true"], .greek-tab[aria-selected="true"] { background:var(--blu); color:#fff; border-color:var(--blu); }
+        .greek-tab span { display:block; font-weight:400; font-size:.72rem; opacity:.9; }
+        .greek-panel[hidden] { display:none !important; }
+        .chart-section { background:var(--bg2); border:1px solid var(--border); border-radius:10px; padding:clamp(10px,2.6vw,20px); margin-bottom:16px; min-width:0; }
+        .method-box { background:var(--bg3); border:1px solid var(--border); border-left:4px solid var(--blu); border-radius:8px; padding:10px 12px; margin:8px 0 12px; font-size:.88rem; color:var(--text2); }
+        .method-box strong { color:var(--text); }
+        .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin:10px 0 14px; }
+        .card { background:var(--bg); border:1px solid var(--border); border-radius:10px; padding:10px; text-align:center; min-width:0; }
+        .card-label { font-size:.75rem; color:var(--text2); text-transform:uppercase; letter-spacing:.03em; margin-bottom:4px; overflow-wrap:anywhere; }
+        .card-value { font-size:clamp(1rem,3vw,1.35rem); font-weight:700; overflow-wrap:anywhere; }
+        .card-sign { font-size:.78rem; color:var(--text2); margin-top:2px; }
+        .chart-box { position:relative; width:100%; height:clamp(240px,58vw,320px); min-width:0; }
+        canvas { display:block; width:100% !important; height:100% !important; max-width:100%; }
+        .chart-fallback { display:none; background:var(--bg3); border:1px solid var(--border); border-radius:8px; padding:10px; font-size:.88rem; color:var(--text); white-space:pre-line; overflow-x:auto; }
+        .no-chart .chart-box { display:none; }
+        .no-chart .chart-fallback { display:block; }
+        .pos { color:var(--grn); } .neg { color:var(--red); } .neutral { color:var(--text2); }
+        .table-scroll { overflow-x:auto; max-width:100%; margin:8px 0; }
+        table { border-collapse:collapse; width:100%; min-width:420px; font-size:.85rem; }
+        th, td { border-bottom:1px solid var(--border); padding:6px 8px; text-align:left; }
+        td.num, th.num { text-align:right; }
+        .context-box { background:var(--bg2); border:1px solid var(--border); border-left:4px solid var(--yel); border-radius:10px; padding:14px; margin-top:18px; }
+        .iv-summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; margin:10px 0; }
+        .iv-item { background:var(--bg3); border:1px solid var(--border); border-radius:8px; padding:10px; text-align:center; min-width:0; }
+        .iv-item-label { font-size:.78rem; color:var(--text2); }
+        .iv-item-value { font-size:1.1rem; font-weight:700; }
+        .chips { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+        .chip { padding:6px 10px; border-radius:999px; font-size:.8rem; border:1px solid var(--border); background:var(--bg); color:var(--text); }
+        details { margin-top:8px; }
+        summary { min-height:44px; display:flex; align-items:center; cursor:pointer; color:var(--text); font-weight:600; }
+        ul { margin:8px 0 8px 20px; color:var(--text2); }
+        @media (max-width:520px) {
+            body { padding:10px; }
+            header { padding-right:56px; }
+            .cards { grid-template-columns:repeat(2,minmax(0,1fr)); }
+            .card:last-child:nth-child(odd) { grid-column:1 / -1; }
+            .exp-tab, .greek-tab { flex:1 1 100%; }
+        }
     </style>
 </head>
 <body>
-<button id="theme-toggle" onclick="toggleTheme()" title="Alternar tema" style="position:fixed;top:12px;right:16px;z-index:9999;background:var(--bg2);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:6px 12px;cursor:pointer;font-size:1rem;line-height:1;transition:all 0.2s;">◐</button>
+<button id="theme-toggle" type="button" onclick="toggleTheme()" aria-label="Alternar tema claro e escuro" title="Alternar tema">◐ Tema</button>
+<main>
     <header>
-        <h1>GEX | DEX | VEX | TEX | CEX — Perfis por Spot</h1>
-        <div class="header-meta">
-            📅 {label_d1} vs {label_d}  •  Spot: {spot_d1:.2f} → {spot_d:.2f}  •  Modelo Merton + Forward implícito (put-call parity)
+        <h1>GEX | DEX | VEX (Vanna) | TEX | CEX — Perfis por Spot</h1>
+        <div class="meta-block">
+            <div class="header-meta">📅 __TITLE_DATES__ • Spot: __SPOT_D1__ → __SPOT_D__</div>
+            <div class="header-meta">Modelo Merton/Black-Scholes com forward implícito via put-call parity (r fixo configurável). Perfis são modelados, não posições observadas de dealers.</div>
+            <div class="header-meta" id="profileCoverage">Cobertura de IV: N/A. Dados ausentes: N/A.</div>
+            <div class="header-meta">Vencimentos ativos ausentes: __MISSING__ — agregado exige coleta completa.</div>
+            <div class="header-meta">Unidades explícitas por grega no seletor e na nota técnica. VEX é Vanna (∂Δ/∂σ), não Vega (∂V/∂σ). Perfil com IV observada e perfil estimado com IV interpolada ficam separados; Market Gamma mantém o GEX estático por strike.</div>
         </div>
     </header>
 
-    <div class="header-meta" id="profileCoverage">Cobertura de IV: {cur_row.get("iv_coverage", 0):.1%} do OI disponível. Dados ausentes: N/A.</div>
-    <div class="header-meta">Vencimentos ativos ausentes: {', '.join(missing_expiries) if missing_expiries else 'nenhum detectado'}. Agregado indisponível se a coleta estiver incompleta.</div>
-    <div class="header-meta">GEX estimado sob hipótese call+/put−; R$ por movimento de 1%. Posições dos dealers não são observadas. DEX: cotas; VEX: Vanna por variação unitária de IV; TEX: R$/dia; CEX: cotas/dia.</div>
-    <div class="exp-tabs" id="expTabs"></div>
-    <p class="header-meta" id="expStatus" role="status"></p>
+    <div class="exp-tabs" id="expTabs" role="tablist" aria-label="Vencimentos"></div>
+    <p class="header-meta" id="expStatus" role="status" aria-live="polite"></p>
 
-    <section class="chart-section" id="estimatedSection" style="display:none">
-        <h2>Perfis com IV interpolada — estimativas</h2>
-        <p>Interpolação linear entre strikes do mesmo vencimento e tipo, distantes até R$ 5; sem extrapolação. Dados ausentes não são zero. Resultados parciais não representam a cadeia inteira nem posições observadas de dealers.</p>
+    <div class="greek-tabs" id="greekTabs" role="tablist" aria-label="Selecionar grega">
+        <button type="button" class="greek-tab" role="tab" data-greek="gex" aria-selected="true" aria-controls="panel-gex">GEX<span>Gamma · R$/1%</span></button>
+        <button type="button" class="greek-tab" role="tab" data-greek="dex" aria-selected="false" aria-controls="panel-dex" tabindex="-1">DEX<span>Delta · cotas</span></button>
+        <button type="button" class="greek-tab" role="tab" data-greek="vex" aria-selected="false" aria-controls="panel-vex" tabindex="-1">VEX (Vanna)<span>cotas / 1,00 σ</span></button>
+        <button type="button" class="greek-tab" role="tab" data-greek="vega" aria-selected="false" aria-controls="panel-vega" tabindex="-1">Vega<span>R$ / 1,00 σ</span></button>
+        <button type="button" class="greek-tab" role="tab" data-greek="tex" aria-selected="false" aria-controls="panel-tex" tabindex="-1">TEX<span>Theta · R$/dia</span></button>
+        <button type="button" class="greek-tab" role="tab" data-greek="cex" aria-selected="false" aria-controls="panel-cex" tabindex="-1">CEX<span>Charm · cotas/dia</span></button>
+    </div>
+
+    <section class="chart-section greek-panel" id="panel-gex" role="tabpanel" data-greek="gex">
+        <h2>GEX — Gamma Exposure</h2>
+        <div class="method-box"><strong>Unidade:</strong> R$ por movimento de 1% do spot; <strong>origem:</strong> modelado (Merton/BS) com IV e OI observados; <strong>fórmula:</strong> OI × gamma × spot² × 0,01; hipótese call+/put−. Cobertura de IV reduzida torna o agregado indisponível.</div>
+        <div class="cards" id="cards-gex"></div>
+        <h3>GEX líquido por spot simulado</h3>
+        <div class="chart-box"><canvas id="chartGEX" role="img" aria-label="GEX líquido por spot simulado"></canvas></div>
+        <div class="chart-fallback" id="fallback-gex"></div>
+    </section>
+
+    <section class="chart-section greek-panel" id="panel-dex" role="tabpanel" data-greek="dex" hidden>
+        <h2>DEX — Delta Exposure</h2>
+        <div class="method-box"><strong>Unidade:</strong> cotas do ativo (delta × OI); delta financeiro = cotas × spot (R$). O comprador usa delta direto; o formador de mercado (FM) usa sinal oposto como hipótese de hedge, não posição observada. Modelado com IV e OI observados.</div>
+        <div class="cards" id="cards-dex"></div>
+        <h3>DEX comprador por spot</h3>
+        <div class="chart-box"><canvas id="chartDEXRetail" role="img" aria-label="DEX do comprador por spot simulado"></canvas></div>
+        <h3>DEX formador de mercado por spot</h3>
+        <div class="chart-box"><canvas id="chartDEXFM" role="img" aria-label="DEX do formador de mercado por spot simulado"></canvas></div>
+        <div class="chart-fallback" id="fallback-dex"></div>
+    </section>
+
+    <section class="chart-section greek-panel" id="panel-vex" role="tabpanel" data-greek="vex" hidden>
+        <h2>VEX — Vanna Exposure</h2>
+        <div class="method-box"><strong>Unidade:</strong> cotas por 1,00 de volatilidade implícita (100 p.p.); para 1 p.p. multiplicar por 0,01. <strong>Fórmula:</strong> OI × vanna (∂Δ/∂σ). <strong>VEX aqui é Vanna, não Vega</strong>; não somar com exposição de vega. Modelado com IV e OI observados.</div>
+        <div class="cards" id="cards-vex"></div>
+        <h3>Vanna (VEX) líquido por spot simulado</h3>
+        <div class="chart-box"><canvas id="chartVEX" role="img" aria-label="VEX Vanna líquido por spot simulado"></canvas></div>
+        <div class="chart-fallback" id="fallback-vex"></div>
+    </section>
+
+    <section class="chart-section greek-panel" id="panel-vega" role="tabpanel" data-greek="vega" hidden>
+        <h2>Vega — Exposição a Volatilidade</h2>
+        <div class="method-box"><strong>Unidade:</strong> R$ por 1,00 de volatilidade implícita (100 p.p.); para 1 p.p. multiplicar por 0,01. <strong>Fórmula:</strong> OI × vega (spot·φ(d1)·√T). Distinta de Vanna; escala do vega do fornecedor B3 pendente de confirmação. Modelado com IV e OI observados.</div>
+        <div class="cards" id="cards-vega"></div>
+        <h3>Vega líquido por spot simulado</h3>
+        <div class="chart-box"><canvas id="chartVega" role="img" aria-label="Vega líquido por spot simulado"></canvas></div>
+        <div class="chart-fallback" id="fallback-vega"></div>
+    </section>
+
+    <section class="chart-section greek-panel" id="panel-tex" role="tabpanel" data-greek="tex" hidden>
+        <h2>TEX — Theta Exposure</h2>
+        <div class="method-box"><strong>Unidade:</strong> R$ por dia corrido (theta diário × OI, perspectiva do vendedor); confirmar base diária do arquivo B3. <strong>Fórmula:</strong> −OI × theta_diário. Modelado com IV e OI observados; sinal positivo/negativo descreve o carregamento condicional, não recomendação.</div>
+        <div class="cards" id="cards-tex"></div>
+        <h3>TEX líquido por spot simulado</h3>
+        <div class="chart-box"><canvas id="chartTEX" role="img" aria-label="TEX líquido por spot simulado"></canvas></div>
+        <div class="chart-fallback" id="fallback-tex"></div>
+    </section>
+
+    <section class="chart-section greek-panel" id="panel-cex" role="tabpanel" data-greek="cex" hidden>
+        <h2>CEX — Charm Exposure</h2>
+        <div class="method-box"><strong>Unidade:</strong> cotas por dia (charm de calendário / 365 × OI). <strong>Fórmula:</strong> OI × (charm_tau / 365). Modelado com IV e OI observados; divergente quando T → 0.</div>
+        <div class="cards" id="cards-cex"></div>
+        <h3>CEX líquido por spot simulado</h3>
+        <div class="chart-box"><canvas id="chartCEX" role="img" aria-label="CEX charm líquido por spot simulado"></canvas></div>
+        <div class="chart-fallback" id="fallback-cex"></div>
+    </section>
+
+    <section class="chart-section" id="estimatedSection" hidden>
+        <h2>Perfil estimado com IV interpolada — cenário separado</h2>
+        <p class="muted">Interpolação linear entre strikes do mesmo vencimento e lado, distantes até R$ 5; sem extrapolação. Este bloco é uma estimativa separada do perfil principal com IV observada; dados ausentes não são zero e resultados parciais não representam a cadeia inteira nem posições observadas de dealers.</p>
         <p id="estimatedCoverage"></p>
         <p id="estimatedFlip"></p>
-        <div style="overflow-x:auto"><table style="width:100%;text-align:left"><thead><tr><th>Exposição</th><th>Estimativa no spot</th><th>IV interpolada −20%</th><th>IV interpolada +20%</th></tr></thead><tbody id="estimatedSensitivity"></tbody></table></div>
-        <p>Os cenários variam somente as IVs interpoladas; são sensibilidade, não limites garantidos.</p>
+        <div class="table-scroll"><table><thead><tr><th>Exposição</th><th>Unidade</th><th class="num">Estimativa no spot</th><th class="num">IV interpolada −20%</th><th class="num">IV interpolada +20%</th></tr></thead><tbody id="estimatedSensitivity"></tbody></table></div>
+        <p class="muted">Os cenários variam somente as IVs interpoladas; são sensibilidade condicional, não limites garantidos.</p>
         <div id="estimatedCharts"></div>
     </section>
 
-    <div class="cards-grid">
-        <div class="card">
-            <div class="card-label">GEX Atual</div>
-            <div class="card-value" style="color: {'var(--text2)' if gex_now is None else 'var(--grn)' if gex_now >= 0 else 'var(--red)'}">{fmt_num(gex_now)}</div>
-        </div>
-        <div class="card">
-            <div class="card-label">GEX Spot Max+</div>
-            <div class="card-value">{format_spot(max_gex_spot)}</div>
-        </div>
-        <div class="card">
-            <div class="card-label">GEX Spot Max−</div>
-            <div class="card-value">{format_spot(min_gex_spot)}</div>
-        </div>
-
-        <div class="card">
-            <div class="card-label">DEX FM Atual</div>
-            <div class="card-value" style="color: {'var(--text2)' if dex_fm_now is None else 'var(--grn)' if dex_fm_now >= 0 else 'var(--red)'}">{fmt_num(dex_fm_now)}</div>
-        </div>
-        <div class="card">
-            <div class="card-label">DEX FM Spot Max+</div>
-            <div class="card-value">{format_spot(max_dex_spot)}</div>
-        </div>
-        <div class="card">
-            <div class="card-label">DEX FM Spot Max−</div>
-            <div class="card-value">{format_spot(min_dex_spot)}</div>
-        </div>
-
-        <div class="card">
-            <div class="card-label">VEX (Vanna) Atual</div>
-            <div class="card-value" style="color: {'var(--text2)' if vex_now is None else 'var(--grn)' if vex_now >= 0 else 'var(--red)'}">{fmt_num(vex_now)}</div>
-        </div>
-        <div class="card">
-            <div class="card-label">VEX Spot Max+</div>
-            <div class="card-value">{format_spot(max_vex_spot)}</div>
-        </div>
-        <div class="card">
-            <div class="card-label">VEX Spot Max−</div>
-            <div class="card-value">{format_spot(min_vex_spot)}</div>
-        </div>
-
-        <div class="card">
-            <div class="card-label">TEX Atual</div>
-            <div class="card-value" style="color: {'var(--text2)' if tex_now is None else 'var(--grn)' if tex_now >= 0 else 'var(--red)'}">{fmt_num(tex_now)}</div>
-        </div>
-        <div class="card">
-            <div class="card-label">TEX Spot Max+</div>
-            <div class="card-value">{format_spot(max_tex_spot)}</div>
-        </div>
-        <div class="card">
-            <div class="card-label">TEX Spot Max−</div>
-            <div class="card-value">{format_spot(min_tex_spot)}</div>
-        </div>
-
-        <div class="card">
-            <div class="card-label">CEX Atual</div>
-            <div class="card-value" style="color: {'var(--text2)' if cex_now is None else 'var(--grn)' if cex_now >= 0 else 'var(--red)'}">{fmt_num(cex_now)}</div>
-        </div>
-        <div class="card">
-            <div class="card-label">CEX Spot Max+</div>
-            <div class="card-value">{format_spot(max_cex_spot)}</div>
-        </div>
-        <div class="card">
-            <div class="card-label">CEX Spot Max−</div>
-            <div class="card-value">{format_spot(min_cex_spot)}</div>
-        </div>
-    </div>
-
-    <!-- GEX Section -->
-    <div class="chart-section">
-        <h2>GEX — Gamma Exposure (Spot Simulado)</h2>
-        <div class="mechanic-box">
-            <div class="mechanic-title">Mecânica do Gamma</div>
-            <div>
-                <div><span class="mechanic-positive">GEX Positivo (+)</span></div>
-                <ul style="margin: 8px 0 12px 20px; color: var(--text2);">
-                    <li>Dealers tendem a <strong>estabilizar</strong> o preço com hedge contracíclico</li>
-                    <li>Subidas e quedas encontram mais amortecimento mecânico</li>
-                    <li>Curva ajuda a enxergar onde o gamma fica mais denso no cenário de spot</li>
-                </ul>
-                <div><span class="mechanic-negative">GEX Negativo (−)</span></div>
-                <ul style="margin: 8px 0 0 20px; color: var(--text2);">
-                    <li>Dealers tendem a <strong>amplificar</strong> o movimento com hedge pró-cíclico</li>
-                    <li>O perfil por spot mostra onde o regime pode ficar mais instável</li>
-                    <li>Complementa a página clássica de GEX por strike, que continua separada</li>
-                </ul>
-            </div>
-        </div>
-        <h3 style="margin-top: 20px; margin-bottom: 12px;">GEX por Spot</h3>
-        <canvas id="chartGEX" height="250"></canvas>
-    </div>
-
-    <!-- DEX Section -->
-    <div class="chart-section">
-        <h2>DEX — Delta Exposure (Spot Simulado)</h2>
-        <div class="legend">Usando a lógica do código anexado: uma visão do comprador e outra do formador de mercado no hedge.</div>
-        <div class="mechanic-box">
-            <div class="mechanic-title">Mecânica do Delta Hedging</div>
-            <div>
-                <div><span class="mechanic-positive">DEX FM Positivo (+)</span></div>
-                <ul style="margin: 8px 0 12px 20px; color: var(--text2);">
-                    <li>O hedge do formador tende a ficar mais <strong>comprado</strong> no cenário mostrado</li>
-                    <li>A curva FM é a leitura principal desta aba para pressão mecânica de hedge</li>
-                </ul>
-                <div><span class="mechanic-negative">DEX FM Negativo (−)</span></div>
-                <ul style="margin: 8px 0 0 20px; color: var(--text2);">
-                    <li>O hedge do formador tende a ficar mais <strong>vendido</strong> no cenário mostrado</li>
-                    <li>A comparação com a visão retail ajuda a separar exposição líquida de hedge</li>
-                </ul>
-            </div>
-        </div>
-        <h3 style="margin-top: 20px; margin-bottom: 12px;">DEX Retail por Spot</h3>
-        <canvas id="chartDEXRetail" height="250"></canvas>
-        <h3 style="margin-top: 24px; margin-bottom: 12px;">DEX FM por Spot</h3>
-        <canvas id="chartDEXFM" height="250"></canvas>
-    </div>
-
-    <!-- VEX Section -->
-    <div class="chart-section">
-        <h2>VEX — Vanna Exposure (Sensibilidade Delta x Vol)</h2>
-        <div class="mechanic-box">
-            <div class="mechanic-title">Mecânica da Vanna com Contexto Histórico</div>
-            <div>
-                <div><span class="mechanic-positive">VEX Positivo + IV Baixa vs Histórico</span></div>
-                <ul style="margin: 8px 0 12px 20px; color: var(--text2);">
-                    <li>Setup ideal para <strong>comprar volatilidade</strong></li>
-                    <li>MMs vulneráveis a ajuste de delta com choque de IV</li>
-                    <li>IV comprimida vs média histórica</li>
-                    <li>Opções relativamente baratas</li>
-                    <li><strong>Estratégia:</strong> Long straddles/strangles</li>
-                </ul>
-                <div><span class="mechanic-negative">VEX Negativo + IV Alta vs Histórico</span></div>
-                <ul style="margin: 8px 0 0 20px; color: var(--text2);">
-                    <li>Setup ideal para <strong>vender volatilidade</strong></li>
-                    <li>MMs mais protegidos para mudanças de IV no delta</li>
-                    <li>IV inflada vs média histórica</li>
-                    <li>Opções relativamente caras</li>
-                    <li><strong>Estratégia:</strong> Short straddles/iron condors</li>
-                </ul>
-            </div>
-        </div>
-        <h3 style="margin-top: 20px; margin-bottom: 12px;">VEX por Spot</h3>
-        <canvas id="chartVEX" height="250"></canvas>
-    </div>
-
-    <!-- TEX Section -->
-    <div class="chart-section">
-        <h2>TEX — Theta Exposure (Spot Simulado)</h2>
-        <div class="mechanic-box">
-            <div class="mechanic-title">Mecânica do Theta</div>
-            <div>
-                <div><span class="mechanic-positive">TEX Positivo (+)</span></div>
-                <ul style="margin: 8px 0 12px 20px; color: var(--text2);">
-                    <li>Perspectiva do vendedor de opção: tempo trabalha a favor</li>
-                    <li>Quanto maior o TEX, maior o carregamento favorável do book naquele spot</li>
-                </ul>
-                <div><span class="mechanic-negative">TEX Negativo (−)</span></div>
-                <ul style="margin: 8px 0 0 20px; color: var(--text2);">
-                    <li>Perspectiva do vendedor de opção: tempo vira contra o book naquele cenário</li>
-                    <li>O perfil mostra onde o carregamento do theta piora conforme o spot se move</li>
-                </ul>
-            </div>
-        </div>
-        <h3 style="margin-top: 20px; margin-bottom: 12px;">TEX por Spot</h3>
-        <canvas id="chartTEX" height="250"></canvas>
-    </div>
-
-    <!-- CEX Section -->
-    <div class="chart-section">
-        <h2>CEX — Charm Exposure (Spot Simulado)</h2>
-        <div class="legend">Eixo X em spot simulado do BOVA11. Mostra como o delta tende a decair com a passagem do tempo.</div>
-        <div class="mechanic-box">
-            <div class="mechanic-title">Mecânica do Charm</div>
-            <div>
-                <div><span class="mechanic-positive">CEX Positivo (+)</span></div>
-                <ul style="margin: 8px 0 12px 20px; color: var(--text2);">
-                    <li>Com o tempo passando, market makers tendem a <strong>COMPRAR</strong> o ativo para rebalancear delta</li>
-                    <li>Indica suporte mecânico de hedging no cenário de spot mostrado</li>
-                    <li>Leitura útil para o próximo pregão, não para o strike isolado</li>
-                </ul>
-                <div><span class="mechanic-negative">CEX Negativo (−)</span></div>
-                <ul style="margin: 8px 0 0 20px; color: var(--text2);">
-                    <li>Com o tempo passando, market makers tendem a <strong>VENDER</strong> o ativo para rebalancear delta</li>
-                    <li>Indica pressão mecânica de hedge mais vendedora no cenário de spot mostrado</li>
-                    <li>Extremos do perfil ajudam a localizar regiões sensíveis de decaimento do delta</li>
-                </ul>
-            </div>
-        </div>
-        <h3 style="margin-top: 20px; margin-bottom: 12px;">CEX por Spot</h3>
-        <canvas id="chartCEX" height="250"></canvas>
-    </div>
-
-    <div class="context-box" style="border-left-color: var(--yel);">
-        <h3>Notas Técnicas / Revisão Futura</h3>
-        <div class="interpretation" style="border-left-color: var(--yel);">
-            <strong style="color: var(--yel)">Assunções operacionais do módulo</strong><br>
-            Este painel usa modelo de Merton com forward implícito por put-call parity, mas mantém alguns guard rails deliberados para estabilidade.
-        </div>
-        <ul style="margin: 12px 0 0 20px; color: var(--text2);">
-            <li>Forward implícito usa filtro mínimo de <code>{int(FORWARD_MIN_TOTAL_OI):,}</code> contratos no OI total do strike para evitar linhas muito ilíquidas.</li>
-            <li>Se não houver <code>bid/ask</code> confiável ou se o forward falhar, o vencimento cai em <code>q = 0</code> como fallback operacional.</li>
-            <li>GEX: <code>gamma × OI × spot² × 0,01</code>, em R$ por movimento de 1%, com multiplicador 1 da unidade dos CSVs atuais. Vanna é apresentada em cotas por variação unitária de IV; CEX usa dias corridos/365.</li>
-            <li>Vencimentos muito curtos ainda são o ponto mais sensível: ruído de <code>bid/ask</code> pode distorcer o <code>q</code> anualizado.</li>
-        </ul>
-        <div class="strategy-chips" style="margin-top:18px;">
-            <span class="chip chip-neutral"><code>python3 -m unittest tests/test_bova11_tex_dex_vex.py</code> OK</span>
-            <span class="chip chip-neutral"><code>python3 scripts/bova11_tex_dex_vex.py</code> gera o HTML do módulo</span>
-        </div>
-    </div>
-
-    <!-- IV Context -->
-    <div class="context-box" style="border-left-color: {iv_color}">
-        <h3>Contexto de Volatilidade Implícita {iv_symbol}</h3>
+    <div class="context-box">
+        <h3>Contexto de IV média (descritivo)</h3>
         <div class="iv-summary">
-            <div class="iv-item">
-                <div class="iv-item-label">IV D-1 (média)</div>
-                <div class="iv-item-value">{avg_iv_d1_fmt}</div>
-            </div>
-            <div class="iv-item">
-                <div class="iv-item-label">IV D (média)</div>
-                <div class="iv-item-value">{avg_iv_d_fmt}</div>
-            </div>
-            <div class="iv-item" style="border-color: {iv_color}; border-width: 2px;">
-                <div class="iv-item-label">Direção</div>
-                <div class="iv-item-value" style="color: {iv_color}">{iv_delta_display}</div>
-            </div>
+            <div class="iv-item"><div class="iv-item-label">IV D-1 (média simples)</div><div class="iv-item-value">__AVG_IV_D1__</div></div>
+            <div class="iv-item"><div class="iv-item-label">IV D (média simples)</div><div class="iv-item-value">__AVG_IV_D__</div></div>
+            <div class="iv-item"><div class="iv-item-label">Variação</div><div class="iv-item-value">__IV_DELTA__</div></div>
         </div>
-        <p class="interpretation" style="border-left-color: {iv_signal_color}">
-            <strong style="color: {iv_signal_color}">{iv_signal}</strong><br>
-            {iv_text}
-        </p>
-        <div class="strategy-chips">
-            {f'<span class="chip chip-buy">📈 LONG VOL (straddle/strangle)</span>' if iv_direction == 'falling' else ''}
-            {f'<span class="chip chip-sell">📉 SHORT VOL (iron condor)</span>' if iv_direction == 'rising' else ''}
-            {f'<span class="chip chip-neutral">➡️ NEUTRAL</span>' if iv_direction == 'stable' else ''}
-        </div>
+        <p class="muted">__IV_TEXT__</p>
+        <p class="muted">Leitura apenas do histórico de IV média entre as duas sessões; não é sinal de compra/venda nem previsão de direção.</p>
     </div>
 
-    <script>
-        function fmtM(v) {{
-            if (v === null || v === undefined) return 'N/A';
-            const abs = Math.abs(v);
-            const sign = v < 0 ? '-' : '';
-            if (abs >= 1000) return sign + (abs/1000).toFixed(1) + 'B';
-            if (abs >= 1) return sign + abs.toFixed(1) + 'M';
-            return sign + (abs * 1000).toFixed(0) + 'k';
-        }}
+    <section class="context-box">
+        <h3>Notas técnicas, unidades e cobertura</h3>
+        <div class="table-scroll"><table id="metadataTable"><thead><tr><th>Exposição</th><th>Grega</th><th>Unidade</th><th>Fórmula</th><th>Origem</th></tr></thead><tbody></tbody></table></div>
+        <details>
+            <summary>Assunções do modelo e limites</summary>
+            <ul>
+                <li>Forward implícito usa filtro mínimo de <code>__FORWARD_MIN__</code> contratos no OI total do strike; sem bid/ask confiável ou forward, o vencimento usa <code>q = 0</code> como fallback operacional.</li>
+                <li>Vencimentos curtos são sensíveis a ruído de bid/ask no <code>q</code> anualizado.</li>
+                <li>GEX: <code>gamma × OI × spot² × 0,01</code>, em R$ por 1%, multiplicador 1 dos CSVs atuais. VEX: vanna × OI (cotas por 1,00 de σ). Vega: vega × OI (R$ por 1,00 de σ). TEX: −theta diário × OI (R$/dia). CEX: charm_tau/365 × OI (cotas/dia). Para 1 p.p. de vol, multiplicar Vanna ou Vega por 0,01.</li>
+                <li>Valores desconhecidos ficam N/A e bloqueiam o agregado; lacunas de IV não são preenchidas com zero. O perfil estático de GEX por strike não é usado para preencher o modelado.</li>
+                <li>Hipótese de convenção call+/put− descreve sensibilidade condicional; posições reais de dealers não são observadas e não há previsão causal de direção do spot.</li>
+            </ul>
+        </details>
+        <noscript><p>Resumo textual: N/A — JavaScript desativado; dados numéricos disponíveis apenas nos arquivos de dados.</p></noscript>
+    </section>
+</main>
 
-        function makeOpts(yTitle) {{
-            return {{
-                responsive: true,
-                maintainAspectRatio: true,
-                interaction: {{mode: 'index', intersect: false}},
-                plugins: {{
-                    legend: {{
-                        display: true,
-                        position: 'top',
-                        labels: {{color: '#c9d1d9', boxWidth: 14, padding: 16}}
-                    }},
-                    tooltip: {{
-                        callbacks: {{
-                            label: ctx => ` ${{ctx.dataset.label}}: ${{fmtM(ctx.parsed.y)}}`
-                        }}
-                    }}
-                }},
-                scales: {{
-                    x: {{
-                        grid: {{color: 'rgba(88,166,255,0.06)'}},
-                        ticks: {{color: '#8b949e', maxRotation: 0}},
-                    }},
-                    y: {{
-                        grid: {{color: 'rgba(88,166,255,0.06)'}},
-                        ticks: {{
-                            color: '#8b949e',
-                            callback: (v) => fmtM(v)
-                        }},
-                        title: {{display: true, text: yTitle, color: '#8b949e', font: {{size: 11}}}},
-                    }},
-                }},
-            }};
-        }}
+<script>
+const EXPIRY_FILES = __EXPIRY_FILES__;
+const EXP_KEYS = __EXP_KEYS__;
+const EXPIRY_DATES = __EXPIRY_DATES__;
+const INLINE_PROFILES = __INLINE_PROFILES__;
+const EXPOSURE_METADATA = __EXPOSURE_METADATA__;
+const PALETTE = __PALETTE__;
+const AGG_PROFILE = __AGG_PROFILE__;
+const SPOT_CURRENT = __SPOT_CURRENT__;
 
-        const EXPIRY_FILES = {json.dumps(expiry_files)};
-        const EXP_KEYS = {json.dumps(exp_keys)};
-        const PALETTE = {json.dumps(PALETTE)};
-        const AGG_PROFILE = {{
-            observed: {json.dumps(agg_serialized)},
-            estimated: {json.dumps(estimated.get('AGG'), allow_nan=False)}
-        }};
-        const profileLoads = new Map(Object.entries({json.dumps(expiry_profiles, allow_nan=False)})
-            .map(([name, profile]) => [name, Promise.resolve(profile)]));
-        profileLoads.set('AGG', Promise.resolve(AGG_PROFILE));
-        const SPOT_CURRENT = {float(spot_d)};
+let curExp = 'AGG';
+let requestedExp = 'AGG';
+let currentProfile = AGG_PROFILE;
+let activeGreek = 'gex';
+const charts = {};
+const chartsEstimated = [];
+const profileLoads = new Map(Object.entries(INLINE_PROFILES).map(([name, profile]) => [name, Promise.resolve(profile)]));
+profileLoads.set('AGG', Promise.resolve(AGG_PROFILE));
 
-        let curExp = 'AGG';
-        let requestedExp = curExp;
-        let chartGEX = null;
-        let chartDEXRetail = null;
-        let chartDEXFM = null;
-        let chartVEX = null;
-        let chartTEX = null;
-        let chartCEX = null;
-        let chartsEstimated = [];
+if (typeof Chart === 'undefined') {
+    document.body.classList.add('no-chart');
+}
 
-        function updateEstimated(entry) {{
-            const section = document.getElementById('estimatedSection');
-            if (!entry || !entry.profile.length) {{ section.style.display = 'none'; return; }}
-            section.style.display = '';
-            const cov = entry.coverage;
-            const pct = value => value == null ? 'indisponível' : (100 * value).toFixed(1) + '%';
-            const status = entry.complete ? 'Completo estimado' : 'Parcial estimado';
-            document.getElementById('estimatedCoverage').textContent = `${{status}} — IV observada: ${{pct(cov.observed)}}; interpolada: ${{pct(cov.interpolated)}}; indisponível: ${{pct(cov.missing)}} do OI. Percentuais indisponíveis quando OI ou vencimentos são desconhecidos.`;
-            document.getElementById('estimatedFlip').textContent = entry.complete && entry.flip != null ? 'Gamma flip estimado: R$ ' + entry.flip.toFixed(2) : 'Gamma flip estimado: indisponível (cobertura incompleta ou sem mudança de sinal).';
-            const metrics = [['GEX','gex'], ['DEX FM','dex_fm'], ['VEX','vex'], ['TEX','tex'], ['CEX','cex']];
-            const closest = entry.profile.reduce((a,b) => Math.abs(a.spot-SPOT_CURRENT) <= Math.abs(b.spot-SPOT_CURRENT) ? a : b);
-            const hasData = row => row && row.oi_with_iv > 0;
-            const value = (row, key) => !hasData(row) ? null : (entry.complete ? row[key + '_net'] : row['partial_' + key + '_net']);
-            const fmt = n => n == null || !Number.isFinite(n) ? 'N/A' : n.toLocaleString('pt-BR', {{maximumFractionDigits: 2}});
-            document.getElementById('estimatedSensitivity').innerHTML = metrics.map(([label,key]) => `<tr><td>${{label}}</td><td>${{fmt(value(closest,key))}}</td><td>${{fmt(value(entry.sensitivity.low,key))}}</td><td>${{fmt(value(entry.sensitivity.high,key))}}</td></tr>`).join('');
-            chartsEstimated.forEach(chart => chart.destroy());
-            const container = document.getElementById('estimatedCharts');
-            container.innerHTML = metrics.map((_, i) => `<div style="position:relative;height:260px"><canvas id="estimatedChart${{i}}"></canvas></div>`).join('');
-            chartsEstimated = metrics.map(([label,key],i) => new Chart(document.getElementById('estimatedChart' + i).getContext('2d'), {{type:'line', data:{{labels:entry.profile.map(r => r.spot.toFixed(1)), datasets:[{{label:label + ' — ' + status, data:entry.profile.map(r => {{const v=value(r,key); return v == null ? null : v / 1e6;}}), borderColor:PALETTE[i], pointRadius:0, tension:0}}]}}, options:{{responsive:true, maintainAspectRatio:false, plugins:{{title:{{display:true,text:label + ' estimado (milhões; unidades conforme exposição)'}}}}}}}}));
-        }}
-
-        function renderExpTabs() {{
-            const el = document.getElementById('expTabs');
-            el.innerHTML = EXP_KEYS.map((k, i) =>
-                `<div class="exp-tab ${{k === curExp ? 'on' : ''}}" style="${{k === curExp ? 'background:' + PALETTE[i % PALETTE.length] : ''}}" data-k="${{k}}">${{k}}</div>`
-            ).join('') +
-                `<div class="exp-tab agg ${{curExp === 'AGG' ? 'on' : ''}}" data-k="AGG">🔗 AGREGADO</div>`;
-            el.querySelectorAll('.exp-tab').forEach(t => t.onclick = () => selectExpiry(t.dataset.k));
-        }}
-
-        function loadExpiryProfile(exp) {{
-            if (!profileLoads.has(exp)) {{
-                const loading = new Promise((resolve, reject) => {{
-                    const script = document.createElement('script');
-                    // Use a classic script so the report also works when opened from disk.
-                    script.src = EXPIRY_FILES[exp];
-                    script.onload = script.onerror = () => {{
-                        script.remove();
-                        if (script.profileData) resolve(script.profileData);
-                        else reject(new Error('Dados do vencimento indisponíveis'));
-                    }};
-                    document.head.appendChild(script);
-                }}).catch(error => {{
-                    profileLoads.delete(exp);
-                    throw error;
-                }});
-                profileLoads.set(exp, loading);
-            }}
-            return profileLoads.get(exp);
-        }}
-
-        async function selectExpiry(exp) {{
-            requestedExp = exp;
-            const status = document.getElementById('expStatus');
-            status.textContent = exp === curExp ? '' : `Carregando ${{exp}}…`;
-            let profile;
-            try {{
-                profile = await loadExpiryProfile(exp);
-            }} catch {{
-                if (requestedExp === exp) status.textContent = `Falha ao carregar ${{exp}}. Selecione o vencimento para tentar novamente.`;
-                return;
-            }}
-            if (requestedExp !== exp) return;
-            status.textContent = '';
-            if (curExp === exp) return;
-            curExp = exp;
-            renderExpTabs();
-            updateCharts(profile);
-        }}
-
-        function unpack(data) {{
-            return {{
-                spots: data.map(r => r.spot.toFixed(1)),
-                gexCall: data.map(r => r.gex_call == null ? null : r.gex_call / 1e6),
-                gexPut: data.map(r => r.gex_put == null ? null : r.gex_put / 1e6),
-                gexNet: data.map(r => r.gex_net == null ? null : r.gex_net / 1e6),
-                dexRetailCall: data.map(r => r.dex_retail_call == null ? null : r.dex_retail_call / 1e6),
-                dexRetailPut: data.map(r => r.dex_retail_put == null ? null : r.dex_retail_put / 1e6),
-                dexRetailNet: data.map(r => r.dex_retail_net == null ? null : r.dex_retail_net / 1e6),
-                dexFmCall: data.map(r => r.dex_fm_call == null ? null : r.dex_fm_call / 1e6),
-                dexFmPut: data.map(r => r.dex_fm_put == null ? null : r.dex_fm_put / 1e6),
-                dexFmNet: data.map(r => r.dex_fm_net == null ? null : r.dex_fm_net / 1e6),
-                vexCall: data.map(r => r.vex_call == null ? null : r.vex_call / 1e6),
-                vexPut: data.map(r => r.vex_put == null ? null : r.vex_put / 1e6),
-                vexNet: data.map(r => r.vex_net == null ? null : r.vex_net / 1e6),
-                texCall: data.map(r => r.tex_call == null ? null : r.tex_call / 1e6),
-                texPut: data.map(r => r.tex_put == null ? null : r.tex_put / 1e6),
-                texNet: data.map(r => r.tex_net == null ? null : r.tex_net / 1e6),
-                cexCall: data.map(r => r.cex_call == null ? null : r.cex_call / 1e6),
-                cexPut: data.map(r => r.cex_put == null ? null : r.cex_put / 1e6),
-                cexNet: data.map(r => r.cex_net == null ? null : r.cex_net / 1e6),
-            }};
-        }}
-
-        function makeAreaDatasets(callData, putData, netData, callLabel='Call', putLabel='Put', netLabel='Net') {{
-            return [
-                {{
-                    type: 'line',
-                    label: callLabel,
-                    data: callData,
-                    borderColor: 'rgba(63, 185, 80, 1)',
-                    backgroundColor: 'rgba(63, 185, 80, 0.18)',
-                    borderWidth: 1.8,
-                    pointRadius: 0,
-                    tension: 0.25,
-                    fill: 'origin',
-                }},
-                {{
-                    type: 'line',
-                    label: putLabel,
-                    data: putData,
-                    borderColor: 'rgba(248, 81, 73, 1)',
-                    backgroundColor: 'rgba(248, 81, 73, 0.18)',
-                    borderWidth: 1.8,
-                    pointRadius: 0,
-                    tension: 0.25,
-                    fill: 'origin',
-                }},
-                {{
-                    type: 'line',
-                    label: netLabel,
-                    data: netData,
-                    borderColor: '#f0c040',
-                    backgroundColor: 'rgba(240, 192, 64, 0.12)',
-                    borderWidth: 2.5,
-                    pointRadius: 0,
-                    tension: 0.25,
-                    fill: false,
-                }},
-            ];
-        }}
-
-        function updateSummaryCards(data) {{
-            if (!data || data.length === 0) return;
-
-            const closest = data.reduce((best, row) =>
-                Math.abs(row.spot - SPOT_CURRENT) < Math.abs(best.spot - SPOT_CURRENT) ? row : best,
-                data[0]
-            );
-            const maxSpot = (key) => {{ const valid = data.filter(r => r[key] != null); return valid.length ? valid.reduce((best, row) => row[key] > best[key] ? row : best).spot : null; }};
-            const minSpot = (key) => {{ const valid = data.filter(r => r[key] != null); return valid.length ? valid.reduce((best, row) => row[key] < best[key] ? row : best).spot : null; }};
-            const formatSpot = value => value == null ? 'N/A' : 'R$' + value.toFixed(1);
-            document.getElementById('profileCoverage').textContent = `Cobertura de IV: ${{(100 * (closest.iv_coverage || 0)).toFixed(1)}}% do OI. Dados ausentes: N/A.`;
-
-            const formatNum = (v) => {{
-                if (v == null || !Number.isFinite(v)) return 'N/A';
-                if (v === 0) return '0';
-                const sign = v < 0 ? '-' : '';
-                const absV = Math.abs(v);
-                if (absV >= 1e9) return sign + (absV / 1e9).toFixed(1) + 'B';
-                if (absV >= 1e6) return sign + (absV / 1e6).toFixed(1) + 'M';
-                if (absV >= 1e3) return sign + (absV / 1e3).toFixed(0) + 'k';
-                return sign + absV.toFixed(0);
-            }};
-
-            const cards = document.querySelectorAll('.card-value');
-            const gexNow = closest.gex_net;
-            const dexFmNow = closest.dex_fm_net;
-            const vexNow = closest.vex_net;
-            const texNow = closest.tex_net;
-            const cexNow = closest.cex_net;
-
-            cards[0].textContent = formatNum(gexNow);
-            cards[0].style.color = gexNow == null ? 'var(--text2)' : gexNow >= 0 ? 'var(--grn)' : 'var(--red)';
-            cards[1].textContent = formatSpot(maxSpot('gex_net'));
-            cards[2].textContent = formatSpot(minSpot('gex_net'));
-
-            cards[3].textContent = formatNum(dexFmNow);
-            cards[3].style.color = dexFmNow == null ? 'var(--text2)' : dexFmNow >= 0 ? 'var(--grn)' : 'var(--red)';
-            cards[4].textContent = formatSpot(maxSpot('dex_fm_net'));
-            cards[5].textContent = formatSpot(minSpot('dex_fm_net'));
-
-            cards[6].textContent = formatNum(vexNow);
-            cards[6].style.color = vexNow == null ? 'var(--text2)' : vexNow >= 0 ? 'var(--grn)' : 'var(--red)';
-            cards[7].textContent = formatSpot(maxSpot('vex_net'));
-            cards[8].textContent = formatSpot(minSpot('vex_net'));
-
-            cards[9].textContent = formatNum(texNow);
-            cards[9].style.color = texNow == null ? 'var(--text2)' : texNow >= 0 ? 'var(--grn)' : 'var(--red)';
-            cards[10].textContent = formatSpot(maxSpot('tex_net'));
-            cards[11].textContent = formatSpot(minSpot('tex_net'));
-
-            cards[12].textContent = formatNum(cexNow);
-            cards[12].style.color = cexNow == null ? 'var(--text2)' : cexNow >= 0 ? 'var(--grn)' : 'var(--red)';
-            cards[13].textContent = formatSpot(maxSpot('cex_net'));
-            cards[14].textContent = formatSpot(minSpot('cex_net'));
-        }}
-
-        function updateCharts({{observed: data, estimated}}) {{
-            const p = unpack(data);
-
-            if (chartGEX) {{
-                chartGEX.data.labels = p.spots;
-                chartGEX.data.datasets[0].data = p.gexCall;
-                chartGEX.data.datasets[1].data = p.gexPut;
-                chartGEX.data.datasets[2].data = p.gexNet;
-                chartGEX.update();
-            }}
-            if (chartDEXRetail) {{
-                chartDEXRetail.data.labels = p.spots;
-                chartDEXRetail.data.datasets[0].data = p.dexRetailCall;
-                chartDEXRetail.data.datasets[1].data = p.dexRetailPut;
-                chartDEXRetail.data.datasets[2].data = p.dexRetailNet;
-                chartDEXRetail.update();
-            }}
-            if (chartDEXFM) {{
-                chartDEXFM.data.labels = p.spots;
-                chartDEXFM.data.datasets[0].data = p.dexFmCall;
-                chartDEXFM.data.datasets[1].data = p.dexFmPut;
-                chartDEXFM.data.datasets[2].data = p.dexFmNet;
-                chartDEXFM.update();
-            }}
-            if (chartVEX) {{
-                chartVEX.data.labels = p.spots;
-                chartVEX.data.datasets[0].data = p.vexCall;
-                chartVEX.data.datasets[1].data = p.vexPut;
-                chartVEX.data.datasets[2].data = p.vexNet;
-                chartVEX.update();
-            }}
-            if (chartTEX) {{
-                chartTEX.data.labels = p.spots;
-                chartTEX.data.datasets[0].data = p.texCall;
-                chartTEX.data.datasets[1].data = p.texPut;
-                chartTEX.data.datasets[2].data = p.texNet;
-                chartTEX.update();
-            }}
-            if (chartCEX) {{
-                chartCEX.data.labels = p.spots;
-                chartCEX.data.datasets[0].data = p.cexCall;
-                chartCEX.data.datasets[1].data = p.cexPut;
-                chartCEX.data.datasets[2].data = p.cexNet;
-                chartCEX.update();
-            }}
-
-            updateSummaryCards(data);
-            updateEstimated(estimated);
-        }}
-
-        const initial = unpack(AGG_PROFILE.observed);
-
-        chartGEX = new Chart(document.getElementById('chartGEX').getContext('2d'), {{
-            type: 'line',
-            data: {{ labels: initial.spots, datasets: makeAreaDatasets(initial.gexCall, initial.gexPut, initial.gexNet, 'Call Gamma', 'Put Gamma', 'GEX Total') }},
-            options: makeOpts('Milhões')
-        }});
-
-        chartDEXRetail = new Chart(document.getElementById('chartDEXRetail').getContext('2d'), {{
-            type: 'line',
-            data: {{ labels: initial.spots, datasets: makeAreaDatasets(initial.dexRetailCall, initial.dexRetailPut, initial.dexRetailNet, 'Call Retail', 'Put Retail', 'DEX Retail') }},
-            options: makeOpts('M shares')
-        }});
-
-        chartDEXFM = new Chart(document.getElementById('chartDEXFM').getContext('2d'), {{
-            type: 'line',
-            data: {{ labels: initial.spots, datasets: makeAreaDatasets(initial.dexFmCall, initial.dexFmPut, initial.dexFmNet, 'Call FM', 'Put FM', 'DEX FM') }},
-            options: makeOpts('M shares')
-        }});
-
-        chartVEX = new Chart(document.getElementById('chartVEX').getContext('2d'), {{
-            type: 'line',
-            data: {{ labels: initial.spots, datasets: makeAreaDatasets(initial.vexCall, initial.vexPut, initial.vexNet, 'Call Vanna', 'Put Vanna', 'VEX Total') }},
-            options: makeOpts('Milhões')
-        }});
-
-        chartTEX = new Chart(document.getElementById('chartTEX').getContext('2d'), {{
-            type: 'line',
-            data: {{ labels: initial.spots, datasets: makeAreaDatasets(initial.texCall, initial.texPut, initial.texNet, 'Call Theta', 'Put Theta', 'TEX Total') }},
-            options: makeOpts('Milhões')
-        }});
-
-        chartCEX = new Chart(document.getElementById('chartCEX').getContext('2d'), {{
-            type: 'line',
-            data: {{ labels: initial.spots, datasets: makeAreaDatasets(initial.cexCall, initial.cexPut, initial.cexNet, 'Call Charm', 'Put Charm', 'CEX Total') }},
-            options: makeOpts('MM Δ/dia')
-        }});
-
-        renderExpTabs();
-        updateCharts(AGG_PROFILE);
-    </script>
+function escapeHtml(text) {
+    return String(text).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+function cssVar(name) { return (getComputedStyle(document.documentElement).getPropertyValue(name) || '').trim() || '#57606a'; }
+function nf(v, digits=2) {
+    if (v === null || v === undefined || !Number.isFinite(v)) return 'N/A';
+    return v.toLocaleString('pt-BR', {minimumFractionDigits:digits, maximumFractionDigits:digits});
+}
+function nfShort(v) {
+    if (v === null || v === undefined || !Number.isFinite(v)) return 'N/A';
+    if (v === 0) return '0';
+    const sign = v > 0 ? '+' : v < 0 ? '−' : '';
+    const a = Math.abs(v);
+    if (a >= 1e9) return sign + (a/1e9).toLocaleString('pt-BR', {maximumFractionDigits:2}) + 'B';
+    if (a >= 1e6) return sign + (a/1e6).toLocaleString('pt-BR', {maximumFractionDigits:2}) + 'M';
+    if (a >= 1e3) return sign + (a/1e3).toLocaleString('pt-BR', {maximumFractionDigits:1}) + 'k';
+    return sign + a.toLocaleString('pt-BR', {maximumFractionDigits:2});
+}
+function signText(v) { return v === null || v === undefined || !Number.isFinite(v) ? 'Indisponível' : v > 0 ? 'Positivo' : v < 0 ? 'Negativo' : 'Neutro'; }
+function signClass(v) { return v === null || v === undefined || !Number.isFinite(v) ? 'neutral' : v > 0 ? 'pos' : v < 0 ? 'neg' : 'neutral'; }
+function expiryLabel(k) {
+    if (k === 'AGG') return 'Agregado (todos)';
+    const iso = EXPIRY_DATES[k];
+    if (!iso) return k;
+    const [y, m, d] = iso.split('-');
+    return `${k} · ${d}/${m}/${y}`;
+}
+function unpack(data) {
+    const rows = Array.isArray(data) ? data : [];
+    const val = (r, key, scale=1) => r[key] == null ? null : r[key] / scale;
+    return {
+        spots: rows.map(r => Number(r.spot).toFixed(1)),
+        gexCall: rows.map(r => val(r,'gex_call',1e6)), gexPut: rows.map(r => val(r,'gex_put',1e6)), gexNet: rows.map(r => val(r,'gex_net',1e6)),
+        dexRetailCall: rows.map(r => val(r,'dex_retail_call',1e6)), dexRetailPut: rows.map(r => val(r,'dex_retail_put',1e6)), dexRetailNet: rows.map(r => val(r,'dex_retail_net',1e6)),
+        dexFmCall: rows.map(r => val(r,'dex_fm_call',1e6)), dexFmPut: rows.map(r => val(r,'dex_fm_put',1e6)), dexFmNet: rows.map(r => val(r,'dex_fm_net',1e6)),
+        vexCall: rows.map(r => val(r,'vex_call',1e6)), vexPut: rows.map(r => val(r,'vex_put',1e6)), vexNet: rows.map(r => val(r,'vex_net',1e6)),
+        vegaCall: rows.map(r => val(r,'vega_call',1e6)), vegaPut: rows.map(r => val(r,'vega_put',1e6)), vegaNet: rows.map(r => val(r,'vega_net',1e6)),
+        texCall: rows.map(r => val(r,'tex_call',1e6)), texPut: rows.map(r => val(r,'tex_put',1e6)), texNet: rows.map(r => val(r,'tex_net',1e6)),
+        cexCall: rows.map(r => val(r,'cex_call',1e6)), cexPut: rows.map(r => val(r,'cex_put',1e6)), cexNet: rows.map(r => val(r,'cex_net',1e6)),
+    };
+}
+function makeOpts(yTitle) {
+    const text = cssVar('--text'), muted = cssVar('--text2'), border = cssVar('--border');
+    return {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: {mode:'index', intersect:false},
+        plugins: {
+            legend: {labels: {color: text, boxWidth: 14, padding: 12}},
+            tooltip: {callbacks: {label: ctx => ` ${ctx.dataset.label}: ${nfShort(ctx.parsed.y)}`}}
+        },
+        scales: {
+            x: {grid: {color: border}, ticks: {color: muted, maxRotation: 45, autoSkip: true}},
+            y: {grid: {color: border}, ticks: {color: muted, callback: v => nfShort(v)}, title: {display: true, text: yTitle, color: muted, font: {size: 11}}}
+        }
+    };
+}
+function makeAreaDatasets(callData, putData, netData, callLabel='Call', putLabel='Put', netLabel='Net') {
+    return [
+        {type:'line', label:callLabel, data:callData, borderColor:'#3fb950', backgroundColor:'rgba(63,185,80,.18)', borderWidth:1.8, pointRadius:0, tension:.25, fill:'origin'},
+        {type:'line', label:putLabel, data:putData, borderColor:'#f85149', backgroundColor:'rgba(248,81,73,.18)', borderWidth:1.8, pointRadius:0, tension:.25, fill:'origin'},
+        {type:'line', label:netLabel, data:netData, borderColor:'#d29922', backgroundColor:'rgba(210,153,34,.10)', borderWidth:2.5, pointRadius:0, tension:.25, fill:false},
+    ];
+}
+const CHART_DEFS = {
+    gex: {canvas:'chartGEX', yTitle:'Milhões · R$/1% do spot', datasets:['gexCall','gexPut','gexNet'], labels:['Call Gamma','Put Gamma','GEX líquido']},
+    dexRetail: {canvas:'chartDEXRetail', yTitle:'Milhões · cotas', datasets:['dexRetailCall','dexRetailPut','dexRetailNet'], labels:['Delta comprador Call','Delta comprador Put','DEX comprador']},
+    dexFM: {canvas:'chartDEXFM', yTitle:'Milhões · cotas', datasets:['dexFmCall','dexFmPut','dexFmNet'], labels:['Delta FM Call','Delta FM Put','DEX FM']},
+    vex: {canvas:'chartVEX', yTitle:'Milhões · cotas por 1,00 σ', datasets:['vexCall','vexPut','vexNet'], labels:['Vanna Call','Vanna Put','VEX (Vanna) líquido']},
+    vega: {canvas:'chartVega', yTitle:'Milhões · R$ por 1,00 σ', datasets:['vegaCall','vegaPut','vegaNet'], labels:['Vega Call','Vega Put','Vega líquido']},
+    tex: {canvas:'chartTEX', yTitle:'Milhões · R$/dia', datasets:['texCall','texPut','texNet'], labels:['Theta Call','Theta Put','TEX líquido']},
+    cex: {canvas:'chartCEX', yTitle:'Milhões · cotas/dia', datasets:['cexCall','cexPut','cexNet'], labels:['Charm Call','Charm Put','CEX líquido']},
+};
+const GREEK_CHARTS = {gex:['gex'], dex:['dexRetail','dexFM'], vex:['vex'], vega:['vega'], tex:['tex'], cex:['cex']};
+function createChart(id, profile) {
+    if (typeof Chart === 'undefined') { enableFallback('Chart.js 4.4.0 indisponível'); return null; }
+    const def = CHART_DEFS[id];
+    const canvas = document.getElementById(def.canvas);
+    if (!canvas) return null;
+    const p = unpack(profile.observed);
+    const baseSets = makeAreaDatasets(p[def.datasets[0]], p[def.datasets[1]], p[def.datasets[2]], ...def.labels);
+    const datasets = def.datasets.map((key, i) => {
+        const item = baseSets[i];
+        item.data = p[key];
+        return item;
+    });
+    return new Chart(canvas.getContext('2d'), {
+        type: 'line',
+        data: {labels: p.spots, datasets},
+        options: makeOpts(def.yTitle)
+    });
+}
+function updateChartInstance(chart, id, profile) {
+    const def = CHART_DEFS[id];
+    const p = unpack(profile.observed);
+    chart.data.labels = p.spots;
+    def.datasets.forEach((key, i) => { chart.data.datasets[i].data = p[key]; });
+    chart.update();
+}
+function ensureGreekCharts(greek, profile) {
+    if (typeof Chart === 'undefined') { enableFallback('Chart.js 4.4.0 indisponível'); return; }
+    for (const id of GREEK_CHARTS[greek]) {
+        try {
+            if (!charts[id]) charts[id] = createChart(id, profile);
+            else updateChartInstance(charts[id], id, profile);
+        } catch (error) {
+            enableFallback('Falha ao desenhar gráfico: ' + error.message);
+        }
+    }
+}
+function enableFallback(message) {
+    document.body.classList.add('no-chart');
+    const el = document.getElementById('fallback-' + activeGreek);
+    if (el) el.textContent = message + '\n' + fallbackText(currentProfile, activeGreek);
+}
+function metricPrefix(greek) { return greek === 'dex' ? {prefix:'dex_fm', title:'DEX formador'} : greek === 'vega' ? {prefix:'vega', title:'Vega'} : {prefix:greek, title:greek.toUpperCase()}; }
+function fallbackText(profile, greek) {
+    const rows = profile.observed || [];
+    const p = metricPrefix(greek);
+    const closest = rows.reduce((a,b) => Math.abs(a.spot - SPOT_CURRENT) <= Math.abs(b.spot - SPOT_CURRENT) ? a : b, rows[0] || {});
+    const val = closest ? closest[p.prefix + '_net'] : null;
+    const unit = (EXPOSURE_METADATA.units[p.prefix] || {}).unit || '';
+    return `${greek.toUpperCase()}: valor no spot ${nfShort(val)} (${unit}). Cobertura de IV: ${closest && closest.iv_coverage != null ? (100*closest.iv_coverage).toFixed(1)+'%' : 'N/A'}.`;
+}
+function renderCards(greek, profile) {
+    const rows = profile.observed || [];
+    const el = document.getElementById('cards-' + greek);
+    if (!el) return;
+    const spec = {
+        gex: {key:'gex_net', label:'GEX líquido'},
+        dex: {key:'dex_fm_net', label:'DEX FM líquido', altKey:'dex_retail_net', altLabel:'DEX comprador'},
+        vex: {key:'vex_net', label:'VEX (Vanna) líquido'},
+        vega: {key:'vega_net', label:'Vega líquido'},
+        tex: {key:'tex_net', label:'TEX líquido'},
+        cex: {key:'cex_net', label:'CEX líquido'},
+    }[greek];
+    const valid = rows.filter(r => r[spec.key] !== null && r[spec.key] !== undefined && Number.isFinite(r[spec.key]));
+    const closest = rows.reduce((best, row) => Math.abs(row.spot - SPOT_CURRENT) < Math.abs(best.spot - SPOT_CURRENT) ? row : best, rows[0] || {});
+    const maxRow = valid.length ? valid.reduce((a,b) => a[spec.key] > b[spec.key] ? a : b) : null;
+    const minRow = valid.length ? valid.reduce((a,b) => a[spec.key] < b[spec.key] ? a : b) : null;
+    const current = closest ? closest[spec.key] : null;
+    const card = (label, value, sign) => `<div class="card"><div class="card-label">${escapeHtml(label)}</div><div class="card-value ${signClass(value)}">${nfShort(value)}</div><div class="card-sign">${sign === undefined ? signText(value) : escapeHtml(sign)}</div></div>`;
+    let html = '';
+    html += card(`${spec.label} no spot`, current);
+    html += card('Spot máximo (+)', maxRow ? maxRow.spot : null, maxRow ? `R$ ${nf(maxRow.spot,1)}` : undefined);
+    html += card('Spot mínimo (−)', minRow ? minRow.spot : null, minRow ? `R$ ${nf(minRow.spot,1)}` : undefined);
+    if (spec.altKey) html += card(`${spec.altLabel} no spot`, closest ? closest[spec.altKey] : null);
+    const coverage = closest && closest.iv_coverage != null ? (100 * closest.iv_coverage).toLocaleString('pt-BR', {maximumFractionDigits:1}) + '%' : 'N/A';
+    html += `<div class="card"><div class="card-label">Cobertura de IV do selecionado</div><div class="card-value neutral">${escapeHtml(coverage)}</div><div class="card-sign">OI com IV observada</div></div>`;
+    el.innerHTML = html;
+    const crit = document.getElementById('profileCoverage');
+    if (crit) crit.textContent = `Cobertura de IV do vencimento selecionado: ${coverage}. Dados ausentes: N/A (nunca zero).`;
+    const fb = document.getElementById('fallback-' + greek);
+    if (fb) fb.textContent = fallbackText(profile, greek);
+}
+function updateEstimated(entry) {
+    const section = document.getElementById('estimatedSection');
+    if (!entry || !Array.isArray(entry.profile) || !entry.profile.length) { section.hidden = true; return; }
+    section.hidden = false;
+    const cov = entry.coverage || {};
+    const pct = value => value == null ? 'indisponível' : (100 * value).toLocaleString('pt-BR', {maximumFractionDigits:1}) + '%';
+    const status = entry.complete ? 'Completo estimado' : 'Parcial estimado';
+    document.getElementById('estimatedCoverage').textContent = `${status} — IV observada: ${pct(cov.observed)}; interpolada: ${pct(cov.interpolated)}; indisponível: ${pct(cov.missing)} do OI. Percentuais indisponíveis quando OI ou vencimentos são desconhecidos.`;
+    document.getElementById('estimatedFlip').textContent = entry.complete && entry.flip != null ? 'Flip estimado: R$ ' + nf(entry.flip) : 'Flip estimado: indisponível (cobertura incompleta ou sem mudança de sinal).';
+    const metrics = [
+        ['GEX','gex','R$/1%'], ['DEX FM','dex_fm','cotas'], ['VEX (Vanna)','vex','cotas/1,00 σ'],
+        ['Vega','vega','R$/1,00 σ'], ['TEX','tex','R$/dia'], ['CEX','cex','cotas/dia'],
+    ];
+    const closest = entry.profile.reduce((a,b) => Math.abs(a.spot - SPOT_CURRENT) <= Math.abs(b.spot - SPOT_CURRENT) ? a : b, entry.profile[0]);
+    const hasData = row => row && row.oi_with_iv > 0;
+    const value = (row, key) => !row || !hasData(row) ? null : (entry.complete ? row[key + '_net'] : (row['partial_' + key + '_net'] ?? null));
+    const fmt = n => n == null || !Number.isFinite(n) ? 'N/A' : nfShort(n);
+    document.getElementById('estimatedSensitivity').innerHTML = metrics.map(([label,key,unit]) =>
+        `<tr><td>${escapeHtml(label)}</td><td>${escapeHtml(unit)}</td><td class="num">${fmt(value(closest,key))}</td><td class="num">${fmt(value(entry.sensitivity?.low,key))}</td><td class="num">${fmt(value(entry.sensitivity?.high,key))}</td></tr>`
+    ).join('');
+    chartsEstimated.forEach(chart => { try { chart.destroy(); } catch (e) {} });
+    chartsEstimated.length = 0;
+    const container = document.getElementById('estimatedCharts');
+    if (typeof Chart === 'undefined') { container.innerHTML = '<p class="muted">Gráficos estimados indisponíveis: Chart.js não carregou. Use a tabela acima.</p>'; return; }
+    container.innerHTML = metrics.map((_, i) => `<div class="chart-box" style="margin-top:12px"><canvas id="estimatedChart${i}" role="img" aria-label="Série estimada ${escapeHtml(metrics[i][0])}"></canvas></div>`).join('');
+    metrics.forEach(([label,key], i) => {
+        try {
+            chartsEstimated.push(new Chart(document.getElementById('estimatedChart' + i).getContext('2d'), {
+                type:'line',
+                data:{labels:entry.profile.map(r => nf(r.spot,1)), datasets:[{label:label + ' — ' + status, data:entry.profile.map(r => { const v = value(r,key); return v == null ? null : v / 1e6; }), borderColor:PALETTE[i % PALETTE.length], pointRadius:0, tension:.25, fill:false}]},
+                options: makeOpts('Milhões · ' + metrics[i][2])
+            }));
+        } catch (error) { /* tabela textual permanece disponível */ }
+    });
+}
+function renderExpTabs() {
+    const el = document.getElementById('expTabs');
+    el.innerHTML = EXP_KEYS.map((k) =>
+        `<button type="button" class="exp-tab" role="tab" aria-selected="${k === curExp}" tabindex="${k === curExp ? '0' : '-1'}" data-k="${escapeHtml(k)}">${escapeHtml(expiryLabel(k))}</button>`
+    ).join('') + `<button type="button" class="exp-tab" role="tab" aria-selected="${curExp === 'AGG'}" tabindex="${curExp === 'AGG' ? '0' : '-1'}" data-k="AGG">Agregado (todos)</button>`;
+    el.querySelectorAll('.exp-tab').forEach(btn => {
+        btn.addEventListener('click', () => selectExpiry(btn.dataset.k));
+        btn.addEventListener('keydown', e => {
+            if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+            const tabs = Array.from(el.querySelectorAll('.exp-tab'));
+            const idx = tabs.indexOf(btn);
+            const next = tabs[(idx + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+            next.focus(); selectExpiry(next.dataset.k);
+        });
+    });
+}
+function loadExpiryProfile(exp) {
+    if (!profileLoads.has(exp)) {
+        if (!EXPIRY_FILES[exp]) {
+            return Promise.reject(new Error('Dados do vencimento indisponíveis'));
+        }
+        const loading = new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = EXPIRY_FILES[exp];
+            script.onload = () => {
+                const data = script.profileData;
+                script.remove();
+                if (data) resolve(data); else reject(new Error('Dados do vencimento indisponíveis'));
+            };
+            script.onerror = () => { script.remove(); reject(new Error('Falha ao carregar ' + exp)); };
+            document.head.appendChild(script);
+        }).catch(error => { profileLoads.delete(exp); throw error; });
+        profileLoads.set(exp, loading);
+    }
+    return profileLoads.get(exp);
+}
+async function selectExpiry(exp) {
+    requestedExp = exp;
+    const status = document.getElementById('expStatus');
+    status.textContent = exp === curExp ? '' : `Carregando ${exp}…`;
+    document.getElementById('expTabs').setAttribute('aria-busy', 'true');
+    let profile;
+    try {
+        profile = await loadExpiryProfile(exp);
+    } catch (error) {
+        if (requestedExp === exp) status.textContent = `Falha ao carregar ${exp}. Selecione o vencimento para tentar novamente.`;
+        document.getElementById('expTabs').removeAttribute('aria-busy');
+        return;
+    }
+    if (requestedExp !== exp) return;
+    document.getElementById('expTabs').removeAttribute('aria-busy');
+    status.textContent = '';
+    if (curExp === exp) return;
+    curExp = exp;
+    renderExpTabs();
+    updateCharts(profile);
+}
+function renderMetadataTable() {
+    const body = document.querySelector('#metadataTable tbody');
+    if (!body) return;
+    body.innerHTML = Object.entries(EXPOSURE_METADATA.units || {}).map(([key, spec]) =>
+        `<tr><td>${escapeHtml(spec.label || key)}</td><td>${escapeHtml(spec.greek || '')}</td><td>${escapeHtml(spec.unit || '')}</td><td><code>${escapeHtml(spec.formula || '')}</code></td><td>${escapeHtml(spec.origin || '')}</td></tr>`
+    ).join('');
+}
+function setGreek(greek) {
+    activeGreek = greek;
+    document.querySelectorAll('.greek-tab').forEach(btn => {
+        const on = btn.dataset.greek === greek;
+        btn.setAttribute('aria-selected', String(on));
+        btn.tabIndex = on ? 0 : -1;
+    });
+    document.querySelectorAll('.greek-panel').forEach(panel => { panel.hidden = panel.dataset.greek !== greek; });
+    ensureGreekCharts(greek, currentProfile);
+    renderCards(greek, currentProfile);
+}
+function updateCharts(profile) {
+    currentProfile = profile;
+    Object.entries(charts).forEach(([id, chart]) => {
+        try { updateChartInstance(chart, id, profile); } catch (error) { /* mantém resumo */ }
+    });
+    ensureGreekCharts(activeGreek, profile);
+    renderCards(activeGreek, profile);
+    updateEstimated(profile.estimated);
+}
+document.querySelectorAll('.greek-tab').forEach(btn => {
+    btn.addEventListener('click', () => setGreek(btn.dataset.greek));
+    btn.addEventListener('keydown', e => {
+        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+        const tabs = Array.from(document.querySelectorAll('.greek-tab'));
+        const idx = tabs.indexOf(btn);
+        const next = tabs[(idx + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+        next.focus(); setGreek(next.dataset.greek);
+    });
+});
+renderMetadataTable();
+renderExpTabs();
+updateCharts(AGG_PROFILE);
+setGreek('gex');
+window.addEventListener('bova11:themechange', () => {
+    if (typeof Chart === 'undefined') return;
+    Object.keys(charts).forEach(id => { try { charts[id].destroy(); } catch (e) {} delete charts[id]; });
+    ensureGreekCharts(activeGreek, currentProfile);
+    updateEstimated(currentProfile.estimated);
+});
+</script>
 </body>
-</html>'''
+</html>
+'''
+    replacements = {
+        '__TITLE_DATES__': f"{label_d1} vs {label_d}",
+        '__SPOT_D1__': f"{float(spot_d1):.2f}",
+        '__SPOT_D__': f"{float(spot_d):.2f}",
+        '__MISSING__': missing_text,
+        '__AVG_IV_D1__': f"{iv_ctx.get('avg_iv_d1'):.2f}%" if iv_ctx.get('avg_iv_d1') is not None else 'N/A',
+        '__AVG_IV_D__': f"{iv_ctx.get('avg_iv_d'):.2f}%" if iv_ctx.get('avg_iv_d') is not None else 'N/A',
+        '__IV_DELTA__': (
+            f"{iv_ctx.get('avg_iv_d') - iv_ctx.get('avg_iv_d1'):+.2f} p.p."
+            if iv_ctx.get('avg_iv_d') is not None and iv_ctx.get('avg_iv_d1') is not None else 'N/A'
+        ),
+        '__IV_TEXT__': (
+            f"IV média passou de {iv_ctx.get('avg_iv_d1'):.2f}% para {iv_ctx.get('avg_iv_d'):.2f}% entre as sessões comparadas."
+            if iv_ctx.get('avg_iv_d') is not None and iv_ctx.get('avg_iv_d1') is not None else 'IV média indisponível para comparação histórica.'
+        ),
+        '__FORWARD_MIN__': f"{int(FORWARD_MIN_TOTAL_OI):,}".replace(',', '.'),
+        '__EXPIRY_FILES__': json.dumps(expiry_files, ensure_ascii=False),
+        '__EXP_KEYS__': json.dumps(ordered_exp_keys, ensure_ascii=False),
+        '__EXPIRY_DATES__': json.dumps(expiry_dates, ensure_ascii=False),
+        '__INLINE_PROFILES__': json.dumps(inline_profiles, ensure_ascii=False, allow_nan=False),
+        '__EXPOSURE_METADATA__': json.dumps(metadata, ensure_ascii=False),
+        '__PALETTE__': json.dumps(PALETTE),
+        '__AGG_PROFILE__': json.dumps(agg_profile, ensure_ascii=False, allow_nan=False),
+        '__SPOT_CURRENT__': f"{float(spot_d)}",
+    }
+    html = template
+    for key, value in replacements.items():
+        html = html.replace(key, value)
     return html
+
 
 # ═══════════════════════════════════════
 # MAIN
@@ -1603,8 +1389,10 @@ def main():
         print("  ❌ Pelo menos duas datas são necessárias (D-1 e D).")
         sys.exit(1)
 
-    label_d = format_date_label(tag_d)
-    label_d1 = format_date_label(tag_d1)
+    session_iso_d = tag_session_iso(tag_d)
+    session_iso_d1 = tag_session_iso(tag_d1)
+    label_d = format_date_label(tag_d, session_iso_d)
+    label_d1 = format_date_label(tag_d1, session_iso_d1)
 
     print(f"  📅 D-1: {tag_d1} ({label_d1})")
     print(f"  📅 D:   {tag_d} ({label_d})")
@@ -1616,8 +1404,8 @@ def main():
     print()
 
     # 3) Discover expirations
-    exps_d = discover_expirations(tag_d)
-    exps_d1 = discover_expirations(tag_d1)
+    exps_d = discover_expirations(tag_d, session_iso_d)
+    exps_d1 = discover_expirations(tag_d1, session_iso_d1)
 
     if not exps_d:
         print("  ❌ Nenhum arquivo de fechamento encontrado para D.")
@@ -1632,13 +1420,13 @@ def main():
     per_exp_data = {}
     exp_keys = []
 
-    for venc_name, fp_d in sorted(exps_d.items()):
+    for venc_name, fp_d in sorted(exps_d.items(), key=lambda item: expiry_sort_key(item[0], session_iso_d)):
         fp_d1 = exps_d1.get(venc_name)
 
-        rows_d = parse_csv(fp_d)
-        rows_d1 = parse_csv(fp_d1) if fp_d1 else []
+        rows_d = parse_csv(fp_d, ref_date=session_iso_d)
+        rows_d1 = parse_csv(fp_d1, ref_date=session_iso_d1) if fp_d1 else []
 
-        if _resolve_session_and_expiry_t(venc_name, tag_d) == 0:
+        if _resolve_session_and_expiry_t(venc_name, tag_d, session_iso_d) == 0:
             continue
         per_exp_rows_d[venc_name] = rows_d
         exp_keys.append(venc_name)
@@ -1652,8 +1440,8 @@ def main():
         print("  ❌ Nenhum dado válido encontrado.")
         sys.exit(1)
 
-    # 4b) Sort exp_keys chronologically by month/day
-    exp_keys.sort(key=parse_vencimento_for_sort)
+    # 4b) Sort exp_keys chronologically by resolved ISO date (cross-year safe)
+    exp_keys.sort(key=lambda label: expiry_sort_key(label, session_iso_d))
 
     # 5) Build unified spot profiles
     spot_grid = build_spot_grid(all_rows_d, spot_d)
@@ -1665,11 +1453,16 @@ def main():
             spot_grid,
             spot_ref=spot_d,
             rate=DEFAULT_RATE,
+            session_iso=session_iso_d,
         )
-    reference = tag_to_iso_nearest(tag_d, datetime.now().date().isoformat())
+    reference = session_iso_d or tag_to_iso_nearest(tag_d, datetime.now().date().isoformat())
     expected = {entry['label'] for entry in expiration_inventory(DATA_DIR, tag_d, reference)}
-    missing_expiries = sorted(label for label in expected - set(exp_keys) if (_resolve_session_and_expiry_t(label, tag_d) or 0) > 0)
-    unknown_profiles = [build_unified_spot_profile([], label, tag_d, spot_grid, spot_ref=spot_d) for label in missing_expiries]
+    missing_expiries = sorted(
+        (label for label in expected - set(exp_keys)
+         if (_resolve_session_and_expiry_t(label, tag_d, session_iso_d) or 0) > 0),
+        key=lambda label: expiry_sort_key(label, session_iso_d),
+    )
+    unknown_profiles = [build_unified_spot_profile([], label, tag_d, spot_grid, spot_ref=spot_d, session_iso=session_iso_d) for label in missing_expiries]
     agg = aggregate_spot_profiles([per_exp_data[venc_name] for venc_name in exp_keys] + unknown_profiles)
 
     # 6) Average IV context
@@ -1707,7 +1500,7 @@ def main():
     # 7) Grava os scripts de dados antes de apontar o HTML para eles.
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     output_file = Path(OUTPUT_DIR) / f"bova11_tex_dex_vex_{tag_d1}_vs_{tag_d}.html"
-    estimated = estimated_profile_bundle(per_exp_rows_d, tag_d, spot_d, spot_grid, missing_expiries)
+    estimated = estimated_profile_bundle(per_exp_rows_d, tag_d, spot_d, spot_grid, missing_expiries, session_iso=session_iso_d)
     with TemporaryDirectory(dir=OUTPUT_DIR) as directory:
         staged_report = Path(directory) / output_file.name
         html_content = generate_html(

@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Compare option open interest per contract across two B3 snapshots."""
+"""Compare option open interest per identical contract across two B3 snapshots.
+
+Contract identity is (ticker, side, expiry, strike). Open interest (contracts)
+and financial volume (BRL) are kept as separate fields; no turnover or
+participant inference is derived from financial volume.
+"""
 
 from __future__ import annotations
 
 import argparse
 import csv
 import json
+import math
 import os
 import re
 import sys
@@ -31,7 +37,26 @@ UNDER_RE = re.compile(r"^venc_(.+?)_fechamento__([^_]+)(_Volume)?_\.csv$", re.I)
 
 
 def _label_key(label):
-    return re.sub(r"\s+", " ", label.replace("_", " ").strip().lower())
+    return re.sub(r"\s+", " ", str(label or "").replace("_", " ").strip().lower())
+
+
+def _norm_side(value):
+    text = str(value or "").strip().lower()
+    if text in ("c", "call"):
+        return "call"
+    if text in ("p", "put"):
+        return "put"
+    return text
+
+
+def _finite(value):
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def discover_expirations(data_dir, tag):
@@ -69,6 +94,8 @@ def _read_volume(path):
                     ticker = cols[ticker_col].strip().upper()
                     if ticker:
                         by_ticker[ticker] = {
+                            "side": side,
+                            "strike": parse_br_number(cols[5], none_on_blank=True),
                             "oi": parse_br_number(cols[oi_col], none_on_blank=True),
                             "volume": parse_br_number(cols[vol_col], none_on_blank=True),
                             "volume_raw": cols[vol_col].strip(),
@@ -87,6 +114,63 @@ def _volume_matches(market, exact):
     decimals, suffix = match.groups()
     scale = {"k": 1_000, "m": 1_000_000}.get((suffix or "").lower(), 1)
     return abs(market["volume"] - exact) <= scale / (2 * 10 ** len(decimals or "")) + 1e-7
+
+
+def quote_quality(bid, ask, last_trade_date=None, ref_date=None):
+    """Return mid, relative spread (%), quality label and quote age in days.
+
+    One-sided, zero, inverted or non-finite books are not used to compute a
+    spread and are labelled explicitly instead of being treated as free quotes.
+    """
+    bid_value = _finite(bid)
+    ask_value = _finite(ask)
+    mid = None
+    spread_pct = None
+    if bid_value is not None and ask_value is not None:
+        if bid_value > 0 and ask_value > 0 and ask_value >= bid_value:
+            mid = (bid_value + ask_value) / 2.0
+            if mid > 0:
+                spread_pct = (ask_value - bid_value) / mid * 100.0
+
+    if bid_value is None and ask_value is None:
+        label = "sem cotação"
+    elif bid_value is None or ask_value is None:
+        label = "unilateral"
+    elif bid_value <= 0 and ask_value <= 0:
+        label = "sem cotação"
+    elif bid_value <= 0 or ask_value <= 0:
+        label = "unilateral"
+    elif ask_value < bid_value:
+        label = "inconsistente"
+    elif spread_pct is None:
+        label = "sem cotação"
+    elif spread_pct <= 5.0:
+        label = "boa"
+    elif spread_pct <= 15.0:
+        label = "aceitável"
+    else:
+        label = "ampla"
+
+    age_days = None
+    if last_trade_date and ref_date:
+        try:
+            age_days = (date.fromisoformat(str(ref_date)) - date.fromisoformat(str(last_trade_date))).days
+        except (TypeError, ValueError):
+            age_days = None
+        if age_days is not None and age_days < 0:
+            age_days = None
+    return mid, spread_pct, label, age_days
+
+
+def _iv_quality(iv, price_quality, spread_pct):
+    iv_value = _finite(iv)
+    if iv_value is None or iv_value <= 0:
+        return "ausente"
+    if price_quality in ("sem cotação", "unilateral", "inconsistente"):
+        return "sem cotação confiável"
+    if spread_pct is not None and spread_pct > 15.0:
+        return "spread amplo"
+    return "ok"
 
 
 def read_contracts(close_path, label, volume_path, ref_date):
@@ -110,8 +194,8 @@ def read_contracts(close_path, label, volume_path, ref_date):
             record = {
                 "underlying": "BOVA11", "ticker": ticker, "side": side.title(), "expiry": label,
                 "expiry_date": expiry, "strike": row.get("strike"),
-                "oi": oi, "volume": market.get("volume"),
-                "bid": row.get(f"{side}_bid"), "ask": row.get(f"{side}_ask"),
+                "oi": oi, "oi_unit": "contratos", "volume": market.get("volume"),
+                "volume_unit": "R$", "bid": row.get(f"{side}_bid"), "ask": row.get(f"{side}_ask"),
                 "iv": row.get(f"{side}_iv"), "delta": row.get(f"{side}_delta"),
                 "gamma": row.get(f"{side}_gamma"), "theta": row.get(f"{side}_theta"),
                 "vega": row.get(f"{side}_vega"), "rho": row.get(f"{side}_rho"),
@@ -138,75 +222,226 @@ def read_contracts(close_path, label, volume_path, ref_date):
                         and quote.trades and quote.trades == record["trades"]):
                     record.update(volume=None, trades=None, flow_source="Pregão anterior")
 
+            mid, spread_pct, price_quality, age_days = quote_quality(
+                record.get("bid"), record.get("ask"), record.get("last_trade_date"), ref_date
+            )
+            record.update({
+                "mid": mid,
+                "spread_pct": spread_pct,
+                "quote_quality": price_quality,
+                "quote_age_days": age_days,
+                "iv_quality": _iv_quality(record.get("iv"), price_quality, spread_pct),
+            })
             records[ticker] = record
     return list(records.values())
 
 
 def append_xlsx_contracts(records, quotes, ref_date):
-    existing = {(r["expiry_date"], r["ticker"]) for r in records}
+    existing = {contract_identity(r) for r in records if contract_identity(r) is not None}
+    existing_tickers = {str(r.get("ticker") or "").strip().upper() for r in records}
     months = {number: name for name, number in MESES_NUM.items()}
     for key, quote in quotes.items():
-        if key in existing or quote.trade_date != ref_date or not quote.trades:
+        if quote.trade_date != ref_date or not quote.trades:
+            continue
+        if str(quote.ticker or "").strip().upper() in existing_tickers:
             continue
         expiry = date.fromisoformat(quote.expiry)
         family = quote.ticker[-2:] if quote.ticker[-2] == "W" else "Mensal"
-        records.append({
+        candidate = {
             "underlying": "BOVA11", "ticker": quote.ticker, "side": quote.side.title(),
             "expiry": f"{expiry.day} {months[expiry.month]} {family}", "expiry_date": quote.expiry,
-            "strike": quote.strike, "oi": None, "volume": quote.volume,
-            "last_price": quote.last, "last_trade_date": quote.trade_date,
+            "strike": quote.strike, "oi": None, "oi_unit": "contratos", "volume": quote.volume,
+            "volume_unit": "R$", "last_price": quote.last, "last_trade_date": quote.trade_date,
             "flow_source": "XLSX", "trades": quote.trades, "iv": None,
             "dte": (expiry - date.fromisoformat(ref_date)).days,
+            "bid": None, "ask": None, "delta": None, "gamma": None, "theta": None,
+            "vega": None, "rho": None, "iv_source": None,
+        }
+        identity = contract_identity(candidate)
+        if identity in existing:
+            continue
+        mid, spread_pct, price_quality, age_days = quote_quality(
+            None, None, quote.trade_date, ref_date
+        )
+        candidate.update({
+            "mid": mid, "spread_pct": spread_pct, "quote_quality": price_quality,
+            "quote_age_days": age_days, "iv_quality": "ausente",
         })
+        records.append(candidate)
+        existing_tickers.add(str(quote.ticker or "").strip().upper())
+        if identity is not None:
+            existing.add(identity)
+
+
+def contract_identity(row):
+    """Identity required to compare two collections: ticker, side, expiry, strike."""
+    ticker = str(row.get("ticker") or "").strip().upper()
+    side = _norm_side(row.get("side"))
+    expiry = str(row.get("expiry_date") or "").strip()
+    if not expiry:
+        expiry = _label_key(row.get("expiry"))
+    strike = _finite(row.get("strike"))
+    if not ticker or side not in ("call", "put") or not expiry or strike is None or strike <= 0:
+        return None
+    return (ticker, side, expiry, round(strike, 6))
 
 
 def compare_contracts(current, prior, ref_date):
-    previous = {row["ticker"]: row for row in prior}
+    previous = {}
+    for row in prior:
+        key = contract_identity(row)
+        if key is not None and key not in previous:
+            previous[key] = row
+    matched = set()
     result = []
     for now in current:
-        old = previous.get(now["ticker"], {})
+        key = contract_identity(now)
+        old = previous.get(key, {}) if key is not None else {}
+        if key is not None and key in previous:
+            matched.add(key)
         old_oi, new_oi = old.get("oi"), now.get("oi")
         change = new_oi - old_oi if old_oi is not None and new_oi is not None else None
-        pct = change / old_oi * 100 if change is not None and old_oi > 0 else None
-        result.append({**now, "ref_date": ref_date, "oi_d1": old_oi, "oi_d": new_oi,
-                       "oi_change": change, "oi_change_abs": abs(change) if change is not None else None,
-                       "oi_change_pct": pct,
-                       "volume_d1": old.get("volume"), "volume_d": now.get("volume")})
-    return sorted(result, key=lambda row: (row["oi_change"] is None, -abs(row["oi_change"] or 0), row["ticker"]))
+        pct = change / old_oi * 100 if change is not None and old_oi and old_oi > 0 else None
+        direction = None
+        if change is not None:
+            direction = "aumento" if change > 0 else "queda" if change < 0 else "sem variação"
+        result.append({
+            **now,
+            "ref_date": ref_date,
+            "oi_d1": old_oi,
+            "oi_d": new_oi,
+            "oi_change": change,
+            "oi_change_abs": abs(change) if change is not None else None,
+            "oi_change_pct": pct,
+            "oi_change_direction": direction,
+            "volume_d1": old.get("volume"),
+            "volume_d": now.get("volume"),
+            "comparison_status": "comum" if old else "novo",
+        })
+    for key, old in previous.items():
+        if key in matched:
+            continue
+        result.append({
+            **old,
+            "ref_date": ref_date,
+            "oi_d1": old.get("oi"),
+            "oi_d": None,
+            "oi_change": None,
+            "oi_change_abs": None,
+            "oi_change_pct": None,
+            "oi_change_direction": None,
+            "volume_d1": old.get("volume"),
+            "volume_d": None,
+            "comparison_status": "ausente",
+        })
+    return sorted(
+        result,
+        key=lambda row: (
+            row.get("oi_change") is None,
+            -abs(row.get("oi_change") or 0),
+            row.get("ticker", ""),
+            row.get("expiry_date") or "",
+        ),
+    )
 
 
 COLUMNS = [
     ("underlying", "Ativo"), ("ticker", "Ticker"), ("side", "Lado"), ("expiry", "Vencimento"),
-    ("strike", "Strike"), ("oi_d1", "OI D-1"), ("oi_d", "OI D"), ("oi_change", "Δ OI"),
-    ("oi_change_pct", "Δ OI %"), ("volume_d1", "Vol. financeiro D-1 (R$)"),
-    ("volume_d", "Vol. financeiro D (R$)"), ("flow_source", "Fonte do fluxo D"),
+    ("expiry_date", "Data do vencimento"), ("strike", "Strike (R$)"),
+    ("oi_d1", "OI D-1 (contratos)"), ("oi_d", "OI D (contratos)"),
+    ("oi_change", "Δ OI (contratos)"), ("oi_change_pct", "Δ OI (%)"),
+    ("volume_d1", "Volume financeiro D-1 (R$)"), ("volume_d", "Volume financeiro D (R$)"),
+    ("comparison_status", "Comparação"), ("quote_quality", "Qualidade da cotação"),
+    ("spread_pct", "Spread relativo (%)"), ("flow_source", "Fonte do fluxo D"),
     ("last_price", "Último preço (R$)"), ("last_trade_date", "Data do último negócio"),
-    ("bid", "Bid D"), ("ask", "Ask D"), ("iv", "IV D"), ("iv_source", "Fonte IV D"), ("delta", "Delta D"),
-    ("gamma", "Gamma D"), ("theta", "Theta D"), ("vega", "Vega D"), ("rho", "Rho D"),
-    ("trades", "Negócios D"), ("dte", "DTE"),
+    ("quote_age_days", "Idade do último negócio (dias)"),
+    ("bid", "Bid D (R$)"), ("ask", "Ask D (R$)"), ("mid", "Mid D (R$)"),
+    ("iv", "IV D (%)"), ("iv_source", "Fonte IV D"), ("iv_quality", "Qualidade da IV"),
+    ("delta", "Delta D"), ("gamma", "Gamma D"), ("theta", "Theta D"),
+    ("vega", "Vega D"), ("rho", "Rho D"), ("trades", "Negócios D"), ("dte", "DTE (dias)"),
 ]
+
+CORE_KEYS = {
+    "ticker", "strike", "side", "expiry", "oi_d1", "oi_d", "oi_change", "oi_change_pct",
+    "volume_d1", "volume_d", "comparison_status", "quote_quality", "spread_pct",
+}
+STICKY_KEYS = {"ticker", "strike"}
 
 
 def render_html(rows, dates, output_path):
     data = json.dumps(rows, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-    headers = "".join(f'<th data-key="{escape(key)}">{escape(title)}</th>' for key, title in COLUMNS)
+    header_cells = []
+    for key, title in COLUMNS:
+        classes = []
+        if key not in CORE_KEYS:
+            classes.append("detail")
+        if key in STICKY_KEYS:
+            classes.append("sticky col-" + key)
+        cls = f' class="{" ".join(classes)}"' if classes else ""
+        header_cells.append(f'<th scope="col" data-key="{escape(key)}"{cls}>{escape(title)}</th>')
+    headers = "".join(header_cells)
     cols_js = json.dumps([key for key, _ in COLUMNS])
+    detail_js = json.dumps([key for key, _ in COLUMNS if key not in CORE_KEYS])
+    titles_js = json.dumps({key: title for key, title in COLUMNS}, ensure_ascii=False)
     title_dates = escape(f"D-1: {dates.get('previous') or '—'} · D: {dates.get('current') or '—'}")
     html = f'''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Chain OI Changes</title>
 <style>
-:root{{--bg:#fafaf8;--fg:#1a1a18;--muted:#686862;--panel:#fff;--line:#ddd;--accent:#177d67}}[data-theme=dark]{{--bg:#0d1117;--fg:#c9d1d9;--muted:#9aa4af;--panel:#161b22;--line:#30363d;--accent:#53c6a7}}
-*{{box-sizing:border-box}}body{{margin:0;padding:20px;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}}header{{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}}h1{{font-size:22px;margin:0}}.dates{{color:var(--muted);margin-top:5px}}.controls{{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0}}input,select,button{{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px 10px}}button{{cursor:pointer}}button:hover{{border-color:var(--accent)}}.table-wrap{{overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--panel);max-height:calc(100vh - 150px)}}table{{border-collapse:collapse;width:100%;white-space:nowrap}}th,td{{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right}}th{{position:sticky;top:0;background:var(--panel);cursor:pointer;z-index:1}}td:nth-child(-n+4),th:nth-child(-n+4){{text-align:left}}tbody tr:hover{{background:color-mix(in srgb,var(--accent) 8%,var(--panel))}}.count{{color:var(--muted);margin:8px 2px}}@media(max-width:700px){{body{{padding:12px}}h1{{font-size:19px}}}}
-</style></head><body><header><div><h1>Chain OI Changes</h1><div class="dates">{title_dates}</div></div><button id="theme-toggle" type="button">◐ Tema</button></header>
-<div class="controls"><select id="expiry"><option value="">Todos vencimentos</option></select><select id="side"><option value="">Calls e puts</option><option>Call</option><option>Put</option></select><input id="search" type="search" placeholder="Buscar ticker ou vencimento"><button id="download">Baixar CSV filtrado</button></div><div class="count" id="count"></div><div class="table-wrap"><table><thead><tr>{headers}</tr></thead><tbody id="body"></tbody></table></div>
+:root{{--bg:#fafaf8;--fg:#1a1a18;--muted:#686862;--panel:#fff;--line:#ddd;--accent:#177d67;--pos:#116149;--neg:#a4262c}}
+[data-theme=dark]{{--bg:#0d1117;--fg:#c9d1d9;--muted:#9aa4af;--panel:#161b22;--line:#30363d;--accent:#53c6a7;--pos:#6ee7b7;--neg:#fca5a5}}
+*{{box-sizing:border-box}}
+html,body{{max-width:100%;overflow-x:hidden}}
+body{{margin:0;padding:20px;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}}
+header{{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;min-width:0}}
+header>div{{min-width:0}} h1{{font-size:22px;margin:0;overflow-wrap:anywhere}}
+.dates{{color:var(--muted);margin-top:5px}}
+.controls{{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0;min-width:0}}
+.controls>*{{min-width:0;max-width:100%}}
+input,select,button{{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:10px 12px;min-height:44px;font-size:14px}}
+button{{cursor:pointer}} button:hover{{border-color:var(--accent)}}
+button:focus-visible,input:focus-visible,select:focus-visible{{outline:2px solid var(--accent);outline-offset:2px}}
+.controls input[type=search]{{flex:1 1 220px}}
+.summary{{color:var(--muted);margin:8px 2px;line-height:1.5}}
+.table-wrap{{width:100%;max-width:100%;overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--panel);max-height:calc(100vh - 230px);-webkit-overflow-scrolling:touch}}
+table{{border-collapse:separate;border-spacing:0;width:100%;white-space:nowrap}}
+th,td{{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right;background:var(--panel)}}
+th{{position:sticky;top:0;background:var(--panel);cursor:pointer;z-index:1}}
+td:nth-child(-n+4),th:nth-child(-n+4){{text-align:left}}
+tbody tr:hover td{{background:color-mix(in srgb,var(--accent) 8%,var(--panel))}}
+th.sticky,td.sticky{{position:sticky;background:var(--panel);z-index:2}}
+th.sticky{{z-index:4}}
+.col-ticker{{left:0;min-width:118px;max-width:118px;overflow:hidden;text-overflow:ellipsis}}
+.col-strike{{left:118px;min-width:78px;max-width:78px;box-shadow:1px 0 0 var(--line)}}
+.detail{{display:none}} .show-detail .detail{{display:table-cell}}
+.pos{{color:var(--pos)}} .neg{{color:var(--neg)}}
+@media(max-width:700px){{body{{padding:12px}}h1{{font-size:19px}}.controls>*{{flex:1 1 100%}}input,select,button{{width:100%}}.table-wrap{{max-height:70dvh}}}}
+</style></head><body><header><div><h1>Chain OI Changes</h1><div class="dates">{title_dates}</div></div><button id="theme-toggle" type="button" aria-label="Alternar tema claro e escuro">◐ Tema</button></header>
+<div class="controls">
+<label for="expiry" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Vencimento</label>
+<select id="expiry" aria-label="Filtrar por vencimento"><option value="">Todos vencimentos</option></select>
+<label for="side" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Lado</label>
+<select id="side" aria-label="Filtrar por lado"><option value="">Calls e puts</option><option value="call">Call</option><option value="put">Put</option></select>
+<label for="search" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Buscar</label>
+<input id="search" type="search" placeholder="Buscar ticker, vencimento ou strike" aria-label="Buscar ticker, vencimento ou strike">
+<button id="toggle-details" type="button" aria-pressed="false">Mostrar detalhes</button>
+<button id="download" type="button">Baixar CSV filtrado</button>
+</div>
+<div class="summary" id="count" aria-live="polite"></div>
+<div class="table-wrap" role="region" aria-label="Tabela de contratos" tabindex="0"><table><thead><tr>{headers}</tr></thead><tbody id="body"></tbody></table></div>
 <script>
-const rows={data}, cols={cols_js}; let sortKey='oi_change_abs', sortDesc=true;
+const rows={data}, cols={cols_js}, detailKeys=new Set({detail_js}), titles={titles_js}; let sortKey='oi_change_abs', sortDesc=true;
 const body=document.getElementById('body'), expiry=document.getElementById('expiry'), side=document.getElementById('side'), search=document.getElementById('search');
 const fmt=v=>v===null||v===undefined?'':typeof v==='number'?new Intl.NumberFormat('pt-BR',{{maximumFractionDigits:4}}).format(v):String(v);
+const fmtSigned=v=>v===null||v===undefined?'':(typeof v==='number'&&v>0?'+':'')+fmt(v);
+const fmtDate=v=>{{if(!v)return '';const m=/^(\\d{{4}})-(\\d{{2}})-(\\d{{2}})$/.exec(String(v));return m?`${{m[3]}}/${{m[2]}}/${{m[1]}}`:String(v)}};
+const fmtCell=(k,v,r)=>{{if(k==='oi_change'){{const d=r.oi_change_direction?` (${{r.oi_change_direction}})`:'';return fmtSigned(v)+d}}if(k==='oi_change_pct')return fmtSigned(v);if(k==='last_trade_date'||k==='expiry_date')return fmtDate(v);return fmt(v)}};
 for(const x of [...new Set(rows.map(r=>r.expiry))].sort()){{const o=document.createElement('option');o.value=x;o.textContent=x;expiry.append(o)}}
-function filtered(){{const q=search.value.toLowerCase();return rows.filter(r=>(!expiry.value||r.expiry===expiry.value)&&(!side.value||r.side.toLowerCase()===side.value.toLowerCase())&&(!q||r.ticker.toLowerCase().includes(q)||r.expiry.toLowerCase().includes(q))).sort((a,b)=>{{const x=a[sortKey],y=b[sortKey];if(x==null)return y==null?0:1;if(y==null)return -1;const c=typeof x==='number'&&typeof y==='number'?x-y:String(x).localeCompare(String(y));return sortDesc?-c:c}})}}
-function draw(){{const list=filtered();body.replaceChildren(...list.map(r=>{{const tr=document.createElement('tr');for(const k of cols){{const td=document.createElement('td');td.textContent=fmt(r[k]);tr.append(td)}}return tr}}));document.getElementById('count').textContent=list.length+' contratos'}}
-document.querySelectorAll('th').forEach(th=>th.onclick=()=>{{if(sortKey===th.dataset.key)sortDesc=!sortDesc;else{{sortKey=th.dataset.key;sortDesc=false}}draw()}});[expiry,side,search].forEach(x=>x.addEventListener('input',draw));draw();
-document.getElementById('download').onclick=()=>{{const list=filtered(), q=v=>'"'+String(v??'').replaceAll('"','""')+'"';const csv=[{json.dumps([title for _,title in COLUMNS])}.join(';'),...list.map(r=>cols.map(k=>q(r[k])).join(';'))].join('\\r\\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\\ufeff'+csv],{{type:'text/csv;charset=utf-8'}}));a.download='bova11_chain_oi_changes.csv';a.click();URL.revokeObjectURL(a.href)}};
+function filtered(){{const q=search.value.toLowerCase().trim();return rows.filter(r=>(!expiry.value||r.expiry===expiry.value)&&(!side.value||String(r.side||'').toLowerCase()===side.value)&&(!q||[r.ticker,r.expiry,r.side,r.comparison_status,r.quote_quality,r.strike].some(v=>String(v??'').toLowerCase().includes(q)))).sort((a,b)=>{{const x=a[sortKey],y=b[sortKey];if(x==null)return y==null?0:1;if(y==null)return -1;const c=typeof x==='number'&&typeof y==='number'?x-y:String(x).localeCompare(String(y));return sortDesc?-c:c}})}}
+function draw(){{const list=filtered();body.replaceChildren(...list.map(r=>{{const tr=document.createElement('tr');for(const k of cols){{const td=document.createElement('td');td.dataset.key=k;if(detailKeys.has(k))td.classList.add('detail');if(k==='ticker')td.classList.add('sticky','col-ticker');if(k==='strike')td.classList.add('sticky','col-strike');const text=fmtCell(k,r[k],r);td.textContent=text;if(k==='oi_change'){{const cls=r.oi_change>0?'pos':r.oi_change<0?'neg':null;if(cls)td.classList.add(cls);td.title=text}}tr.append(td)}}return tr}}));
+const common=list.filter(r=>r.comparison_status==='comum').length, fresh=list.filter(r=>r.comparison_status==='novo').length, gone=list.filter(r=>r.comparison_status==='ausente').length;
+document.getElementById('count').textContent=`${{list.length}} contratos · comuns: ${{common}} · novos: ${{fresh}} · ausentes: ${{gone}}`}}
+document.querySelectorAll('th').forEach(th=>th.addEventListener('click',()=>{{if(sortKey===th.dataset.key)sortDesc=!sortDesc;else{{sortKey=th.dataset.key;sortDesc=false}}draw()}}));[expiry,side,search].forEach(x=>x.addEventListener('input',draw));
+document.getElementById('toggle-details').onclick=e=>{{const on=document.body.classList.toggle('show-detail');e.currentTarget.setAttribute('aria-pressed',String(on));e.currentTarget.textContent=on?'Ocultar detalhes':'Mostrar detalhes'}};draw();
+document.getElementById('download').onclick=()=>{{const list=filtered(), q=v=>'"'+String(v??'').replaceAll('"','""')+'"';const csv=[{json.dumps([title for _, title in COLUMNS])}.join(';'),...list.map(r=>cols.map(k=>q(r[k])).join(';'))].join('\\r\\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\\ufeff'+csv],{{type:'text/csv;charset=utf-8'}}));a.download='bova11_chain_oi_changes.csv';a.click();URL.revokeObjectURL(a.href)}};
 function setTheme(dark){{document.documentElement.toggleAttribute('data-theme',!!dark);if(dark)document.documentElement.setAttribute('data-theme','dark');try{{localStorage.setItem('bova11-theme',dark?'dark':'light')}}catch(e){{}}}}
 document.getElementById('theme-toggle').onclick=()=>{{setTheme(document.documentElement.getAttribute('data-theme')!=='dark');parent.postMessage({{type:'bova11-theme',dark:document.documentElement.getAttribute('data-theme')==='dark'}},'*')}};
 try{{setTheme(localStorage.getItem('bova11-theme')==='dark')}}catch(e){{}}
@@ -229,16 +464,16 @@ def main():
     if not current_files:
         print(f"Erro: nenhum CSV de fechamento encontrado para {args.ref_tag} em {args.data_dir}", file=sys.stderr)
         return 2
-    previous_files = { _label_key(item["label"]): item for item in discover_expirations(args.data_dir, args.previous_tag) } if args.previous_tag else {}
     current, prior = [], []
     previous_date = tag_to_iso_nearest(args.previous_tag, args.ref_date) if args.previous_tag else None
     for item in current_files:
         if not os.path.isfile(item["close"]):
             continue
         current.extend(read_contracts(item["close"], item["label"], item["volume"], args.ref_date))
-        old = previous_files.get(_label_key(item["label"]))
-        if old and old["close"] and os.path.isfile(old["close"]):
-            prior.extend(read_contracts(old["close"], old["label"], old["volume"], previous_date or args.ref_date))
+    if args.previous_tag:
+        for item in discover_expirations(args.data_dir, args.previous_tag):
+            if item["close"] and os.path.isfile(item["close"]):
+                prior.extend(read_contracts(item["close"], item["label"], item["volume"], previous_date or args.ref_date))
     if args.ref_tag.lower() == normalize_tag(args.ref_tag):
         append_xlsx_contracts(current, load_options_snapshot(args.data_dir, args.ref_date), args.ref_date)
     rows = compare_contracts(current, prior, args.ref_date)

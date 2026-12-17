@@ -9,8 +9,8 @@ Dependências: pandas, numpy, scipy
 
 from __future__ import annotations
 
-from bova11_shared import parse_br_number, parse_b3_close_csv
-from bova11_expiry_family import finite_number, deduplicate_option_rows, raw_exposures_by_strike, weighted_atm_iv, week_from_label
+from bova11_shared import parse_br_number, parse_b3_close_csv, tag_to_iso
+from bova11_expiry_family import finite_number, deduplicate_option_rows, raw_exposures_by_strike, weighted_atm_iv, week_from_label, expiration_inventory
 import glob, json, math, re, sys
 from dataclasses import dataclass, field
 from datetime import datetime, date
@@ -399,6 +399,7 @@ def _tag_from_filename(fname: str) -> str:
 
 
 def _label_from_filename(fname: str) -> str:
+    fname = Path(fname).name
     m = re.match(r'venc_(.+?)_fechamento__', fname)
     if m: return m.group(1).replace("_", " ").lower()
     m = re.match(r'venc (.+?) fechamento', fname)
@@ -427,63 +428,38 @@ def _fmt_label(raw: str) -> str:
             out.append(p.capitalize())
     return " ".join(out)
 
-def _resolve_exp_date(label_raw: str) -> str:
-    exp_date = VENC_DATES.get(label_raw, "")
-    if exp_date:
-        return exp_date
-    m = re.match(r'(\d{1,2})\s+([a-z]{3})', label_raw)
-    if not m:
-        return ""
-    meses = {'jan': 1, 'fev': 2, 'mar': 3, 'abr': 4, 'mai': 5, 'jun': 6,
-             'jul': 7, 'ago': 8, 'set': 9, 'out': 10, 'nov': 11, 'dez': 12}
-    day = int(m.group(1))
-    month = meses.get(m.group(2), 1)
-    return f"{datetime.now().year}-{month:02d}-{day:02d}"
+def _resolve_exp_date(label_raw: str, ref: Optional[date] = None) -> str:
+    from bova11_shared import expiry_label_to_iso_nearest
+    return expiry_label_to_iso_nearest(label_raw, ref or date.today()) or ""
 
 
-def discover_expirations(data_dir: Path, ref_tag: str) -> list[dict]:
-    """Descobre vencimentos disponíveis para a tag de data ref_tag (ex: '24mar')."""
-    pattern_us  = str(data_dir / f"venc_*_fechamento__{ref_tag}_.csv")
-    pattern_sp  = str(data_dir / f"venc * fechamento ({ref_tag}).csv")
-    found = glob.glob(pattern_us) + glob.glob(pattern_sp)
-
+def discover_expirations(data_dir: Path, ref_tag: str, ref: Optional[date] = None) -> list[dict]:
+    """Inventário comum de vencimentos para a tag de referência."""
+    reference = ref.isoformat() if ref else tag_to_iso(ref_tag)
+    if not reference:
+        return []
     expirations = []
-    seen = set()
-    for fpath in sorted(found):
-        fname = Path(fpath).name
-        label_raw = _label_from_filename(fname)
-        if not label_raw or label_raw in seen:
+    for entry in expiration_inventory(Path(data_dir).resolve(), ref_tag, reference):
+        label_raw = str(entry.get("label") or "").replace("_", " ").strip()
+        if not label_raw:
             continue
-        seen.add(label_raw)
-
-        # Tentar achar data de expiração no mapa; se não tiver, pular DTE (usa 0)
-        exp_date = _resolve_exp_date(label_raw)
-
-        # Monta nome do arquivo de volume correspondente
-        vol_fname = ""
-        if fname.startswith("venc_"):
-            vol_fname = fname.replace(f"__{ref_tag}_.csv", f"__{ref_tag}_Volume_.csv")
-        else:
-            vol_fname = fname.replace(f"({ref_tag}).csv", f"({ref_tag} Volume).csv")
-
         expirations.append({
             "label":    _fmt_label(label_raw),
-            "exp_date": exp_date,
+            "raw_label": label_raw,
+            "exp_date": entry.get("exp_date") or "",
             "type":     _exp_type(label_raw),
-            "file":     fname,
-            "vol":      vol_fname,
+            "file":     entry.get("close"),
+            "vol":      entry.get("volume"),
         })
-
-    expirations.sort(key=lambda x: x["exp_date"] if x["exp_date"] else "9999-99-99")
+    expirations.sort(key=lambda x: (x["exp_date"] or "9999-99-99", x["label"]))
     return expirations
 
 
 def analyze_all(data_dir: Path, ref: date, ref_tag: str, spot_override: Optional[float] = None) -> list[FullAnalysis]:
-    from bova11_expiry_family import expiration_inventory
     from bova11_tex_dex_vex import gamma_profile_summary
-    inventory = expiration_inventory(data_dir, ref_tag, ref.isoformat())
-    missing = [entry["label"] for entry in inventory if not entry["close"] and (entry["exp_date"] or ref.isoformat()) > ref.isoformat()]
-    expirations = discover_expirations(data_dir, ref_tag)
+    expirations = discover_expirations(data_dir, ref_tag, ref)
+    missing = [cfg["raw_label"] for cfg in expirations
+               if not cfg.get("file") and (cfg["exp_date"] or ref.isoformat()) > ref.isoformat()]
     if not expirations:
         print(f"  ⚠ Nenhum CSV encontrado para tag '{ref_tag}' em {data_dir}")
         return []
@@ -491,23 +467,28 @@ def analyze_all(data_dir: Path, ref: date, ref_tag: str, spot_override: Optional
     for cfg in expirations:
         if cfg["exp_date"] and cfg["exp_date"] <= ref.isoformat():
             continue
-        f = data_dir / cfg["file"]
-        if not f.exists():
+        if not cfg.get("file"):
+            print(f"  ⚠ Fechamento ausente para {cfg['label']}, pulando...")
+            continue
+        f = Path(cfg["file"])
+        if not f.is_absolute():
+            f = data_dir / f
+        if not f.is_file():
             print(f"  ⚠ {f} não encontrado"); continue
         print(f"  → {cfg['label']}...")
         df_raw = load_b3(f, ref_date=ref.isoformat())
         if df_raw.empty:
-            missing.append(_label_from_filename(cfg["file"]))
-            print(f"    ⚠ Sem dados, pulando...")
+            missing.append(_label_from_filename(f))
+            print("    ⚠ Sem dados, pulando...")
             continue
         df_raw = filter_expiry_family(df_raw, cfg["exp_date"], cfg["type"])
         if df_raw.empty:
-            missing.append(_label_from_filename(cfg["file"]))
-            print(f"    ⚠ Nenhuma linha compatível com a família do vencimento, pulando...")
+            missing.append(_label_from_filename(f))
+            print("    ⚠ Nenhuma linha compatível com a família do vencimento, pulando...")
             continue
         df = collapse_option_rows_by_strike(df_raw)
         if df.empty:
-            print(f"    ⚠ Sem strikes válidos após consolidar, pulando...")
+            print("    ⚠ Sem strikes válidos após consolidar, pulando...")
             continue
         spot = spot_override if spot_override is not None else infer_spot(df)
         if cfg["exp_date"]:
@@ -522,12 +503,12 @@ def analyze_all(data_dir: Path, ref: date, ref_tag: str, spot_override: Optional
 
         model_rows = [{"strike":row["strike"], "c_oi":row["call_oi"], "p_oi":row["put_oi"], "c_iv":row["call_iv"], "p_iv":row["put_iv"]}
                       for row in deduplicate_option_rows(df_raw).to_dict("records")]
-        model = gamma_profile_summary(model_rows, _label_from_filename(cfg["file"]), ref_tag, spot)
+        model = gamma_profile_summary(model_rows, cfg["raw_label"], ref_tag, spot)
         a.gex_flip, a.gex_flips = model["flip"], model["flips"]
         a.model_iv_coverage, a.model_regime = model["iv_coverage"], model["regime"]
         a.warnings.extend("Vencimento ativo ausente: " + label for label in missing)
         print(f"    MP={_fk(a.max_pain)}  μOI={_fk(a.mu_oi)}  μGEX={_fk(a.mu_gex)}  μDEX={_fk(a.mu_dex)}")
-        print(f"    Convergência: {a.convergence_score:.0f}% ({a.convergence_label})")
+        print(f"    Convergência: {a.convergence_score:.0f}/100 pontos ({a.convergence_label})")
         print(f"    Sentimento: {a.sentiment} ({a.sentiment_score:+.0f}) · {a.attraction_detail}")
         results.append(a)
     for analysis in results:
@@ -535,14 +516,21 @@ def analyze_all(data_dir: Path, ref: date, ref_tag: str, spot_override: Optional
     return results
 
 
-# ═══════════════════════════════════════════════════════════════
-# 6. HTML DASHBOARD
-# ═══════════════════════════════════════════════════════════════
+
+def _fmt_date_br(iso: str) -> str:
+    try:
+        return datetime.strptime(iso, "%Y-%m-%d").strftime("%d/%m/%Y")
+    except Exception:
+        return "N/A"
+
 
 def _fk(v):
-    if finite_number(v) is None: return "N/A"
-    if abs(v)>=1e6: return f"{v/1e6:.1f}M"
-    if abs(v)>=1e3: return f"{v/1e3:.0f}k"
+    if finite_number(v) is None:
+        return "N/A"
+    if abs(v) >= 1e6:
+        return f"{v/1e6:.1f}M"
+    if abs(v) >= 1e3:
+        return f"{v/1e3:.0f}k"
     return f"{v:.0f}"
 
 
@@ -558,6 +546,8 @@ def _center_color(name):
 
 
 def build_card(a: FullAnalysis, idx: int) -> str:
+    from html import escape
+    active = " is-active" if idx == 0 else ""
     static_regime = "Indisponível" if finite_number(a.net_gex) is None else "Long Gamma" if a.net_gex > 0 else "Short Gamma" if a.net_gex < 0 else "Neutro"
     coverage = finite_number(a.model_iv_coverage)
     model_complete = coverage is not None and coverage >= 1 and a.model_regime not in ("Indisponível", "Expirado")
@@ -571,14 +561,30 @@ def build_card(a: FullAnalysis, idx: int) -> str:
         _sc("GEX Flip", flip_status, "Raiz de GEX(S) mais próxima do spot; na grade simulada"),
         _sc("Todas as raízes", roots_text, "Mudanças de sinal de GEX(S) na grade simulada"),
     ]) + '</div>'
+
+    meta_payload = {
+        "gex": a.gex_data, "dex": a.dex_data, "gex_flip": a.gex_flip,
+        "gex_flips": a.gex_flips, "coverage": a.exposure_coverage,
+        "model_iv_coverage": a.model_iv_coverage, "model_regime": model_regime,
+        "static_regime": static_regime,
+    }
+    meta_json = json.dumps(meta_payload, allow_nan=False, default=float)
+
     if a.max_pain is None or a.mu_oi is None or a.net_gex is None or a.net_dex is None:
-        data = json.dumps({"gex":a.gex_data, "dex":a.dex_data, "gex_flip":a.gex_flip, "gex_flips":a.gex_flips, "coverage":a.exposure_coverage, "model_iv_coverage":a.model_iv_coverage, "model_regime":model_regime, "static_regime":static_regime}, allow_nan=False)
-        return f'<div class="exp-block"><h2>{a.label}</h2><p>Max Pain: {_fk(a.max_pain)} · μOI: {_fk(a.mu_oi)} · GEX: {_fk(a.net_gex)} · DEX: {_fk(a.net_dex)}</p><p>{" · ".join(a.warnings)}</p><p>Convergência e sentimento: N/A</p>{model_html}<script type="application/json">{data}</script></div>'
-    # Convergence color
+        return f'''<div class="exp-block exp-panel{active}" id="exp{idx}" data-exp-panel="{idx}">
+          <div class="exp-top"><div><h2>{a.label}</h2>
+            <span class="tag {'tw' if 'Semanal' in a.exp_type else 'tm'}">{a.exp_type}</span>
+            <span class="tag tg">{a.dte} DTE</span><span class="tag tg">{_fmt_date_br(a.exp_date)}</span>
+          </div></div>
+          <p>Preço de menor desembolso: {_fk(a.max_pain)} · μOI: {_fk(a.mu_oi)} · GEX: {_fk(a.net_gex)} · DEX: {_fk(a.net_dex)}</p>
+          <p>{" · ".join(a.warnings)}</p>
+          <p class="note">Convergência e sentimento: N/A — cobertura insuficiente.</p>
+          {model_html}
+          <script type="application/json">{meta_json}</script>
+        </div>'''
+
     cc = "#148A63" if a.convergence_score>=75 else "#5A8518" if a.convergence_score>=50 else "#B8720A" if a.convergence_score>=25 else "#B33530"
-    # Sentiment color
     sc_c = "#B33530" if a.sentiment=="Bearish" else "#148A63" if a.sentiment=="Bullish" else "#6B6960"
-    # Attraction
     ac = "#148A63" if a.attraction_coherent else "#B33530"
 
     chart_json = json.dumps({
@@ -588,19 +594,20 @@ def build_card(a: FullAnalysis, idx: int) -> str:
         "mp": a.max_pain, "spot": a.spot,
         "mu_oi": a.mu_oi, "mu_gex": a.mu_gex, "mu_dex": a.mu_dex,
         "mu_call": a.mu_oi_call, "mu_put": a.mu_oi_put,
-        "gex_flip": a.gex_flip, "gex_flips": a.gex_flips, "model_iv_coverage":a.model_iv_coverage, "model_regime":model_regime, "static_regime":static_regime, "exposure_coverage":a.exposure_coverage,
-    })
+        "gex_flip": a.gex_flip, "gex_flips": a.gex_flips,
+        "model_iv_coverage": a.model_iv_coverage, "model_regime": model_regime,
+        "static_regime": static_regime, "exposure_coverage": a.exposure_coverage,
+    }, allow_nan=False, default=float)
 
-    # Centers bar visualization data
     centers = [
-        ("Spot", a.spot, "#6B6960"),
-        ("MP", a.max_pain, "#B8720A"),
-        ("μOI", a.mu_oi, "#2E6BBF"),
-        ("μGEX", a.mu_gex, "#148A63"),
-        ("μDEX", a.mu_dex, "#8C5CC4"),
+        ("Spot", a.spot, "#6B6960", "Spot de referência do relatório."),
+        ("MP", a.max_pain, "#B8720A", "Preço de menor desembolso: strike que minimiza a perda total ponderada pelo OI de calls e puts no vencimento."),
+        ("μOI", a.mu_oi, "#2E6BBF", "Centro de massa do OI: média dos strikes ponderada pelo OI total (call + put) de cada strike."),
+        ("μGEX", a.mu_gex, "#148A63", "Centro de gamma: média dos strikes ponderada pelo módulo do GEX líquido por strike (gamma × OI × spot² × 0,01)."),
+        ("μDEX", a.mu_dex, "#8C5CC4", "Centro de delta: média dos strikes ponderada pelo módulo do DEX líquido por strike (delta × OI × spot)."),
     ]
     if a.gex_flip:
-        centers.append(("Flip", a.gex_flip, "#B33530"))
+        centers.append(("Flip", a.gex_flip, "#B33530", "GEX Flip: raiz de GEX(S) modelado mais próxima do spot; depende de IV e OI completos."))
 
     all_vals = [c[1] for c in centers if c[1] > 0]
     cmin = min(all_vals) - 1 if all_vals else 170
@@ -608,59 +615,94 @@ def build_card(a: FullAnalysis, idx: int) -> str:
     crange = cmax - cmin if cmax > cmin else 1
 
     center_markers = ""
-    for name, val, color in centers:
-        if val <= 0: continue
+    center_cards = ""
+    legend_items = ""
+    for pos, (name, val, color, detail) in enumerate(centers):
+        if val <= 0:
+            continue
         pct = (val - cmin) / crange * 100
-        pct = max(2, min(98, pct))
-        center_markers += f"""
-        <div class="cm-mark" style="left:{pct}%">
-          <div class="cm-dot" style="background:{color}"></div>
-          <div class="cm-label" style="color:{color}">{name}<br>R${val:.1f}</div>
-        </div>"""
+        pct = max(8, min(92, pct))
+        row_cls = "cm-up" if pos % 2 == 0 else "cm-down"
+        safe_detail = escape(detail, quote=True)
+        aria = escape(f"{name} em R$ {val:.2f}. {detail}", quote=True)
+        center_markers += f'''
+          <button type="button" class="cm-mark {row_cls}" style="left:{pct:.1f}%"
+                  data-center-detail="{safe_detail}" aria-label="{aria}" title="{aria}">
+            <span class="cm-dot" style="background:{color}"></span>
+            <span class="cm-label" style="color:{color}">{name}<br>R${val:.1f}</span>
+          </button>'''
+        center_cards += f'''
+          <button type="button" class="center-card" data-center-detail="{safe_detail}" aria-label="{aria}">
+            <span class="cc-dot" style="background:{color}"></span>
+            <span class="cc-name">{name}</span>
+            <strong class="cc-val" style="color:{color}">R$ {val:.2f}</strong>
+            <span class="cc-weight">{escape(detail)}</span>
+          </button>'''
+        legend_items += f'<span style="color:{color}">● {name} R${val:.1f}</span>'
+
+    if a.strikes and a.total_oi_arr:
+        max_oi_idx = max(range(len(a.strikes)), key=lambda i: a.total_oi_arr[i])
+        fallback_oi = (f"Maior OI em R$ {a.strikes[max_oi_idx]:g} "
+                       f"({_fk(a.total_oi_arr[max_oi_idx])}); centros: MP R$ {a.max_pain:.0f}, "
+                       f"μOI R$ {a.mu_oi:.2f}, μGEX R$ {a.mu_gex:.2f}, μDEX R$ {a.mu_dex:.2f}; "
+                       f"R² do ajuste normal: {a.normal_r2:.4f}.")
+    else:
+        fallback_oi = (f"Centros: MP R$ {a.max_pain:.0f}, μOI R$ {a.mu_oi:.2f}, "
+                       f"μGEX R$ {a.mu_gex:.2f}, μDEX R$ {a.mu_dex:.2f}.")
+    top_gex_row = max((row for row in a.gex_data if row.get("net_gex") is not None),
+                      key=lambda row: abs(row["net_gex"]), default=None)
+    fallback_gex = (f"GEX líquido {_fk(a.net_gex)}; maior exposição em R$ {top_gex_row['strike']:g} "
+                    f"({_fk(top_gex_row['net_gex'])})." if top_gex_row else f"GEX líquido {_fk(a.net_gex)}.")
+    top_dex_row = max((row for row in a.dex_data if row.get("net_dex") is not None),
+                      key=lambda row: abs(row["net_dex"]), default=None)
+    fallback_dex = (f"DEX líquido {_fk(a.net_dex)}; maior exposição em R$ {top_dex_row['strike']:g} "
+                    f"({_fk(top_dex_row['net_dex'])})." if top_dex_row else f"DEX líquido {_fk(a.net_dex)}.")
+    min_loss = min((row["total_loss"] for row in a.mp_curve), default=None)
+    fallback_mp = f"Mínimo de perda total em R$ {a.max_pain:.0f} ({_fk(min_loss)})."
 
     return f"""
-    <div class="exp-block" id="exp{idx}" style="animation-delay:{idx*0.06}s">
+    <div class="exp-block exp-panel{active}" id="exp{idx}" data-exp-panel="{idx}">
       <div class="exp-top">
         <div>
           <h2>{a.label}</h2>
           <span class="tag {'tw' if 'Semanal' in a.exp_type else 'tm'}">{a.exp_type}</span>
           <span class="tag tg">{a.dte} DTE</span>
+          <span class="tag tg">{_fmt_date_br(a.exp_date)}</span>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <div class="pills">
           <div class="pill" style="--pc:{sc_c}">{a.sentiment} ({a.sentiment_score:+.0f})</div>
-          <div class="pill" style="--pc:{cc}">Converg. {a.convergence_score:.0f}%</div>
+          <div class="pill" style="--pc:{cc}">{a.convergence_score:.0f}/100 pts</div>
           <div class="pill" style="--pc:{ac}">{'✓ Coerente' if a.attraction_coherent else '✗ Divergente'}</div>
         </div>
       </div>
 
-      <!-- CENTER MAP -->
       <div class="center-map-section">
-        <div class="stat-section-title">Mapa gravitacional — centros sobrepostos</div>
-        <div class="center-map">
-          <div class="cm-track"></div>
+        <div class="stat-section-title">Mapa gravitacional — centros sobrepostos na mesma escala de strikes</div>
+        <div class="center-map" role="group" aria-label="Centros de massa na mesma escala de strikes">
+          <div class="cm-track" aria-hidden="true"></div>
           {center_markers}
+          <div class="cm-scale" aria-hidden="true"><span>R$ {cmin:.1f}</span><span>R$ {cmax:.1f}</span></div>
         </div>
-        <div class="cm-legend">
-          {''.join(f'<span style="color:{c}">● {n} R${v:.1f}</span>' for n,v,c in centers if v>0)}
-        </div>
+        <div class="cm-legend">{legend_items}</div>
+        <p class="cm-hint">Clique ou toque em um centro para ver a ponderação usada.</p>
+        <div class="center-detail" aria-live="polite">Selecione um centro para ver como ele é ponderado.</div>
+        <div class="center-cards">{center_cards}</div>
       </div>
 
-      <!-- CENTERS -->
       <div class="stat-section-title">Centros de massa</div>
       <div class="stats-grid">
-        {_sc("Max Pain", f"R$ {a.max_pain:.0f}", "Min. perda total dos compradores")}
-        {_sc("μ OI (centro de massa)", f"R$ {a.mu_oi:.2f}", f"σ = R$ {a.sigma_oi:.2f}", "#2E6BBF")}
-        {_sc("μ GEX (centro de gamma)", f"R$ {a.mu_gex:.2f}", "Onde o hedge é mais denso", "#148A63")}
-        {_sc("μ DEX (centro de delta)", f"R$ {a.mu_dex:.2f}", "Maior exposição direcional", "#8C5CC4")}
-        {_sc("Spot", f"R$ {a.spot:.0f}")}
+        {_sc("Preço de menor desembolso (Max Pain)", f"R$ {a.max_pain:.0f}", "Minimiza a perda total ponderada por OI")}
+        {_sc("μ OI (centro de massa)", f"R$ {a.mu_oi:.2f}", f"σ = R$ {a.sigma_oi:.2f}; ponderação: OI total", "#2E6BBF")}
+        {_sc("μ GEX (centro de gamma)", f"R$ {a.mu_gex:.2f}", "Ponderação: |GEX líquido| por strike", "#148A63")}
+        {_sc("μ DEX (centro de delta)", f"R$ {a.mu_dex:.2f}", "Ponderação: |DEX líquido| por strike", "#8C5CC4")}
+        {_sc("Spot", f"R$ {a.spot:.2f}")}
       </div>
 
       {model_html}
 
-      <!-- CONVERGENCE -->
       <div class="stat-section-title">Convergência entre centros</div>
       <div class="stats-grid">
-        {_sc("Score", f"{a.convergence_score:.0f}%", a.convergence_label, cc)}
+        {_sc("Convergência", f"{a.convergence_score:.0f}/100 pontos", a.convergence_label, cc)}
         {_sc("Spread máx.", f"R$ {a.max_spread:.1f}", a.convergence_detail)}
         {_sc("MP vs μOI", f"R$ {a.max_pain - a.mu_oi:+.2f}",
              "Alinhados" if abs(a.max_pain-a.mu_oi)<=1.5 else "Desalinhados")}
@@ -670,8 +712,7 @@ def build_card(a: FullAnalysis, idx: int) -> str:
              "Alinhados" if abs(a.mu_oi-a.mu_gex)<=1.5 else "Desalinhados")}
       </div>
 
-      <!-- SENTIMENT -->
-      <div class="stat-section-title">Sentimento e direção</div>
+      <div class="stat-section-title">Sentimento descritivo e direção do Max Pain</div>
       <div class="stats-grid">
         {_sc("Sentimento", a.sentiment, a.sentiment_detail, sc_c)}
         {_sc("Direção MP", a.attraction_direction,
@@ -684,40 +725,52 @@ def build_card(a: FullAnalysis, idx: int) -> str:
              f"{(a.mu_oi_put-a.spot)/a.spot*100:+.1f}% do spot")}
       </div>
 
-      <!-- DISTRIBUTION -->
-      <div class="stat-section-title">Distribuição estatística</div>
-      <div class="stats-grid">
-        {_sc("Skew", f"{a.skewness:+.3f}",
-             "Simétrica" if abs(a.skewness)<0.3 else "Cauda " + ("direita" if a.skewness>0 else "esquerda"))}
-        {_sc("Curtose", f"{a.kurtosis:.2f}",
-             f"Excesso: {a.excess_kurtosis:+.2f}")}
-        {_sc("HHI", f"{a.hhi:.4f}")}
-        {_sc("Gini", f"{a.gini:.3f}")}
-        {_sc("Entropia", f"{a.entropy:.2f} bits", f"Ratio: {a.entropy_ratio:.1%}")}
-        {_sc("R² (Normal)", f"{a.normal_r2:.4f}",
-             "Bom ajuste" if a.normal_r2>=0.7 else "Ajuste fraco",
-             "#148A63" if a.normal_r2>=0.7 else "#B8720A" if a.normal_r2>=0.4 else "#B33530")}
-        {_sc("OI ±1σ do MP", f"{a.pct_1std:.1f}%", "Normal: 68.3%")}
-        {_sc("OI ±2σ do MP", f"{a.pct_2std:.1f}%", "Normal: 95.4%")}
-      </div>
+      <details class="guide-box">
+        <summary>Distribuição estatística — skew, curtose, HHI, Gini, entropia e ajuste normal</summary>
+        <div class="fold-body">
+          <div class="stats-grid">
+            {_sc("Skew", f"{a.skewness:+.3f}",
+                 "Simétrica" if abs(a.skewness)<0.3 else "Cauda " + ("direita" if a.skewness>0 else "esquerda"))}
+            {_sc("Curtose", f"{a.kurtosis:.2f}",
+                 f"Excesso: {a.excess_kurtosis:+.2f}")}
+            {_sc("HHI", f"{a.hhi:.4f}")}
+            {_sc("Gini", f"{a.gini:.3f}")}
+            {_sc("Entropia", f"{a.entropy:.2f} bits", f"Ratio: {a.entropy_ratio:.1%}")}
+            {_sc("R² (Normal)", f"{a.normal_r2:.4f}",
+                 "Bom ajuste" if a.normal_r2>=0.7 else "Ajuste fraco",
+                 "#148A63" if a.normal_r2>=0.7 else "#B8720A" if a.normal_r2>=0.4 else "#B33530")}
+            {_sc("OI ±1σ do MP", f"{a.pct_1std:.1f}%", "Normal: 68.3%")}
+            {_sc("OI ±2σ do MP", f"{a.pct_2std:.1f}%", "Normal: 95.4%")}
+          </div>
+        </div>
+      </details>
 
-      <!-- CHARTS -->
       <div class="charts-2col">
         <div class="ch-card"><h4>OI + ajuste normal + centros</h4>
-          <div class="ch-wrap"><canvas id="oi_{idx}"></canvas></div></div>
+          <div class="ch-wrap"><canvas id="oi_{idx}" aria-label="Distribuição de OI e centros de massa do vencimento {a.label}"></canvas></div>
+          <div class="chart-fallback">{fallback_oi}</div></div>
         <div class="ch-card"><h4>GEX por strike</h4>
-          <div class="ch-wrap"><canvas id="gex_{idx}"></canvas></div></div>
+          <div class="ch-wrap"><canvas id="gex_{idx}" aria-label="GEX líquido por strike do vencimento {a.label}"></canvas></div>
+          <div class="chart-fallback">{fallback_gex}</div></div>
       </div>
       <div class="charts-2col">
         <div class="ch-card"><h4>DEX por strike</h4>
-          <div class="ch-wrap"><canvas id="dex_{idx}"></canvas></div></div>
-        <div class="ch-card"><h4>Curva de max pain</h4>
-          <div class="ch-wrap"><canvas id="mp_{idx}"></canvas></div></div>
+          <div class="ch-wrap"><canvas id="dex_{idx}" aria-label="DEX líquido por strike do vencimento {a.label}"></canvas></div>
+          <div class="chart-fallback">{fallback_dex}</div></div>
+        <div class="ch-card"><h4>Curva de desembolso no vencimento</h4>
+          <div class="ch-wrap"><canvas id="mp_{idx}" aria-label="Curva de perda total por strike do vencimento {a.label}"></canvas></div>
+          <div class="chart-fallback">{fallback_mp}</div></div>
       </div>
 
+      <script type="application/json">{meta_json}</script>
       <script>
-      (function(){{
-        const D={chart_json};
+      window.__gravInit = window.__gravInit || {{}};
+      window.__gravDone = window.__gravDone || {{}};
+      window.__gravCharts = window.__gravCharts || {{}};
+      window.__gravInit[{idx}] = function() {{
+        if (window.__gravDone[{idx}]) return;
+        if (!window.Chart) {{ document.documentElement.classList.add('no-chart'); return; }}
+        const D = {chart_json};
         function vline(ctx,xs,ys,val,arr,color,lbl){{
           const i=arr.reduce((a,v,j)=>Math.abs(v-val)<Math.abs(arr[a]-val)?j:a,0);
           const x=xs.getPixelForValue(i);
@@ -733,10 +786,9 @@ def build_card(a: FullAnalysis, idx: int) -> str:
           return Math.round(v);
         }}
         const tOpt={{font:{{size:9,family:'var(--mono)'}}}};
-        const gOpt={{color:'rgba(100,100,100,0.1)'}};
+        const gOpt={{color:'rgba(128,128,128,0.14)'}};
 
-        // OI + Normal + Centers
-        new Chart(document.getElementById('oi_{idx}'),{{
+        const oiChart = new Chart(document.getElementById('oi_{idx}'), {{
           type:'bar',
           data:{{labels:D.strikes,datasets:[
             {{label:'OI Total',data:D.total_oi,backgroundColor:'rgba(90,133,24,0.5)',
@@ -760,8 +812,7 @@ def build_card(a: FullAnalysis, idx: int) -> str:
           }}}}]
         }});
 
-        // GEX
-        new Chart(document.getElementById('gex_{idx}'),{{
+        const gexChart = new Chart(document.getElementById('gex_{idx}'), {{
           type:'bar',
           data:{{labels:D.gex.map(d=>d.strike),datasets:[
             {{label:'Net GEX',data:D.gex.map(d=>d.net_gex),
@@ -780,8 +831,7 @@ def build_card(a: FullAnalysis, idx: int) -> str:
           }}}}]
         }});
 
-        // DEX
-        new Chart(document.getElementById('dex_{idx}'),{{
+        const dexChart = new Chart(document.getElementById('dex_{idx}'), {{
           type:'bar',
           data:{{labels:D.dex.map(d=>d.strike),datasets:[
             {{label:'Net DEX',data:D.dex.map(d=>d.net_dex),
@@ -799,8 +849,7 @@ def build_card(a: FullAnalysis, idx: int) -> str:
           }}}}]
         }});
 
-        // Max Pain Curve
-        new Chart(document.getElementById('mp_{idx}'),{{
+        const mpChart = new Chart(document.getElementById('mp_{idx}'), {{
           type:'line',
           data:{{labels:D.mp_curve.map(d=>d.strike),datasets:[
             {{label:'Perda total',data:D.mp_curve.map(d=>d.total_loss),borderColor:'#B8720A',
@@ -816,33 +865,57 @@ def build_card(a: FullAnalysis, idx: int) -> str:
             scales:{{x:{{ticks:tOpt,grid:{{display:false}}}},y:{{ticks:{{callback:v=>(v/1e6).toFixed(1)+'M',...tOpt}},grid:gOpt}}}}
           }}
         }});
-      }})();
+        window.__gravCharts[{idx}] = {{ oi: oiChart, gex: gexChart, dex: dexChart, mp: mpChart }};
+        window.__gravDone[{idx}] = true;
+      }};
       </script>
     </div>"""
 
 
 def generate_html(results: list[FullAnalysis], ref: date) -> str:
     now = datetime.now().strftime("%d/%m/%Y %H:%M")
-    ref_str = ref.strftime("%d/%b/%Y")
+    ref_br = _fmt_date_br(ref.isoformat())
     spot = results[0].spot if results else 0
 
-    nav = ""
+    tabs_html = ""
+    rows_html = ""
     for i, a in enumerate(results):
+        is_first = i == 0
+        valid = a.max_pain is not None and a.net_gex is not None and a.net_dex is not None
         cc = "#148A63" if a.convergence_score>=75 else "#5A8518" if a.convergence_score>=50 else "#B8720A" if a.convergence_score>=25 else "#B33530"
         sc_c = "#B33530" if a.sentiment=="Bearish" else "#148A63" if a.sentiment=="Bullish" else "#6B6960"
-        nav += f"""
-        <a class="nav-chip" href="#" onclick="event.preventDefault();
-           document.getElementById('exp{i}').scrollIntoView({{behavior:'smooth'}})">
-          <div class="nc-top">{a.label} <span class="nc-dte">{a.dte}D</span></div>
-          <div class="nc-mid">
-            <span style="color:{cc}">{"N/A" if a.max_pain is None or a.net_gex is None or a.net_dex is None else f"{a.convergence_score:.0f}%"}</span>
-            <span style="color:{sc_c}">{a.sentiment}</span>
-          </div>
-          <div class="nc-bot">MP {_fk(a.max_pain)} · μGEX {_fk(a.mu_gex)}</div>
-        </a>"""
+        conv_txt = f"{a.convergence_score:.0f}/100 pts" if valid else "N/A"
+        mp_txt = f"R$ {a.max_pain:.0f}" if a.max_pain is not None else "N/A"
+        mu_txt = f"R$ {a.mu_oi:.2f}" if finite_number(a.mu_oi) is not None else "N/A"
+        mug_txt = f"R$ {a.mu_gex:.2f}" if finite_number(a.mu_gex) is not None else "N/A"
+        mud_txt = f"R$ {a.mu_dex:.2f}" if finite_number(a.mu_dex) is not None else "N/A"
+        date_br = _fmt_date_br(a.exp_date)
+        tabs_html += f"""
+          <button type="button" class="exp-tab{' is-active' if is_first else ''}" role="tab"
+                  id="tab-exp{i}" aria-controls="exp{i}" aria-selected="{'true' if is_first else 'false'}"
+                  tabindex="{'0' if is_first else '-1'}" data-exp-tab="{i}">
+            <span class="tab-label">{a.label}</span>
+            <span class="tab-sub">{date_br} · {a.dte} DTE</span>
+            <span class="tab-score" style="color:{cc}">{conv_txt} · <span style="color:{sc_c}">{a.sentiment}</span></span>
+          </button>"""
+        rows_html += f"""
+          <tr>
+            <td>{a.label}</td>
+            <td>{date_br}</td>
+            <td>{a.dte} DTE</td>
+            <td>{mp_txt}</td>
+            <td>{mu_txt}</td>
+            <td>{mug_txt}</td>
+            <td>{mud_txt}</td>
+            <td>{_fk(a.net_gex)}</td>
+            <td>{_fk(a.total_oi)}</td>
+            <td>{conv_txt}</td>
+            <td>{a.sentiment}</td>
+          </tr>"""
 
     warnings = sorted({warning for analysis in results for warning in analysis.warnings})
-    cards = "<p>" + " · ".join(warnings) + "</p>" + "\n".join(build_card(a, i) for i, a in enumerate(results))
+    warning_html = f'<div class="warnings" role="status">{ " · ".join(warnings) }</div>' if warnings else ""
+    cards = "\n".join(build_card(a, i) for i, a in enumerate(results))
 
     return f"""<!DOCTYPE html>
 <html lang="pt-BR">
@@ -854,145 +927,245 @@ def generate_html(results: list[FullAnalysis], ref: date) -> str:
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="shared.js"></script>
+<script>document.documentElement.classList.add('js');</script>
 <style>
 :root {{
   --bg:#FAFAF8;--bg2:#F2F1EE;--bg3:#E8E7E3;--card:#FFFFFF;
   --border:rgba(0,0,0,0.08);--border2:rgba(0,0,0,0.14);
-  --t1:#1A1A18;--t2:#6B6960;--t3:#9C9A91;
+  --t1:#1A1A18;--t2:#6B6960;--t3:#8A877F;
   --green:#148A63;--lime:#5A8518;--amber:#B8720A;--red:#B33530;--blue:#2E6BBF;--purple:#8C5CC4;
   --font:'Instrument Sans',system-ui,sans-serif;--mono:'JetBrains Mono',monospace;
 }}
 [data-theme="dark"] {{
   --bg:#0d1117;--bg2:#161b22;--bg3:#21262d;--card:#21262d;
   --border:rgba(255,255,255,0.1);--border2:rgba(255,255,255,0.16);
-  --t1:#c9d1d9;--t2:#8b949e;--t3:#636c76;
+  --t1:#c9d1d9;--t2:#8b949e;--t3:#6e7681;
   --green:#3fb950;--lime:#7ee787;--amber:#d29922;--red:#f85149;--blue:#58a6ff;--purple:#bc8cff;
 }}
-#theme-toggle{{position:fixed;top:16px;right:16px;z-index:999;background:var(--card);
-  border:1px solid var(--border2);border-radius:8px;padding:6px 10px;cursor:pointer;
-  font-size:16px;line-height:1;box-shadow:0 2px 8px rgba(0,0,0,0.12);transition:all 0.2s}}
 *,*::before,*::after{{box-sizing:border-box;margin:0;padding:0}}
-html{{scroll-behavior:smooth}}
-body{{background:var(--bg);color:var(--t1);font-family:var(--font);-webkit-font-smoothing:antialiased}}
-.shell{{max-width:1200px;margin:0 auto;padding:48px 28px 80px}}
+html{{scroll-behavior:smooth;max-width:100%;overflow-x:hidden}}
+body{{background:var(--bg);color:var(--t1);font-family:var(--font);-webkit-font-smoothing:antialiased;max-width:100%;overflow-x:hidden}}
+img,canvas{{max-width:100%}}
+button{{font:inherit}}
+button:focus-visible,a:focus-visible,summary:focus-visible{{outline:2px solid var(--blue);outline-offset:2px}}
+.shell{{width:min(1200px,100%);margin:0 auto;padding:clamp(18px,4vw,48px) clamp(12px,4vw,28px) 72px}}
 
-.hdr{{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:36px;
-      border-bottom:1px solid var(--border);padding-bottom:24px;flex-wrap:wrap;gap:16px}}
-.hdr h1{{font-size:26px;font-weight:700;letter-spacing:-0.03em}}
-.hdr h1 span{{color:var(--t3);font-weight:400;font-size:18px}}
+.hdr{{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:22px;
+      border-bottom:1px solid var(--border);padding-bottom:20px;flex-wrap:wrap;gap:16px}}
+.hdr h1{{font-size:clamp(22px,4vw,26px);font-weight:700;letter-spacing:-0.03em}}
+.hdr h1 span{{color:var(--t3);font-weight:400;font-size:clamp(15px,3vw,18px)}}
 .hdr .meta{{font-size:11px;color:var(--t3);font-family:var(--mono);text-align:right;line-height:1.7}}
+.hdr .meta a{{color:var(--blue);text-decoration:none;display:inline-flex;align-items:center;min-height:44px}}
 
-.nav-strip{{display:flex;gap:6px;overflow-x:auto;margin-bottom:36px;padding-bottom:4px}}
-.nav-chip{{flex:0 0 auto;padding:10px 14px;border-radius:10px;background:var(--card);
-           border:1px solid var(--border);cursor:pointer;transition:all 0.2s;
-           text-decoration:none;display:block;min-width:165px;
-           box-shadow:0 1px 2px rgba(0,0,0,0.03)}}
-.nav-chip:hover{{border-color:var(--border2);box-shadow:0 2px 8px rgba(0,0,0,0.06)}}
-.nc-top{{font-size:12px;font-weight:600;color:var(--t1);margin-bottom:4px}}
-.nc-dte{{font-size:10px;color:var(--t3);font-family:var(--mono);font-weight:400}}
-.nc-mid{{display:flex;gap:8px;font-size:14px;font-weight:700;font-family:var(--mono)}}
-.nc-bot{{font-size:10px;color:var(--t3);font-family:var(--mono);margin-top:3px}}
+.summary-block{{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px;margin-bottom:18px;min-width:0}}
+.summary-title{{font-size:11px;font-weight:600;color:var(--t3);text-transform:uppercase;letter-spacing:0.06em;margin-bottom:10px}}
+.table-wrap{{width:100%;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}}
+table.summary-table{{width:100%;min-width:900px;border-collapse:collapse;font-size:11px}}
+table.summary-table th{{text-align:left;color:var(--t3);font-weight:600;padding:8px 8px;border-bottom:1px solid var(--border);white-space:nowrap}}
+table.summary-table td{{padding:8px 8px;border-bottom:1px solid var(--border);font-family:var(--mono);white-space:nowrap}}
+table.summary-table tr:last-child td{{border-bottom:none}}
 
+.exp-tabs{{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;scrollbar-width:thin}}
+.exp-tab{{flex:1 0 auto;min-width:175px;min-height:64px;text-align:left;padding:9px 12px;border-radius:10px;
+  background:var(--card);border:1px solid var(--border);cursor:pointer;color:var(--t1);
+  display:flex;flex-direction:column;justify-content:center;gap:2px}}
+.exp-tab:hover{{border-color:var(--border2);background:var(--bg2)}}
+.exp-tab.is-active{{border-color:var(--blue);box-shadow:inset 0 0 0 1px var(--blue)}}
+.tab-label{{font-size:12px;font-weight:600}}
+.tab-sub{{font-size:10px;color:var(--t3);font-family:var(--mono)}}
+.tab-score{{font-size:11px;font-weight:700;font-family:var(--mono)}}
+
+.warnings{{margin-bottom:16px;padding:10px 12px;border:1px solid var(--amber);border-radius:8px;color:var(--t2);font-size:12px}}
+
+.exp-panel{{min-width:0}}
+html.js .exp-panel{{display:none}}
+html.js .exp-panel.is-active{{display:block}}
 .exp-block{{background:var(--card);border:1px solid var(--border);border-radius:16px;
-            padding:28px;margin-bottom:28px;
-            box-shadow:0 1px 3px rgba(0,0,0,0.04),0 4px 12px rgba(0,0,0,0.03);
-            animation:fadeUp 0.5s ease both}}
-@keyframes fadeUp{{from{{opacity:0;transform:translateY(16px)}}to{{opacity:1;transform:translateY(0)}}}}
-.exp-top{{display:flex;justify-content:space-between;align-items:flex-start;
-          margin-bottom:20px;flex-wrap:wrap;gap:12px}}
-.exp-top h2{{font-size:20px;font-weight:600;letter-spacing:-0.02em;margin-bottom:6px}}
+            padding:clamp(14px,3vw,28px);margin-bottom:20px;min-width:0;
+            animation:fadeUp 0.35s ease both}}
+@keyframes fadeUp{{from{{opacity:0;transform:translateY(10px)}}to{{opacity:1;transform:translateY(0)}}}}
+.exp-top{{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:18px;flex-wrap:wrap;gap:12px}}
+.exp-top h2{{font-size:clamp(17px,3vw,20px);font-weight:600;letter-spacing:-0.02em;margin-bottom:6px}}
 .tag{{display:inline-block;font-size:10px;font-weight:600;font-family:var(--mono);
-     padding:3px 8px;border-radius:5px;text-transform:uppercase;letter-spacing:0.04em}}
+      padding:3px 8px;border-radius:5px;text-transform:uppercase;letter-spacing:0.04em}}
 .tw{{background:rgba(46,107,191,0.1);color:var(--blue)}}
 .tm{{background:rgba(20,138,99,0.1);color:var(--green)}}
-.tg{{background:rgba(0,0,0,0.04);color:var(--t2);margin-left:4px}}
-.pill{{font-size:11px;font-weight:600;font-family:var(--mono);padding:5px 12px;
-       border-radius:16px;color:var(--pc);
-       background:color-mix(in srgb,var(--pc) 8%,transparent);
-       border:1px solid color-mix(in srgb,var(--pc) 20%,transparent)}}
+.tg{{background:var(--bg3);color:var(--t2);margin-left:4px}}
+.pills{{display:flex;gap:8px;align-items:center;flex-wrap:wrap}}
+.pill{{font-size:11px;font-weight:600;font-family:var(--mono);padding:5px 10px;border-radius:16px;color:var(--pc);
+       background:color-mix(in srgb,var(--pc) 8%,transparent);border:1px solid color-mix(in srgb,var(--pc) 20%,transparent)}}
 
 .stat-section-title{{font-size:10px;font-weight:600;color:var(--t3);
-                     text-transform:uppercase;letter-spacing:0.07em;margin:22px 0 8px}}
-.stats-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:8px;margin-bottom:4px}}
-.st-card{{background:var(--bg2);border-radius:8px;padding:10px 12px}}
-.st-label{{font-size:10px;color:var(--t3);text-transform:uppercase;letter-spacing:0.05em;
-           font-weight:600;margin-bottom:4px}}
-.st-value{{font-size:15px;font-weight:600;font-family:var(--mono);letter-spacing:-0.02em;line-height:1.3}}
+                     text-transform:uppercase;letter-spacing:0.07em;margin:20px 0 8px}}
+.stats-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));gap:8px;margin-bottom:4px}}
+.st-card{{background:var(--bg2);border-radius:8px;padding:10px 12px;min-width:0}}
+.st-label{{font-size:10px;color:var(--t3);text-transform:uppercase;letter-spacing:0.05em;font-weight:600;margin-bottom:4px}}
+.st-value{{font-size:15px;font-weight:600;font-family:var(--mono);letter-spacing:-0.02em;line-height:1.3;overflow-wrap:anywhere}}
 .st-sub{{font-size:10px;color:var(--t3);margin-top:3px;line-height:1.4}}
 
-/* Center map */
-.center-map-section{{margin-bottom:8px}}
-.center-map{{position:relative;height:56px;margin:12px 20px 8px}}
-.cm-track{{position:absolute;top:20px;left:0;right:0;height:3px;background:var(--bg3);border-radius:2px}}
-.cm-mark{{position:absolute;top:0;transform:translateX(-50%)}}
-.cm-dot{{width:10px;height:10px;border-radius:50%;margin:15px auto 0;
-         box-shadow:0 0 0 3px rgba(255,255,255,0.8)}}
-.cm-label{{font-size:9px;font-family:var(--mono);font-weight:600;text-align:center;
-           line-height:1.3;margin-top:6px;white-space:nowrap}}
-.cm-legend{{display:flex;flex-wrap:wrap;gap:12px;font-size:10px;font-family:var(--mono);
-            padding:0 20px;color:var(--t2)}}
+/* Interactive center map */
+.center-map-section{{margin-bottom:8px;min-width:0}}
+.center-map{{position:relative;height:96px;margin:8px 0 4px;overflow:hidden}}
+.cm-track{{position:absolute;top:46px;left:0;right:0;height:3px;background:var(--bg3);border-radius:2px}}
+.cm-mark{{position:absolute;background:transparent;border:0;cursor:pointer;padding:0;
+          width:46px;height:48px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center}}
+.cm-up{{top:0}}
+.cm-down{{top:44px}}
+.cm-dot{{width:10px;height:10px;border-radius:50%;box-shadow:0 0 0 3px var(--card);flex:0 0 auto}}
+.cm-label{{font-size:8px;font-family:var(--mono);font-weight:600;text-align:center;line-height:1.15;white-space:nowrap}}
+.cm-up .cm-label{{order:-1;margin-bottom:2px}}
+.cm-down .cm-label{{margin-top:2px}}
+.cm-scale{{position:absolute;left:0;right:0;bottom:0;display:flex;justify-content:space-between;font-size:9px;color:var(--t3);font-family:var(--mono)}}
+.cm-legend{{display:flex;flex-wrap:wrap;gap:10px;font-size:10px;font-family:var(--mono);color:var(--t2)}}
+.cm-hint{{font-size:11px;color:var(--t3);margin:8px 0 4px}}
+.center-detail{{font-size:11px;color:var(--t2);line-height:1.5;background:var(--bg2);border-radius:8px;padding:8px 10px;margin-bottom:8px;min-height:44px}}
+.center-cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:8px}}
+.center-card{{display:grid;grid-template-columns:auto auto 1fr;grid-template-rows:auto auto;gap:2px 6px;align-items:center;
+  text-align:left;background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;
+  min-height:44px;cursor:pointer;color:var(--t2)}}
+.center-card:hover,.center-card:focus-visible{{border-color:var(--border2)}}
+.cc-dot{{width:8px;height:8px;border-radius:50%;grid-row:1}}
+.cc-name{{font-size:11px;font-weight:600;color:var(--t1);grid-row:1}}
+.cc-val{{font-size:12px;font-family:var(--mono);text-align:right;grid-row:1}}
+.cc-weight{{font-size:10px;color:var(--t3);line-height:1.35;grid-column:1 / -1;grid-row:2}}
 
-.charts-2col{{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px}}
-@media(max-width:750px){{.charts-2col{{grid-template-columns:1fr}}}}
-.ch-card{{background:var(--bg2);border-radius:10px;padding:14px}}
-.ch-card h4{{font-size:10px;color:var(--t3);text-transform:uppercase;
-             letter-spacing:0.05em;font-weight:600;margin-bottom:8px}}
-.ch-wrap{{position:relative;height:220px}}
-.ch-wrap canvas{{position:absolute;inset:0}}
+.charts-2col{{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:16px}}
+@media(max-width:750px){{.charts-2col{{grid-template-columns:minmax(0,1fr)}}}}
+.ch-card{{background:var(--bg2);border-radius:10px;padding:14px;min-width:0}}
+.ch-card h4{{font-size:10px;color:var(--t3);text-transform:uppercase;letter-spacing:0.05em;font-weight:600;margin-bottom:8px}}
+.ch-wrap{{position:relative;height:230px}}
+.ch-wrap canvas{{position:absolute;inset:0;width:100%!important;height:100%!important}}
+.chart-fallback{{display:none;font-size:11px;color:var(--t2);line-height:1.55;padding-top:4px}}
+.no-chart .chart-fallback{{display:block}}
+.no-chart .ch-wrap{{height:auto;min-height:0}}
+.no-chart .ch-wrap canvas{{display:none}}
+.note{{font-size:11px;color:var(--t2);line-height:1.6}}
 
-.guide-box{{margin:0 0 28px;border:1px solid var(--border);border-radius:12px;background:var(--card);overflow:hidden}}
-.guide-box summary{{padding:14px 20px;cursor:pointer;font-size:13px;font-weight:600;
+.guide-box{{margin:0 0 20px;border:1px solid var(--border);border-radius:12px;background:var(--card);overflow:hidden}}
+.guide-box summary{{padding:12px 16px;min-height:44px;display:flex;align-items:center;cursor:pointer;font-size:13px;font-weight:600;
   color:var(--t2);list-style:none;user-select:none}}
 .guide-box summary::-webkit-details-marker{{display:none}}
 .guide-box[open] summary{{border-bottom:1px solid var(--border);color:var(--t1)}}
-.guide-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:1px;background:var(--border)}}
-.gi{{background:var(--bg2);padding:13px 17px;font-size:12px;color:var(--t2);line-height:1.6}}
+.guide-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:1px;background:var(--border)}}
+.fold-body{{padding:12px 14px}}
+.gi{{background:var(--bg2);padding:12px 15px;font-size:12px;color:var(--t2);line-height:1.55}}
 .gi b{{color:var(--t1);display:block;margin-bottom:3px}}
 
-.footer{{text-align:center;padding:32px 0 0;margin-top:16px;border-top:1px solid var(--border);
+#theme-toggle{{position:fixed;top:12px;right:12px;z-index:999;min-width:44px;min-height:44px;background:var(--card);
+  border:1px solid var(--border2);border-radius:8px;padding:8px 12px;cursor:pointer;
+  font-size:16px;line-height:1;color:var(--t2);box-shadow:0 2px 8px rgba(0,0,0,0.12)}}
+.footer{{text-align:center;padding:24px 0 0;margin-top:12px;border-top:1px solid var(--border);
          font-size:11px;color:var(--t3);line-height:1.8}}
 </style>
 </head>
 <body>
-<button id="theme-toggle" onclick="toggleTheme()">◐</button>
+<button id="theme-toggle" onclick="toggleTheme()" aria-label="Alternar tema claro e escuro" title="Alternar tema">◐</button>
 <div class="shell">
   <div class="hdr">
-    <div><h1>BOVA11 <span>Mapa gravitacional</span></h1></div>
-    <div class="meta">Referência: {ref_str}<br>Spot ≈ R$ {spot:.2f}<br>Gerado: {now}</div>
+    <div><h1>BOVA11 <span>Mapa gravitacional</span></h1>
+      <div class="meta">Data-base: {ref_br} · Spot: R$ {spot:.2f}</div></div>
+    <div class="meta"><a href="bova11_max_pain.html">← Max Pain Relevance</a><br>Gerado: {now}</div>
   </div>
-  <div class="nav-strip">{nav}</div>
 
-  <details class="guide-box" open>
-    <summary>📖 Como interpretar — Mapa gravitacional (μOI · μGEX · μDEX)</summary>
+  {warning_html}
+
+  <div class="summary-block">
+    <div class="summary-title">Vencimentos ativos — inventário comum em ordem de data</div>
+    <div class="table-wrap">
+      <table class="summary-table">
+        <thead><tr><th>Vencimento</th><th>Data</th><th>Prazo</th><th>Menor desembolso</th><th>μOI</th><th>μGEX</th><th>μDEX</th><th>GEX líquido</th><th>OI total</th><th>Convergência</th><th>Sentimento</th></tr></thead>
+        <tbody>{rows_html}</tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="summary-block">
+    <div class="summary-title">Foco por vencimento</div>
+    <div class="exp-tabs" role="tablist" aria-label="Selecionar vencimento em foco">{tabs_html}</div>
+  </div>
+
+  <details class="guide-box">
+    <summary>📖 Como ler — centros de massa e convergência descritiva</summary>
     <div class="guide-grid">
-      <div class="gi"><b>μOI — Centro de massa volumétrico</b>
-        Strike onde a maioria do OI está concentrado, ponderado por quantidade de contratos. Âncora de posicionamento geral — indica onde o mercado "estacionou" mais opções, mas não está diretamente ligado ao hedge behavior dos dealers.</div>
-      <div class="gi"><b>μGEX — Centro de gamma (o mais importante)</b>
-        Onde os dealers têm maior exposição a gamma. Como dealers hedgeiam gamma continuamente (vendem quando sobe, compram quando cai em GEX positivo), esse centro cria um ponto de atração forte. É o indicador mais preditivo para movimento de preço intraday.</div>
-      <div class="gi"><b>μDEX — Centro de delta exposure</b>
-        Onde está concentrada a exposição direcional líquida. Indica para qual lado os dealers têm mais exposição de delta e onde precisam hedgear direcionalmente. Sinal direcional de médio prazo.</div>
+      <div class="gi"><b>Preço de menor desembolso (Max Pain)</b>
+        Strike que minimiza a soma dos valores intrínsecos de calls e puts ponderados pelo OI no vencimento. É um nível descritivo, não uma previsão de preço.</div>
+      <div class="gi"><b>μOI — centro de massa do OI</b>
+        Média dos strikes ponderada pelo OI total (call + put) de cada strike. Resume onde o posicionamento em contratos está concentrado.</div>
+      <div class="gi"><b>μGEX — centro de gamma</b>
+        Média dos strikes ponderada pelo módulo do GEX líquido por strike. Mostra onde a exposição de gamma observada é mais densa.</div>
+      <div class="gi"><b>μDEX — centro de delta</b>
+        Média dos strikes ponderada pelo módulo do DEX líquido por strike. Mostra onde a exposição direcional observada se concentra.</div>
       <div class="gi"><b>Convergência entre centros</b>
-        Quando MP, μOI e μGEX estão próximos (spread &lt; R$2), existe um campo gravitacional forte — múltiplas forças apontam para o mesmo ponto. Score ≥ 75% = zona de pinning muito robusta. Score &lt; 25% = centros divergentes, mercado sem âncora clara.</div>
+        Índice heurístico de 0 a 100 pontos baseado no spread entre MP, μOI, μGEX e μDEX. Não é probabilidade nem garantia de pinning. Toque nos centros do mapa para ver cada ponderação.</div>
       <div class="gi"><b>GEX Flip</b>
-        Spot simulado onde GEX(S) modelado muda de sinal, com IV e OI completos. Havendo várias raízes, mostra a mais próxima do spot atual; o sinal em cada intervalo depende do perfil. As barras por strike mostram exposição estática e não definem o flip.</div>
-      <div class="gi"><b>Sentimento composto</b>
-        Calculado a partir de Skewness + PCR + posição relativa de μCalls vs μPuts + sinal do Net DEX. Bearish: mais puts OTM pesadas (hedge de queda). Bullish: mais calls OTM (posicionamento para alta). Neutro: forças equilibradas.</div>
-      <div class="gi"><b>Coerência das forças</b>
-        Se o sentimento (bull/bear) aponta na mesma direção do max pain, as forças estão alinhadas — sinal mais confiável. Se opostas, há tensão entre o posicionamento direcional e a gravidade de pinning: o resultado é mais incerto.</div>
+        Raiz de GEX(S) modelado mais próxima do spot, calculada com IV e OI completos. Havendo várias raízes, todas são listadas; o perfil depende da cobertura de IV.</div>
+      <div class="gi"><b>Sentimento e coerência</b>
+        Composto descritivo de skew, PCR, posição de μCalls/μPuts e sinal do DEX líquido. Alinhamento ou oposição ao Max Pain descreve o posicionamento observado, sem indicar direção futura.</div>
     </div>
   </details>
 
   {cards}
+
   <div class="footer">
     BOVA11 Mapa Gravitacional — MP · μOI · μGEX · μDEX · Convergência · Sentimento<br>
-    Não constitui recomendação de investimento.
+    Índice de convergência heurístico em pontos; não é probabilidade nem constitui recomendação de investimento.
   </div>
 </div>
 <script>
-Chart.defaults.color='#9C9A91';
-Chart.defaults.borderColor='rgba(0,0,0,0.06)';
-Chart.defaults.font.family="'Instrument Sans',sans-serif";
-Chart.defaults.font.size=10;
+(function() {{
+  const tabs = Array.from(document.querySelectorAll('[data-exp-tab]'));
+  const panels = Array.from(document.querySelectorAll('[data-exp-panel]'));
+
+  function activate(idx, focusTab) {{
+    if (!panels.length) return;
+    idx = Math.max(0, Math.min(panels.length - 1, idx));
+    panels.forEach((panel, i) => {{
+      const on = i === idx;
+      panel.hidden = !on;
+      panel.classList.toggle('is-active', on);
+    }});
+    tabs.forEach((tab, i) => {{
+      const on = i === idx;
+      tab.classList.toggle('is-active', on);
+      tab.setAttribute('aria-selected', on ? 'true' : 'false');
+      tab.tabIndex = on ? 0 : -1;
+      if (on && focusTab) tab.focus();
+    }});
+    if (window.__gravInit && window.__gravInit[idx]) window.__gravInit[idx]();
+    if (!window.Chart) document.documentElement.classList.add('no-chart');
+    window.requestAnimationFrame(() => {{
+      const charts = (window.__gravCharts || {{}})[idx];
+      if (charts) Object.values(charts).forEach(chart => {{ try {{ chart.resize(); }} catch (e) {{}} }});
+    }});
+  }}
+
+  tabs.forEach((tab, i) => {{
+    tab.addEventListener('click', () => activate(i, false));
+    tab.addEventListener('keydown', ev => {{
+      if (ev.key === 'ArrowRight') {{ ev.preventDefault(); activate((i + 1) % tabs.length, true); }}
+      else if (ev.key === 'ArrowLeft') {{ ev.preventDefault(); activate((i - 1 + tabs.length) % tabs.length, true); }}
+      else if (ev.key === 'Home') {{ ev.preventDefault(); activate(0, true); }}
+      else if (ev.key === 'End') {{ ev.preventDefault(); activate(tabs.length - 1, true); }}
+    }});
+  }});
+
+  document.addEventListener('click', ev => {{
+    const btn = ev.target.closest('[data-center-detail]');
+    if (!btn) return;
+    const panel = btn.closest('[data-exp-panel]');
+    const box = panel ? panel.querySelector('.center-detail') : null;
+    if (box) box.textContent = btn.getAttribute('data-center-detail') || '';
+  }});
+
+  if (!window.Chart) document.documentElement.classList.add('no-chart');
+  if (window.Chart) {{
+    Chart.defaults.color = 'var(--t3)';
+    Chart.defaults.borderColor = 'rgba(128,128,128,0.12)';
+    Chart.defaults.font.family = "'Instrument Sans',sans-serif";
+    Chart.defaults.font.size = 10;
+  }}
+  activate(0, false);
+}})();
 </script>
 </body>
 </html>"""
@@ -1014,7 +1187,6 @@ def main():
 
     data_dir = Path(args.data_dir)
     ref = datetime.strptime(args.ref_date, "%Y-%m-%d").date()
-    # Converte '2026-03-24' → '24mar' para localizar os CSVs
     meses_abbr = {1:"jan",2:"fev",3:"mar",4:"abr",5:"mai",6:"jun",
                   7:"jul",8:"ago",9:"set",10:"out",11:"nov",12:"dez"}
     ref_tag = args.ref_tag if args.ref_tag else f"{ref.day}{meses_abbr[ref.month]}"

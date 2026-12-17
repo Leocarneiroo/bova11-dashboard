@@ -4,42 +4,71 @@
 Monta a tabela de features por sessão (uma linha por pregão) a partir de:
 
   - data/  (cadeias de opções B3: IV, gregas, OI, volume, bid/ask)
-  - history/bova11_skew_history.json  (skew da faixa, para conferência)
   - fechamentos do BOVA11 (yfinance, cache em CSV)
 
-Saída: history/bova11_features_2026.csv
+A leitura da cadeia passa pelo leitor unificado em bova11_ingest.py:
+família/identidade/duplicatas/volume/liquidez/cobertura são resolvidos por
+contrato; ausências permanecem None e não viram zero.
+
+Saída: arquivo versionado (por padrão history/bova11_features_<ano>_v2.csv),
+nunca sobrescrevendo o cache legado history/bova11_features_2026.csv.
 
 Uso:
-  python3 scripts/bova11_feature_build.py --rebuild
-  python3 scripts/bova11_feature_build.py            # usa o cache, se existir
+  python3 scripts/bova11_feature_build.py
+  python3 scripts/bova11_feature_build.py --output /caminho/base.csv
 """
 
 import argparse
+import csv
 import datetime as dt
+import hashlib
 import json
+import math
 import os
-import re
 import sys
-from statistics import median
 
 _BASEDIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.join(_BASEDIR, '..')
 sys.path.insert(0, _BASEDIR)
 
 from bova11_shared import (  # noqa: E402
-    parse_b3_close_csv, parse_br_number, calc_gex_components,
-    calc_dex_components, calc_vex_components, calc_tex_components,
+    calc_gex_components,
+    calc_dex_components,
+    calc_vex_components,
+    calc_tex_components,
+    expiry_label_to_iso_nearest,
+    tag_to_iso_nearest,
 )
-from bova11_skew_history import is_primary_fechamento_file, extract_date_from_filename  # noqa: E402
+from bova11_expiry_family import finite_number  # noqa: E402
+from bova11_ingest import (  # noqa: E402
+    MAX_REL_SPREAD,
+    ingest_session,
+)
+from bova11_skew_history import (  # noqa: E402
+    extract_date_from_filename,
+    is_primary_fechamento_file,
+)
 
 DATA_DIR = os.path.join(_ROOT, 'data')
 OUT = os.path.join(_ROOT, 'history', 'bova11_features_2026.csv')
 PRICES = '/tmp/bova11_daily.csv'
+FEATURE_VERSION = 'frente01_v2'
 
 MESES = {'jan': 1, 'fev': 2, 'mar': 3, 'abr': 4, 'mai': 5, 'jun': 6,
          'jul': 7, 'ago': 8, 'set': 9, 'out': 10, 'nov': 11, 'dez': 12}
 MESES_NOME = {1: 'jan', 2: 'fev', 3: 'mar', 4: 'abr', 5: 'mai', 6: 'jun',
               7: 'jul', 8: 'ago', 9: 'set', 10: 'out', 11: 'nov', 12: 'dez'}
+
+
+def _finite(value):
+    return finite_number(value)
+
+
+def _known_nonneg(value):
+    number = finite_number(value)
+    if number is None or number < 0:
+        return None
+    return number
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -54,37 +83,85 @@ def load_prices(path):
     return df.dropna(subset=['Close'])
 
 
+def _rsi_14(close, i):
+    """RSI simples de 14 variações: alta pura 100, queda pura 0, flat 50."""
+    if i < 14:
+        return None
+    window = close.iloc[i - 14:i + 1]
+    changes = window.diff().dropna()
+    if len(changes) < 14:
+        return None
+    up = float(changes.clip(lower=0).mean())
+    dn = float((-changes.clip(upper=0)).mean())
+    if up == 0.0 and dn == 0.0:
+        return 50.0
+    if dn == 0.0:
+        return 100.0
+    if up == 0.0:
+        return 0.0
+    return float(100.0 - 100.0 / (1.0 + up / dn))
+
+
 def price_features(df, i):
     """Features de preço do dia na posição i (sem olhar o futuro)."""
     close = df['Close']
     ret = close.pct_change()
     out = {'spot': float(close.iloc[i])}
-    out['ret_1d'] = float(ret.iloc[i]) if i > 0 else 0.0
+    if i > 0:
+        prev = _finite(close.iloc[i - 1])
+        cur_ret = _finite(ret.iloc[i])
+        out['ret_1d'] = cur_ret if prev else None
+    else:
+        out['ret_1d'] = None
     for n in (5, 20):
         if i >= n:
-            out['ret_%dd' % n] = float(close.iloc[i] / close.iloc[i - n] - 1)
-            out['rv_%dd' % n] = float(ret.iloc[i - n + 1:i + 1].std() * (252 ** 0.5))
-            out['dist_ma%d' % n] = float(close.iloc[i] / close.iloc[i - n + 1:i + 1].mean() - 1)
+            now = _finite(close.iloc[i])
+            before = _finite(close.iloc[i - n])
+            window_close = close.iloc[i - n + 1:i + 1]
+            window_ret = ret.iloc[i - n + 1:i + 1]
+            if now is not None and before:
+                out['ret_%dd' % n] = float(now / before - 1)
+            else:
+                out['ret_%dd' % n] = None
+            std = _finite(window_ret.std())
+            out['rv_%dd' % n] = (
+                float(std * (252 ** 0.5)) if std is not None else None
+            )
+            ma = _finite(window_close.mean())
+            out['dist_ma%d' % n] = (
+                float(now / ma - 1) if now is not None and ma else None
+            )
         else:
             out['ret_%dd' % n] = None
             out['rv_%dd' % n] = None
             out['dist_ma%d' % n] = None
 
-    if i >= 14:
-        chg = close.diff()
-        up = chg.clip(lower=0).rolling(14).mean().iloc[i]
-        dn = (-chg.clip(upper=0)).rolling(14).mean().iloc[i]
-        out['rsi_14'] = float(100 - 100 / (1 + up / dn)) if dn else 50.0
-    else:
-        out['rsi_14'] = None
+    out['rsi_14'] = _rsi_14(close, i)
 
-    out['gap'] = float(df['Open'].iloc[i] / close.iloc[i - 1] - 1) if i > 0 else 0.0
-    out['range_intraday'] = float((df['High'].iloc[i] - df['Low'].iloc[i]) / close.iloc[i - 1]) if i > 0 else 0.0
+    if i > 0:
+        prev = _finite(close.iloc[i - 1])
+        open_val = _finite(df['Open'].iloc[i])
+        high = _finite(df['High'].iloc[i])
+        low = _finite(df['Low'].iloc[i])
+        out['gap'] = (
+            float(open_val / prev - 1) if prev and open_val is not None else None
+        )
+        out['range_intraday'] = (
+            float((high - low) / prev)
+            if prev and high is not None and low is not None
+            else None
+        )
+    else:
+        out['gap'] = None
+        out['range_intraday'] = None
     out['vol_ratio'] = None
     if i >= 20:
         v = df['Volume']
-        base = v.iloc[i - 20:i].mean()
-        out['vol_ratio'] = float(v.iloc[i] / base) if base else None
+        base = _finite(v.iloc[i - 20:i].mean())
+        current = _finite(v.iloc[i])
+        out['vol_ratio'] = (
+            float(current / base) if base and current is not None else None
+        )
     return out
 
 
@@ -93,38 +170,35 @@ def price_features(df, i):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def expiry_date(label, session):
-    m = re.match(r'(\d{1,2})\s+([a-z]{3})', label.strip().lower())
-    if not m or m.group(2) not in MESES:
-        return None
-    d = dt.date(session.year, MESES[m.group(2)], int(m.group(1)))
-    if d < session:
-        d = dt.date(session.year + 1, d.month, d.day)
-    return d
+    iso = expiry_label_to_iso_nearest(label, session)
+    return dt.date.fromisoformat(iso) if iso else None
 
 
-def read_volume(path):
-    """{strike: (call_vol, put_vol)} do arquivo Volume."""
-    out = {}
-    try:
-        with open(path, encoding='latin-1') as f:
-            lines = f.readlines()
-    except OSError:
-        return out
-    for line in lines[1:]:
-        cols = line.strip().replace('\r', '').split(';')
-        if len(cols) < 10:
-            continue
-        strike = parse_br_number(cols[5], none_on_blank=True)
-        if strike is None:
-            continue
-        out[strike] = (parse_br_number(cols[1], none_on_blank=True),
-                       parse_br_number(cols[9], none_on_blank=True))
-    return out
+def reliable_iv_value(record, side):
+    """IV apenas quando a perna tem liquidez/qualidade; None caso contrário."""
+    flag_key = f'{side}_iv_reliable'
+    if flag_key in record:
+        if not record.get(flag_key):
+            return None
+        iv = _finite(record.get(f'{side}_iv'))
+        return iv if iv is not None and iv > 0 else None
+    # Registros legados sem flags explícitas: não inventar filtro.
+    iv = _finite(record.get(f'{side}_iv'))
+    return iv if iv is not None and iv > 0 else None
 
 
 def max_pain(records):
-    """Strike que minimiza a dor total dos compradores (call+put, por OI)."""
-    pts = [(r['strike'], r.get('call_oi') or 0.0, r.get('put_oi') or 0.0) for r in records]
+    """Strike que minimiza dor total; OI desconhecido torna o cálculo indisponível."""
+    pts = []
+    for r in records:
+        coi = _known_nonneg(r.get('call_oi'))
+        poi = _known_nonneg(r.get('put_oi'))
+        if coi is None or poi is None:
+            return None
+        strike = _finite(r.get('strike'))
+        if strike is None or strike <= 0:
+            return None
+        pts.append((strike, coi, poi))
     pts = [p for p in pts if p[1] or p[2]]
     if not pts:
         return None
@@ -143,9 +217,14 @@ def max_pain(records):
 
 
 def atm_iv(records, spot):
-    """(call_atm, put_atm) por interpolação linear no strike do spot."""
+    """(call_atm, put_atm) por interpolação linear usando só IVs confiáveis."""
     def interp(side):
-        pts = sorted((r['strike'], r[side]) for r in records if r.get(side) is not None)
+        pts = sorted(
+            (r['strike'], value)
+            for r in records
+            if (value := reliable_iv_value(r, side)) is not None
+            and _finite(r.get('strike')) is not None
+        )
         if not pts:
             return None
         for k, v in pts:
@@ -156,15 +235,23 @@ def atm_iv(records, spot):
         if lo and hi:
             (k0, v0), (k1, v1) = lo[-1], hi[0]
             return v0 + (v1 - v0) * (spot - k0) / (k1 - k0) if k1 > k0 else v0
-        k, v = min(pts, key=lambda p: abs(p[0] - spot))
-        return v if abs(k - spot) / spot <= 0.06 else None
+        # Sem strikes confiáveis dos dois lados do spot não há IV pareada.
+        return None
 
-    return interp('call_iv'), interp('put_iv')
+    return interp('call'), interp('put')
 
 
 def range_iv(records, lo, hi):
-    calls = [r['call_iv'] for r in records if r.get('call_iv') is not None and lo <= r['strike'] <= hi]
-    puts = [r['put_iv'] for r in records if r.get('put_iv') is not None and lo <= r['strike'] <= hi]
+    calls = [
+        value for r in records
+        if lo <= (_finite(r.get('strike')) or -1) <= hi
+        and (value := reliable_iv_value(r, 'call')) is not None
+    ]
+    puts = [
+        value for r in records
+        if lo <= (_finite(r.get('strike')) or -1) <= hi
+        and (value := reliable_iv_value(r, 'put')) is not None
+    ]
     c = sum(calls) / len(calls) if calls else None
     p = sum(puts) / len(puts) if puts else None
     return c, p
@@ -179,125 +266,336 @@ RANGES = [
 ]
 
 
-def build_session(session, fnames, spot):
-    f = {'date': session.isoformat()}
-    agg = {'gex': 0.0, 'dex': 0.0, 'vex': 0.0, 'tex': 0.0,
-           'oi_call': 0.0, 'oi_put': 0.0, 'vol_call': 0.0, 'vol_put': 0.0,
-           'iv_c': [], 'iv_p': [], 'trades': 0.0}
-    front = None
-    front_T = None
+def _leg_totals(records, call_key, put_key):
+    call_values = [_known_nonneg(r.get(call_key)) for r in records]
+    put_values = [_known_nonneg(r.get(put_key)) for r in records]
+    call_complete = bool(records) and all(v is not None for v in call_values)
+    put_complete = bool(records) and all(v is not None for v in put_values)
+    call_vals = [v for v in call_values if v is not None]
+    put_vals = [v for v in put_values if v is not None]
+    call_partial = sum(call_vals) if call_vals else None
+    put_partial = sum(put_vals) if put_vals else None
+    partials = [v for v in (call_partial, put_partial) if v is not None]
+    total_partial = sum(partials) if partials else None
+    return {
+        'call': call_partial if call_complete else None,
+        'put': put_partial if put_complete else None,
+        'call_partial': call_partial,
+        'put_partial': put_partial,
+        'total': (
+            call_partial + put_partial
+            if call_complete and put_complete else None
+        ),
+        'total_partial': total_partial,
+        'complete': call_complete and put_complete,
+    }
+
+
+def _side_contribution(record, side, metric, spot):
+    oi = _known_nonneg(record.get(f'{side}_oi'))
+    if oi is None:
+        return None
+    if oi == 0:
+        return 0.0
+    if metric == 'gex':
+        gamma = _finite(record.get(f'{side}_gamma'))
+        if gamma is None or gamma < 0:
+            return None
+        if side == 'call':
+            return calc_gex_components(gamma, None, oi, 0, spot)[0]
+        return calc_gex_components(None, gamma, 0, oi, spot)[1]
+    if metric == 'dex':
+        delta = _finite(record.get(f'{side}_delta'))
+        if delta is None:
+            return None
+        if side == 'call':
+            return calc_dex_components(delta, None, oi, 0, spot)[0]
+        return calc_dex_components(None, delta, 0, oi, spot)[1]
+    if metric == 'vex':
+        vega = _finite(record.get(f'{side}_vega'))
+        if vega is None:
+            return None
+        if side == 'call':
+            return calc_vex_components(vega, None, oi, 0)[0]
+        return calc_vex_components(None, vega, 0, oi)[1]
+    if metric == 'tex':
+        theta = _finite(record.get(f'{side}_theta'))
+        if theta is None:
+            return None
+        if side == 'call':
+            return calc_tex_components(theta, None, oi, 0)[0]
+        return calc_tex_components(None, theta, 0, oi)[1]
+    raise ValueError(f'métrica desconhecida: {metric}')
+
+
+def exposure_metrics(records, spot, metric):
+    """Retorna net completo (ou None), parcial rotulado e cobertura por OI."""
+    if not records:
+        return {'net': None, 'partial': None, 'coverage': None}
+    oi_known_all = True
+    complete = True
+    observed_oi = 0.0
+    covered_oi = 0.0
+    partial = 0.0
+    has_contribution = False
+    for record in records:
+        for side in ('call', 'put'):
+            raw_oi = record.get(f'{side}_oi')
+            oi = _known_nonneg(raw_oi)
+            if oi is None:
+                oi_known_all = False
+                complete = False
+                continue
+            observed_oi += oi
+            contribution = _side_contribution(record, side, metric, spot)
+            if contribution is None:
+                complete = False
+            else:
+                covered_oi += oi
+                partial += contribution
+                has_contribution = True
+    if not oi_known_all:
+        coverage = 0.0
+    elif observed_oi > 0:
+        coverage = covered_oi / observed_oi
+    else:
+        coverage = 1.0 if complete else 0.0
+    partial_value = partial if has_contribution else None
+    return {
+        'net': partial_value if complete else None,
+        'partial': partial_value,
+        'coverage': coverage,
+    }
+
+
+def _leg_coverage(records, predicate):
+    legs = 0
+    hits = 0
+    for record in records:
+        for side in ('call', 'put'):
+            legs += 1
+            if predicate(record, side):
+                hits += 1
+    return hits / legs if legs else None
+
+
+def _iv_coverage(records):
+    if not records:
+        return None
+    all_oi_known = True
+    observed_oi = 0.0
+    covered_oi = 0.0
+    legs = 0
+    valid_legs = 0
+    for record in records:
+        for side in ('call', 'put'):
+            legs += 1
+            oi = _known_nonneg(record.get(f'{side}_oi'))
+            if oi is None:
+                all_oi_known = False
+                continue
+            observed_oi += oi
+            if reliable_iv_value(record, side) is not None:
+                covered_oi += oi
+                valid_legs += 1
+    if not all_oi_known:
+        return 0.0
+    if observed_oi > 0:
+        return covered_oi / observed_oi
+    return valid_legs / legs if legs else None
+
+
+def _spread_median(records):
+    from statistics import median as _median
+
+    values = []
+    for record in records:
+        for side in ('call', 'put'):
+            if not record.get(f'{side}_quote_valid'):
+                continue
+            value = _finite(record.get(f'{side}_spread_rel'))
+            if value is not None:
+                values.append(value)
+    return float(_median(values)) if values else None
+
+
+def build_session(session, fnames, spot, data_dir=None, max_rel_spread=None):
+    session_date = session.date() if isinstance(session, dt.datetime) else session
+    spot = float(spot)
+    use_data_dir = data_dir or DATA_DIR
+    ingested = ingest_session(
+        session_date,
+        fnames,
+        data_dir=use_data_dir,
+        max_rel_spread=MAX_REL_SPREAD if max_rel_spread is None else max_rel_spread,
+    )
+    diagnostics = ingested['diagnostics']
     per_expiry = []
+    iv_calls = []
+    iv_puts = []
 
-    for fname in sorted(fnames):
-        label = fname.split('venc ', 1)[-1].split(' fechamento', 1)[0].strip()
-        exp = expiry_date(label, session)
-        if exp is None:
+    for entry in ingested['expiries']:
+        records = entry['records']
+        if not records:
             continue
-        T = (exp - session).days / 365.0
-        if T <= 0:
-            continue
-
-        path = os.path.join(DATA_DIR, fname)
-        records = parse_b3_close_csv(path, ref_date=session.isoformat())
-        if len(records) < 2:
-            continue
-        vol_path = path.replace(').csv', ' Volume).csv')
-        vols = read_volume(vol_path) if os.path.exists(vol_path) else {}
-
-        sp = {'gex': 0.0, 'dex': 0.0, 'vex': 0.0, 'tex': 0.0,
-              'oi_call': 0.0, 'oi_put': 0.0, 'vol_call': 0.0, 'vol_put': 0.0}
-        for r in records:
-            coi = r.get('call_oi') or 0.0
-            poi = r.get('put_oi') or 0.0
-            cv, pv = vols.get(r['strike'], (0.0, 0.0))
-            sp['oi_call'] += coi
-            sp['oi_put'] += poi
-            sp['vol_call'] += cv or 0.0
-            sp['vol_put'] += pv or 0.0
-            g = calc_gex_components(r.get('call_gamma'), r.get('put_gamma'), coi, poi, spot)
-            d = calc_dex_components(r.get('call_delta'), r.get('put_delta'), coi, poi, spot)
-            v = calc_vex_components(r.get('call_vega'), r.get('put_vega'), coi, poi)
-            t = calc_tex_components(r.get('call_theta'), r.get('put_theta'), coi, poi)
-            sp['gex'] += g[2]
-            sp['dex'] += d[2]
-            sp['vex'] += v[2]
-            sp['tex'] += t[2]
-
+        oi_totals = _leg_totals(records, 'call_oi', 'put_oi')
+        vol_totals = _leg_totals(records, 'call_volume', 'put_volume')
+        exposures = {
+            metric: exposure_metrics(records, spot, metric)
+            for metric in ('gex', 'dex', 'vex', 'tex')
+        }
         mp = max_pain(records)
         ca, pa = atm_iv(records, spot)
-        per_expiry.append({'label': label, 'T': T, 'mp': mp, 'call_atm': ca,
-                           'put_atm': pa, 'spot_gex': sp['gex'], 'records': records,
-                           'oi': sp['oi_call'] + sp['oi_put']})
-
-        for k in agg:
-            if k in sp:
-                agg[k] += sp[k]
-        if front is None or T < front_T:
-            front, front_T = {'label': label, 'T': T, 'mp': mp, 'call_atm': ca,
-                              'put_atm': pa, 'gex': sp['gex'],
-                              'oi': sp['oi_call'] + sp['oi_put']}, T
-        for r in records:
-            if r.get('call_iv') is not None:
-                agg['iv_c'].append(r['call_iv'])
-            if r.get('put_iv') is not None:
-                agg['iv_p'].append(r['put_iv'])
+        per_expiry.append({
+            'label': entry['label'],
+            'exp_date': entry['exp_date'],
+            'exp_type': entry['exp_type'],
+            'T': entry['T'],
+            'mp': mp,
+            'call_atm': ca,
+            'put_atm': pa,
+            'spot_gex': exposures['gex']['net'],
+            'records': records,
+            'oi_total': oi_totals['total'],
+            'oi_total_partial': oi_totals['total_partial'],
+            'oi_call': oi_totals['call'],
+            'oi_put': oi_totals['put'],
+            'gex': exposures['gex']['net'],
+            'dex': exposures['dex']['net'],
+            'vex': exposures['vex']['net'],
+            'tex': exposures['tex']['net'],
+            'exposures': exposures,
+            'vol_total': vol_totals['total'],
+            'vol_total_partial': vol_totals['total_partial'],
+        })
+        for record in records:
+            for side, target in (('call', iv_calls), ('put', iv_puts)):
+                value = reliable_iv_value(record, side)
+                if value is not None:
+                    target.append(value)
 
     if not per_expiry:
         return None
 
-    f['gex'] = agg['gex']
-    f['dex'] = agg['dex']
-    f['vex'] = agg['vex']
-    f['tex'] = agg['tex']
-    f['oi_total'] = agg['oi_call'] + agg['oi_put']
-    f['pcr_oi'] = agg['oi_put'] / agg['oi_call'] if agg['oi_call'] else None
-    f['vol_total'] = agg['vol_call'] + agg['vol_put']
-    f['pcr_vol'] = agg['vol_put'] / agg['vol_call'] if agg['vol_call'] else None
-    f['iv_mean'] = sum(agg['iv_c'] + agg['iv_p']) / len(agg['iv_c'] + agg['iv_p']) if agg['iv_c'] or agg['iv_p'] else None
+    all_rows = [r for e in per_expiry for r in e['records']]
+    oi_totals = _leg_totals(all_rows, 'call_oi', 'put_oi')
+    vol_totals = _leg_totals(all_rows, 'call_volume', 'put_volume')
+    exposures = {
+        metric: exposure_metrics(all_rows, spot, metric)
+        for metric in ('gex', 'dex', 'vex', 'tex')
+    }
+
+    legs = len(all_rows) * 2
+    known_oi_legs = sum(
+        1 for r in all_rows for side in ('call', 'put')
+        if _known_nonneg(r.get(f'{side}_oi')) is not None
+    )
+    known_vol_legs = sum(
+        1 for r in all_rows for side in ('call', 'put')
+        if _known_nonneg(r.get(f'{side}_volume')) is not None
+    )
+
+    f = {'date': session_date.isoformat()}
+    for metric in ('gex', 'dex', 'vex', 'tex'):
+        f[metric] = exposures[metric]['net']
+        f[f'{metric}_partial'] = exposures[metric]['partial']
+        f[f'{metric}_coverage'] = exposures[metric]['coverage']
+    f['oi_call'] = oi_totals['call']
+    f['oi_put'] = oi_totals['put']
+    f['oi_total'] = oi_totals['total']
+    f['oi_total_partial'] = oi_totals['total_partial']
+    f['oi_coverage'] = known_oi_legs / legs if legs else None
+    f['oi_complete'] = bool(oi_totals['complete'])
+    f['pcr_oi'] = (
+        oi_totals['put'] / oi_totals['call']
+        if oi_totals['complete'] and oi_totals['call'] else None
+    )
+    f['vol_call'] = vol_totals['call']
+    f['vol_put'] = vol_totals['put']
+    f['vol_total'] = vol_totals['total']
+    f['vol_total_partial'] = vol_totals['total_partial']
+    f['vol_coverage'] = known_vol_legs / legs if legs else None
+    f['vol_complete'] = bool(vol_totals['complete'])
+    f['pcr_vol'] = (
+        vol_totals['put'] / vol_totals['call']
+        if vol_totals['complete'] and vol_totals['call'] else None
+    )
+    iv_all = iv_calls + iv_puts
+    f['iv_mean'] = sum(iv_all) / len(iv_all) if iv_all else None
     f['n_exp'] = len(per_expiry)
+    f['n_rows'] = len(all_rows)
+    f['n_legs'] = legs
+    f['duplicates_removed'] = diagnostics.get('duplicates_removed', 0)
+    f['duplicate_conflicts'] = diagnostics.get('duplicate_conflicts', 0)
+    f['records_rejected'] = diagnostics.get('rows_rejected', 0)
+    f['files_rejected'] = diagnostics.get('files_rejected', 0)
 
     # frente
+    front = min(per_expiry, key=lambda e: e['T'])
     f['front_T'] = front['T']
     f['front_gex'] = front['gex']
-    f['front_oi'] = front['oi']
+    f['front_gex_coverage'] = front['exposures']['gex']['coverage']
+    f['front_oi'] = front['oi_total']
     f['front_call_atm'] = front['call_atm']
     f['front_put_atm'] = front['put_atm']
-    f['front_skew'] = (front['put_atm'] - front['call_atm']
-                       if front['call_atm'] is not None and front['put_atm'] is not None else None)
-    f['front_iv'] = ((front['call_atm'] + front['put_atm']) / 2
-                     if front['call_atm'] is not None and front['put_atm'] is not None else None)
+    f['front_skew'] = (
+        front['put_atm'] - front['call_atm']
+        if front['call_atm'] is not None and front['put_atm'] is not None else None
+    )
+    f['front_iv'] = (
+        (front['call_atm'] + front['put_atm']) / 2
+        if front['call_atm'] is not None and front['put_atm'] is not None else None
+    )
     f['front_mp'] = front['mp']
-    f['front_dist_mp'] = (spot - front['mp']) / spot if front['mp'] else None
+    f['front_dist_mp'] = (
+        (spot - front['mp']) / spot
+        if front['mp'] is not None and spot else None
+    )
 
     # term structure: frente vs vencimento mais longo
-    longs = [e for e in per_expiry if e['call_atm'] is not None and e['put_atm'] is not None]
+    longs = [
+        e for e in per_expiry
+        if e['call_atm'] is not None and e['put_atm'] is not None
+    ]
     if len(longs) >= 2:
         a = min(longs, key=lambda e: e['T'])
         b = max(longs, key=lambda e: e['T'])
-        f['term_slope'] = ((a['call_atm'] + a['put_atm']) / 2 - (b['call_atm'] + b['put_atm']) / 2)
+        f['term_slope'] = (
+            (a['call_atm'] + a['put_atm']) / 2
+            - (b['call_atm'] + b['put_atm']) / 2
+        )
     else:
         f['term_slope'] = None
 
     # max pain agregado (todos os vencimentos)
-    all_rows = [r for e in per_expiry for r in e['records']]
     mp = max_pain(all_rows)
     f['max_pain'] = mp
-    f['dist_mp'] = (spot - mp) / spot if mp else None
+    f['dist_mp'] = (spot - mp) / spot if mp is not None and spot else None
 
-    # strike com maior OI
-    tot = {}
-    for r in all_rows:
-        tot[r['strike']] = tot.get(r['strike'], 0.0) + (r.get('call_oi') or 0.0) + (r.get('put_oi') or 0.0)
-    if tot:
-        top = max(tot, key=tot.get)
-        f['top_oi_strike'] = top
-        f['dist_top_oi'] = (spot - top) / spot
+    # strike com maior OI (só quando todo o OI é conhecido)
+    all_oi_known = bool(all_rows) and all(
+        _known_nonneg(r.get(f'{side}_oi')) is not None
+        for r in all_rows for side in ('call', 'put')
+    )
+    if all_oi_known:
+        tot = {}
+        for r in all_rows:
+            strike = r.get('strike')
+            tot[strike] = tot.get(strike, 0.0) + (
+                _known_nonneg(r.get('call_oi')) or 0.0
+            ) + (_known_nonneg(r.get('put_oi')) or 0.0)
         total = sum(tot.values())
-        f['oi_concentration'] = tot[top] / total if total else None
+        if total > 0:
+            top = max(tot, key=tot.get)
+            f['top_oi_strike'] = top
+            f['dist_top_oi'] = (spot - top) / spot
+            f['oi_concentration'] = tot[top] / total
+        else:
+            f['top_oi_strike'] = f['dist_top_oi'] = f['oi_concentration'] = None
     else:
         f['top_oi_strike'] = f['dist_top_oi'] = f['oi_concentration'] = None
 
-    # IV por range
+    # IV por range (só pontos confiáveis)
     for name, fn in RANGES:
         if fn is None:
             continue
@@ -315,8 +613,10 @@ def build_session(session, fnames, spot):
         f['skew_%s' % name] = (pm - cm) if cm is not None and pm is not None else None
 
     # ATM simples (média entre vencimentos)
-    atms = [(e['call_atm'], e['put_atm']) for e in per_expiry
-            if e['call_atm'] is not None and e['put_atm'] is not None]
+    atms = [
+        (e['call_atm'], e['put_atm']) for e in per_expiry
+        if e['call_atm'] is not None and e['put_atm'] is not None
+    ]
     if atms:
         f['iv_atm'] = sum(c + p for c, p in atms) / (2 * len(atms))
         f['skew_atm'] = sum(p - c for c, p in atms) / len(atms)
@@ -331,24 +631,60 @@ def build_session(session, fnames, spot):
             continue
         pos = min(range(len(recs)), key=lambda i: abs(recs[i]['strike'] - spot))
         win = recs[max(0, pos - 2):pos + 3]
-        cs = [r['call_iv'] for r in win if r.get('call_iv') is not None]
-        ps = [r['put_iv'] for r in win if r.get('put_iv') is not None]
+        cs = [
+            value for r in win
+            if (value := reliable_iv_value(r, 'call')) is not None
+        ]
+        ps = [
+            value for r in win
+            if (value := reliable_iv_value(r, 'put')) is not None
+        ]
         if cs and ps:
             skews2.append(sum(ps) / len(ps) - sum(cs) / len(cs))
     f['skew_atm_2'] = sum(skews2) / len(skews2) if skews2 else None
 
-    # spread médio no ATM (call+put)
+    # liquidez / spread e cobertura
     spreads = []
+    spreads_rel = []
     for e in per_expiry:
         recs = sorted(e['records'], key=lambda r: r['strike'])
         if not recs:
             continue
         r = min(recs, key=lambda x: abs(x['strike'] - spot))
         for side in ('call', 'put'):
-            bid, ask = r.get(side + '_bid'), r.get(side + '_ask')
-            if bid and ask and ask > 0:
-                spreads.append((ask - bid) / ask)
+            if not r.get(f'{side}_quote_valid'):
+                continue
+            bid = _finite(r.get(f'{side}_bid'))
+            over_ask = _finite(r.get(f'{side}_spread_over_ask'))
+            rel = _finite(r.get(f'{side}_spread_rel'))
+            if bid is not None and bid > 0 and over_ask is not None:
+                spreads.append(over_ask)
+            if rel is not None:
+                spreads_rel.append(rel)
     f['spread_atm'] = sum(spreads) / len(spreads) if spreads else None
+    f['spread_atm_rel'] = (
+        sum(spreads_rel) / len(spreads_rel) if spreads_rel else None
+    )
+    f['spread_median'] = _spread_median(all_rows)
+    f['quote_coverage'] = _leg_coverage(
+        all_rows, lambda r, s: bool(r.get(f'{s}_quote_valid'))
+    )
+    f['liquidity_coverage'] = _leg_coverage(
+        all_rows, lambda r, s: bool(r.get(f'{s}_liquid'))
+    )
+    f['iv_coverage'] = _iv_coverage(all_rows)
+    f['price_age_coverage'] = _leg_coverage(
+        all_rows, lambda r, s: _finite(r.get(f'{s}_price_age_days')) is not None
+    )
+    f['xlsx_origin_coverage'] = _leg_coverage(
+        all_rows, lambda r, s: r.get(f'{s}_price_origin') == 'XLSX'
+    )
+    ages = [
+        _finite(r.get(f'{side}_price_age_days'))
+        for r in all_rows for side in ('call', 'put')
+        if _finite(r.get(f'{side}_price_age_days')) is not None
+    ]
+    f['price_age_max_days'] = max(ages) if ages else None
 
     return f
 
@@ -357,19 +693,62 @@ def build_session(session, fnames, spot):
 # MAIN
 # ─────────────────────────────────────────────────────────────────────────────
 
-def build():
-    import csv
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    try:
+        with open(path, 'rb') as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
 
-    prices = load_prices(PRICES)
+
+def resolve_output_path(out_path=None, year=None, legacy_cache=OUT, overwrite=False):
+    """Resolve saída versionada; recusa o cache legado e evita sobrescrita."""
+    if out_path:
+        target = os.path.abspath(os.fspath(out_path))
+    else:
+        use_year = year or dt.date.today().year
+        target = os.path.abspath(os.path.join(
+            _ROOT, 'history', f'bova11_features_{use_year}_v2.csv'
+        ))
+    legacy = os.path.abspath(os.fspath(legacy_cache))
+    if target == legacy:
+        raise ValueError(
+            'recusa sobrescrever o cache legado; informe uma saída versionada'
+        )
+    if os.path.exists(target) and not overwrite:
+        stem, ext = os.path.splitext(target)
+        stamp = dt.datetime.now().strftime('%Y%m%dT%H%M%S')
+        candidate = f'{stem}_{stamp}{ext}'
+        counter = 1
+        while os.path.exists(candidate):
+            candidate = f'{stem}_{stamp}_{counter}{ext}'
+            counter += 1
+        target = candidate
+    return target
+
+
+def build(data_dir=None, prices_path=None, out_path=None, overwrite=False,
+          max_rel_spread=None):
+    use_data_dir = data_dir or DATA_DIR
+    use_prices = prices_path or PRICES
+    prices = load_prices(use_prices)
 
     files_by_date = {}
-    for fname in os.listdir(DATA_DIR):
+    for fname in os.listdir(use_data_dir):
         if not is_primary_fechamento_file(fname):
             continue
         dia, mes, _ = extract_date_from_filename(fname)
         if not dia or mes not in MESES:
             continue
-        d = dt.date(2026, MESES[mes], int(dia))
+        path = os.path.join(use_data_dir, fname)
+        reference = dt.datetime.fromtimestamp(os.path.getmtime(path)).date()
+        iso = tag_to_iso_nearest(f'{int(dia)}{mes}', reference)
+        if not iso:
+            continue
+        d = dt.date.fromisoformat(iso)
         files_by_date.setdefault(d, []).append(fname)
 
     rows = []
@@ -380,7 +759,13 @@ def build():
             continue
         i = pos[d]
         spot = float(prices['Close'].iloc[i])
-        feats = build_session(d, files_by_date[d], spot)
+        feats = build_session(
+            d,
+            files_by_date[d],
+            spot,
+            data_dir=use_data_dir,
+            max_rel_spread=max_rel_spread,
+        )
         if not feats:
             continue
         pf = price_features(prices, i)
@@ -395,6 +780,7 @@ def build():
         else:
             feats['next_ret'] = None
             feats['next_up'] = None
+        feats['feature_version'] = FEATURE_VERSION
         rows.append(feats)
 
     # variações dia a dia
@@ -402,7 +788,9 @@ def build():
         prev = None
         for r in rows:
             cur = r.get(key)
-            r['d_' + key] = (cur - prev) if (cur is not None and prev is not None) else None
+            r['d_' + key] = (
+                (cur - prev) if (cur is not None and prev is not None) else None
+            )
             prev = cur if cur is not None else prev
 
     cols = ['date']
@@ -410,24 +798,71 @@ def build():
         for k in r:
             if k not in cols:
                 cols.append(k)
-    with open(OUT, 'w', encoding='utf-8', newline='') as f:
+
+    years = [int(str(r.get('date'))[:4]) for r in rows if r.get('date')]
+    target = resolve_output_path(
+        out_path=out_path,
+        year=max(years) if years else None,
+        overwrite=overwrite,
+    )
+    os.makedirs(os.path.dirname(target) or '.', exist_ok=True)
+    with open(target, 'w', encoding='utf-8', newline='') as f:
         w = csv.DictWriter(f, fieldnames=cols)
         w.writeheader()
         for r in rows:
             w.writerow({k: r.get(k) for k in cols})
 
-    print('%d sessões -> %s (%d colunas)' % (len(rows), OUT, len(cols)))
+    selected_files = sorted(
+        fname for files in files_by_date.values() for fname in files
+    )
+    manifest = {
+        'schema_version': FEATURE_VERSION,
+        'generated_at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+        'output': os.path.basename(target),
+        'rows': len(rows),
+        'columns': cols,
+        'sessions': [r.get('date') for r in rows],
+        'max_rel_spread': (
+            MAX_REL_SPREAD if max_rel_spread is None else float(max_rel_spread)
+        ),
+        'data_dir': os.path.abspath(use_data_dir),
+        'prices_path': os.path.abspath(use_prices),
+        'inputs': {
+            fname: _file_sha256(os.path.join(use_data_dir, fname))
+            for fname in selected_files
+        },
+    }
+    with open(target + '.manifest.json', 'w', encoding='utf-8') as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+
+    print('%d sessões -> %s (%d colunas)' % (len(rows), target, len(cols)))
     return rows
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--rebuild', action='store_true')
+    ap.add_argument(
+        '--rebuild', action='store_true',
+        help='compatibilidade; sempre gera uma base versionada nova',
+    )
+    ap.add_argument('--output', default=None, help='caminho da base versionada')
+    ap.add_argument('--data-dir', default=None, help='diretório dos CSVs B3')
+    ap.add_argument('--prices', default=None, help='CSV de fechamentos do ETF')
+    ap.add_argument(
+        '--overwrite', action='store_true',
+        help='permite sobrescrever a saída informada (nunca o cache legado)',
+    )
     args = ap.parse_args()
-    if os.path.exists(OUT) and not args.rebuild:
-        print('cache existente: %s (use --rebuild para refazer)' % OUT)
-        return 0
-    build()
+    try:
+        build(
+            data_dir=args.data_dir,
+            prices_path=args.prices,
+            out_path=args.output,
+            overwrite=args.overwrite,
+        )
+    except (OSError, ValueError) as exc:
+        print(f'erro: {exc}', file=sys.stderr)
+        return 1
     return 0
 
 

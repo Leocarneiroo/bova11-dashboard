@@ -121,6 +121,10 @@ class OIDistribution:
     normal_fit_y: list[float] = field(default_factory=list)
     residuals: list[float] = field(default_factory=list)
 
+    # Concentração em três strikes
+    top_strikes: list[dict] = field(default_factory=list)
+    top3_share: Optional[float] = None
+
     # Max pain context
     max_pain: Optional[float] = 0.0
     spot: float = 0.0
@@ -156,12 +160,34 @@ def compute_oi_stats(df: pd.DataFrame, max_pain: Optional[float], spot: float) -
                     "excess_kurtosis", "hhi", "hhi_normalized", "gini", "entropy", "max_entropy",
                     "entropy_ratio", "pct_within_1std", "pct_within_2std", "pct_within_1pt",
                     "pct_within_2pt", "normal_mu", "normal_sigma", "normal_amplitude",
-                    "normal_r_squared", "mp_vs_oi_mean"):
+                    "normal_r_squared", "mp_vs_oi_mean", "top3_share"):
             setattr(d, key, None)
+        d.top_strikes = []
         d.concentration_grade = "Indisponível"
         d.shape_desc = "OI incompleto: métricas do inventário total indisponíveis"
         return d
     d.total_oi_sum = sum(d.total_oi)
+
+    # Concentração nos três maiores strikes por OI total (participação no OI do vencimento).
+    if d.total_oi_sum > 0:
+        ranked = sorted(
+            (
+                {
+                    "strike": float(strike),
+                    "call_oi": float(call) if call is not None else None,
+                    "put_oi": float(put) if put is not None else None,
+                    "total_oi": float(call + put),
+                    "share": float((call + put) / d.total_oi_sum * 100),
+                }
+                for strike, call, put in zip(d.strikes, d.call_oi, d.put_oi)
+            ),
+            key=lambda row: (-row["total_oi"], row["strike"]),
+        )
+        d.top_strikes = ranked[:3]
+        d.top3_share = float(sum(row["share"] for row in d.top_strikes))
+    else:
+        d.top_strikes = []
+        d.top3_share = 0.0
 
     strikes = np.array(d.strikes)
     oi = np.array(d.total_oi)
@@ -327,8 +353,9 @@ def _discover_expirations(data_dir: Path, ref_tag: str, ref: Optional[date] = No
         week = week_from_label(entry["label"])
         result.append({"label": _fmt_label(entry["label"]), "exp_date": entry["exp_date"] or "",
                        "type": f"Semanal {week}" if week else "Mensal",
-                       "file": entry["close"], "vol": entry["volume"]})
-    return sorted(result, key=lambda item: item["exp_date"] or "9999-99-99")
+                       "file": entry["close"], "vol": entry["volume"],
+                       "raw_label": entry["label"]})
+    return sorted(result, key=lambda item: (item["exp_date"] or "9999-99-99", item["label"]))
 
 
 def infer_spot(df: pd.DataFrame) -> float:
@@ -389,15 +416,46 @@ def analyze_one(data_dir: Path, cfg: dict, ref: date, spot_override: Optional[fl
     )
 
 
-# ─────────────────────────────────────────────────────────────
-# 6.  HTML GENERATOR
-# ─────────────────────────────────────────────────────────────
 
 def _fk(v):
-    if v is None: return "N/A"
-    if abs(v) >= 1e6: return f"{v/1e6:.1f}M"
-    if abs(v) >= 1e3: return f"{v/1e3:.0f}k"
+    if v is None:
+        return "N/A"
+    if abs(v) >= 1e6:
+        return f"{v/1e6:.1f}M"
+    if abs(v) >= 1e3:
+        return f"{v/1e3:.0f}k"
     return f"{v:.0f}"
+
+
+def _fmt_date_br(iso: str) -> str:
+    try:
+        return datetime.strptime(iso, "%Y-%m-%d").strftime("%d/%m/%Y")
+    except Exception:
+        return "N/A"
+
+
+def _fmt_opt(value, digits=2, suffix=""):
+    if value is None:
+        return "N/A"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "N/A"
+    if not math.isfinite(number):
+        return "N/A"
+    return f"{number:.{digits}f}{suffix}"
+
+
+def _safe_float(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _safe_float_list(values):
+    return [_safe_float(value) for value in values]
 
 
 def _stat_card(label, value, sub="", color=""):
@@ -410,33 +468,39 @@ def _stat_card(label, value, sub="", color=""):
 
 def build_exp_html(r: ExpResult, idx: int) -> str:
     d = r.dist
+    active = " is-active" if idx == 0 else ""
+    date_br = _fmt_date_br(r.exp_date)
     if d.oi_coverage < 1:
         rows = "".join(f"<tr><td>{strike:g}</td><td>{_fk(call)}</td><td>{_fk(put)}</td></tr>"
                        for strike, call, put in zip(d.strikes, d.call_oi, d.put_oi))
-        return f'''<div class="exp-block" id="exp{idx}">
-          <div class="exp-top"><h2>{r.label}</h2><span class="tag">{r.dte} DTE</span></div>
+        return f'''<div class="exp-block exp-panel{active}" id="exp{idx}" data-exp-panel="{idx}">
+          <div class="exp-top">
+            <div><h2>{r.label}</h2>
+              <span class="tag {'tw' if 'Semanal' in r.exp_type else 'tm'}">{r.exp_type}</span>
+              <span class="tag tg">{r.dte} DTE</span><span class="tag tg">{date_br}</span>
+            </div>
+          </div>
           <div class="stats-grid">
             {_stat_card("Cobertura de campos OI", f"{d.oi_coverage:.1%}", "Campos observados; não mede o peso econômico ausente")}
             {_stat_card("Contribuição observada", _fk(d.partial_oi_sum), "Soma parcial; não representa OI total")}
             {_stat_card("OI Total / Max Pain", "N/A", "Inventário incompleto")}
             {_stat_card("Momentos / concentração / ajuste", "N/A", "Requerem OI completo")}
+            {_stat_card("Concentração em três strikes", "N/A", "Requer OI completo")}
           </div>
-          <p>{d.shape_desc}</p>
-          <table><thead><tr><th>Strike</th><th>OI Call observado</th><th>OI Put observado</th></tr></thead>
-          <tbody>{rows}</tbody></table>
+          <p class="note">{d.shape_desc}</p>
+          <div class="table-wrap">
+            <table class="oi-table"><thead><tr><th>Strike</th><th>OI Call observado</th><th>OI Put observado</th></tr></thead>
+            <tbody>{rows}</tbody></table>
+          </div>
         </div>'''
+
     mp = d.max_pain
     spot = d.spot
-
-    # Colors for concentration grade
     gc = {"Alta concentração": "#148A63", "Concentração moderada": "#5A8518",
           "Levemente concentrado": "#B8720A", "Distribuição dispersa": "#B33530"}
     grade_color = gc.get(d.concentration_grade, "#8A877F")
-
-    # R² color
     r2c = "#148A63" if d.normal_r_squared >= 0.7 else "#B8720A" if d.normal_r_squared >= 0.4 else "#B33530"
 
-    # Chart data
     chart_data = json.dumps({
         "strikes": d.strikes,
         "call_oi": d.call_oi,
@@ -450,119 +514,149 @@ def build_exp_html(r: ExpResult, idx: int) -> str:
         "sigma": d.oi_weighted_std,
         "call_mean": d.call_weighted_mean,
         "put_mean": d.put_weighted_mean,
-    })
-    mp_curve_json = json.dumps(r.mp_curve)
+    }, allow_nan=False, default=float)
+    mp_curve_json = json.dumps(r.mp_curve, allow_nan=False, default=float)
+
+    top3_cards = ""
+    if d.top_strikes:
+        for rank, row in enumerate(d.top_strikes, start=1):
+            top3_cards += f"""
+            <div class="top3-card">
+              <div class="top3-rank">#{rank}</div>
+              <div class="top3-strike">R$ {row['strike']:.0f}</div>
+              <div class="top3-val">{_fk(row['total_oi'])}</div>
+              <div class="top3-sub">Call {_fk(row.get('call_oi'))} · Put {_fk(row.get('put_oi'))} · {row['share']:.1f}%</div>
+            </div>"""
+    else:
+        top3_cards = '<p class="note">Concentração em três strikes indisponível.</p>'
+    top3_summary = (f"Os três maiores strikes somam {d.top3_share:.1f}% do OI total do vencimento."
+                    if d.top3_share is not None else "Participação dos três maiores strikes: N/A.")
+
+    max_oi_idx = max(range(len(d.strikes)), key=lambda i: d.total_oi[i]) if d.strikes else 0
+    max_res_idx = max(range(len(d.residuals)), key=lambda i: abs(d.residuals[i])) if d.residuals else 0
+    fallback_oi = (f"Maior OI em R$ {d.strikes[max_oi_idx]:g} ({_fk(d.total_oi[max_oi_idx])}); "
+                   f"μ R$ {d.oi_weighted_mean:.2f}, σ R$ {d.oi_weighted_std:.2f}; "
+                   f"R² do ajuste normal {d.normal_r_squared:.4f}.")
+    fallback_mp = f"Mínimo de perda total em R$ {mp:.0f}."
+    fallback_cp = (f"μ Calls R$ {d.call_weighted_mean:.2f}; μ Puts R$ {d.put_weighted_mean:.2f}; "
+                   f"top 3 strikes = {_fmt_opt(d.top3_share, 1, '%')}.")
+    if d.residuals:
+        fallback_res = (f"Maior resíduo absoluto em R$ {d.strikes[max_res_idx]:g}: "
+                        f"{_fk(d.residuals[max_res_idx])}; R² {d.normal_r_squared:.4f}.")
+    else:
+        fallback_res = "Resíduos indisponíveis."
 
     return f"""
-    <div class="exp-block" id="exp{idx}" style="animation-delay:{idx*0.06}s">
+    <div class="exp-block exp-panel{active}" id="exp{idx}" data-exp-panel="{idx}">
       <div class="exp-top">
         <div>
           <h2>{r.label}</h2>
           <span class="tag {'tw' if 'Semanal' in r.exp_type else 'tm'}">{r.exp_type}</span>
           <span class="tag tg">{r.dte} DTE</span>
+          <span class="tag tg">{date_br}</span>
         </div>
         <div class="grade-pill" style="--gc:{grade_color}">
           <span class="gp-dot"></span>{d.concentration_grade}
         </div>
       </div>
 
-      <!-- Stat cards row 1: Posição -->
       <div class="stat-section-title">Posição</div>
       <div class="stats-grid">
-        {_stat_card("Max Pain", f"R$ {mp:.0f}")}
-        {_stat_card("Spot", f"R$ {spot:.0f}")}
+        {_stat_card("Max Pain", f"R$ {mp:.0f}", "Preço de menor desembolso")}
+        {_stat_card("Spot", f"R$ {spot:.2f}")}
         {_stat_card("Distância MP→Spot", f"{(spot-mp)/spot*100:+.2f}%",
                      color="#148A63" if abs(spot-mp)/spot*100 < 1 else "#B8720A")}
         {_stat_card("OI Total", _fk(d.total_oi_sum))}
       </div>
 
-      <!-- Stat cards row 2: Centro de massa -->
+      <div class="stat-section-title">Concentração em três strikes</div>
+      <div class="top3-grid">{top3_cards}</div>
+      <p class="note">{top3_summary}</p>
+
       <div class="stat-section-title">Centro de massa do OI</div>
       <div class="stats-grid">
-        {_stat_card("Média ponderada (μ)", f"R$ {d.oi_weighted_mean:.2f}",
-                     f"Centro de massa total")}
-        {_stat_card("σ ponderado", f"R$ {d.oi_weighted_std:.2f}",
-                     f"Dispersão em torno de μ")}
-        {_stat_card("μ Calls", f"R$ {d.call_weighted_mean:.2f}",
-                     f"Centro de massa das calls")}
-        {_stat_card("μ Puts", f"R$ {d.put_weighted_mean:.2f}",
-                     f"Centro de massa das puts")}
+        {_stat_card("Média ponderada (μ)", f"R$ {d.oi_weighted_mean:.2f}", "Centro de massa total")}
+        {_stat_card("σ ponderado", f"R$ {d.oi_weighted_std:.2f}", "Dispersão em torno de μ")}
+        {_stat_card("μ Calls", f"R$ {d.call_weighted_mean:.2f}", "Centro de massa das calls")}
+        {_stat_card("μ Puts", f"R$ {d.put_weighted_mean:.2f}", "Centro de massa das puts")}
         {_stat_card("MP vs μ OI", f"{d.mp_vs_oi_mean:+.2f}",
                      "Max pain acima" if d.mp_vs_oi_mean > 0 else "Max pain abaixo")}
       </div>
 
-      <!-- Stat cards row 3: Forma -->
-      <div class="stat-section-title">Forma da distribuição</div>
-      <div class="stats-grid">
-        {_stat_card("Assimetria (Skew)", f"{d.skewness:+.3f}",
-                     "Simétrica" if abs(d.skewness)<0.3 else
-                     "Cauda à direita" if d.skewness>0 else "Cauda à esquerda",
-                     color="#148A63" if abs(d.skewness)<0.3 else "#B8720A")}
-        {_stat_card("Curtose", f"{d.kurtosis:.3f}",
-                     f"Excesso: {d.excess_kurtosis:+.3f}",
-                     color="#148A63" if d.excess_kurtosis>0.5 else "#B8720A")}
-      </div>
+      <details class="guide-box">
+        <summary>Forma, métricas de concentração e ajuste gaussiano descritivo</summary>
+        <div class="fold-body">
+          <div class="stat-section-title">Forma da distribuição</div>
+          <div class="stats-grid">
+            {_stat_card("Assimetria (Skew)", f"{d.skewness:+.3f}",
+                         "Simétrica" if abs(d.skewness)<0.3 else
+                         "Cauda à direita" if d.skewness>0 else "Cauda à esquerda",
+                         color="#148A63" if abs(d.skewness)<0.3 else "#B8720A")}
+            {_stat_card("Curtose", f"{d.kurtosis:.3f}",
+                         f"Excesso: {d.excess_kurtosis:+.3f}",
+                         color="#148A63" if d.excess_kurtosis>0.5 else "#B8720A")}
+          </div>
 
-      <!-- Stat cards row 4: Concentração -->
-      <div class="stat-section-title">Métricas de concentração</div>
-      <div class="stats-grid">
-        {_stat_card("HHI", f"{d.hhi:.4f}",
-                     f"Normalizado: {d.hhi_normalized:.4f}")}
-        {_stat_card("Gini", f"{d.gini:.3f}",
-                     "0 = uniforme, 1 = concentrado",
-                     color=grade_color)}
-        {_stat_card("Entropia", f"{d.entropy:.2f} bits",
-                     f"Máx: {d.max_entropy:.2f} · Ratio: {d.entropy_ratio:.2%}")}
-        {_stat_card("OI em ±1σ do MP", f"{d.pct_within_1std:.1f}%",
-                     f"Normal teórico: 68.3%",
-                     color="#148A63" if d.pct_within_1std>60 else "#B8720A")}
-        {_stat_card("OI em ±2σ do MP", f"{d.pct_within_2std:.1f}%",
-                     f"Normal teórico: 95.4%")}
-        {_stat_card("OI em ±R$2 do MP", f"{d.pct_within_2pt:.1f}%",
-                     "Contratos perto do max pain")}
-      </div>
+          <div class="stat-section-title">Métricas de concentração</div>
+          <div class="stats-grid">
+            {_stat_card("HHI", f"{d.hhi:.4f}", f"Normalizado: {d.hhi_normalized:.4f}")}
+            {_stat_card("Gini", f"{d.gini:.3f}", "0 = uniforme, 1 = concentrado", color=grade_color)}
+            {_stat_card("Entropia", f"{d.entropy:.2f} bits",
+                         f"Máx: {d.max_entropy:.2f} · Ratio: {d.entropy_ratio:.2%}")}
+            {_stat_card("OI em ±1σ do MP", f"{d.pct_within_1std:.1f}%",
+                         "Normal teórico: 68.3%", color="#148A63" if d.pct_within_1std>60 else "#B8720A")}
+            {_stat_card("OI em ±2σ do MP", f"{d.pct_within_2std:.1f}%", "Normal teórico: 95.4%")}
+            {_stat_card("OI em ±R$2 do MP", f"{d.pct_within_2pt:.1f}%", "Contratos perto do max pain")}
+          </div>
 
-      <!-- Ajuste normal -->
-      <div class="stat-section-title">Ajuste Gaussiano descritivo</div>
-      <div class="stats-grid">
-        {_stat_card("μ (fit)", f"R$ {d.normal_mu:.2f}")}
-        {_stat_card("σ (fit)", f"R$ {d.normal_sigma:.2f}")}
-        {_stat_card("R²", f"{d.normal_r_squared:.4f}",
-                     "Bom ajuste" if d.normal_r_squared>=0.7 else
-                     "Ajuste moderado" if d.normal_r_squared>=0.4 else "Ajuste ruim",
-                     color=r2c)}
-        {_stat_card("Forma", d.shape_desc)}
-      </div>
+          <div class="stat-section-title">Ajuste Gaussiano descritivo</div>
+          <div class="stats-grid">
+            {_stat_card("μ (fit)", f"R$ {d.normal_mu:.2f}")}
+            {_stat_card("σ (fit)", f"R$ {d.normal_sigma:.2f}")}
+            {_stat_card("R²", f"{d.normal_r_squared:.4f}",
+                         "Bom ajuste" if d.normal_r_squared>=0.7 else
+                         "Ajuste moderado" if d.normal_r_squared>=0.4 else "Ajuste ruim", color=r2c)}
+            {_stat_card("Forma", d.shape_desc)}
+          </div>
+        </div>
+      </details>
 
-      <!-- Charts -->
       <div class="charts-2col">
         <div class="ch-card">
           <h4>Distribuição do OI vs Ajuste Normal</h4>
-          <div class="ch-wrap"><canvas id="oi_{idx}"></canvas></div>
+          <div class="ch-wrap"><canvas id="oi_{idx}" aria-label="Distribuição de OI e ajuste normal do vencimento {r.label}"></canvas></div>
+          <div class="chart-fallback">{fallback_oi}</div>
         </div>
         <div class="ch-card">
           <h4>Curva de max pain (perda total)</h4>
-          <div class="ch-wrap"><canvas id="mp_{idx}"></canvas></div>
+          <div class="ch-wrap"><canvas id="mp_{idx}" aria-label="Curva de perda total por strike do vencimento {r.label}"></canvas></div>
+          <div class="chart-fallback">{fallback_mp}</div>
         </div>
       </div>
       <div class="charts-2col">
         <div class="ch-card">
           <h4>Calls vs Puts — distribuição separada</h4>
-          <div class="ch-wrap"><canvas id="cp_{idx}"></canvas></div>
+          <div class="ch-wrap"><canvas id="cp_{idx}" aria-label="OI de calls e puts por strike do vencimento {r.label}"></canvas></div>
+          <div class="chart-fallback">{fallback_cp}</div>
         </div>
         <div class="ch-card">
           <h4>Resíduos do ajuste (OI real − Normal)</h4>
-          <div class="ch-wrap"><canvas id="res_{idx}"></canvas></div>
+          <div class="ch-wrap"><canvas id="res_{idx}" aria-label="Resíduos do ajuste normal do vencimento {r.label}"></canvas></div>
+          <div class="chart-fallback">{fallback_res}</div>
         </div>
       </div>
 
       <script>
-      (function() {{
+      window.__oiInit = window.__oiInit || {{}};
+      window.__oiDone = window.__oiDone || {{}};
+      window.__oiCharts = window.__oiCharts || {{}};
+      window.__oiInit[{idx}] = function() {{
+        if (window.__oiDone[{idx}]) return;
+        if (!window.Chart) {{ document.documentElement.classList.add('no-chart'); return; }}
         const D = {chart_data};
         const MPC = {mp_curve_json};
 
-        // ── OI Distribution + Normal Fit ──
-        new Chart(document.getElementById('oi_{idx}'), {{
+        const oiChart = new Chart(document.getElementById('oi_{idx}'), {{
           type: 'bar',
           data: {{
             labels: D.strikes,
@@ -588,13 +682,12 @@ def build_exp_html(r: ExpResult, idx: int) -> str:
                      if (Math.abs(v)>=1e3) return (v/1e3).toFixed(0)+'k';
                      return Math.round(v);
                    }}, font: {{ size: 9, family: 'var(--mono)' }} }},
-                   grid: {{ color: 'rgba(0,0,0,0.05)' }} }},
+                   grid: {{ color: 'rgba(128,128,128,0.14)' }} }},
             }}
           }},
           plugins: [{{
             afterDraw(chart) {{
               const xs = chart.scales.x, ys = chart.scales.y, ctx = chart.ctx;
-              // Max pain line
               const mpI = D.strikes.indexOf(D.mp);
               if (mpI >= 0) {{
                 const x = xs.getPixelForValue(mpI);
@@ -604,28 +697,29 @@ def build_exp_html(r: ExpResult, idx: int) -> str:
                 ctx.fillStyle='#B8720A'; ctx.font="600 8px var(--mono)";
                 ctx.textAlign='center'; ctx.fillText('MP',x,ys.top-4); ctx.restore();
               }}
-              // μ line
-              const muI = D.strikes.reduce((a,v,i) => Math.abs(v-D.mu)<Math.abs(D.strikes[a]-D.mu)?i:a, 0);
-              const mx = xs.getPixelForValue(muI);
-              ctx.save(); ctx.strokeStyle='#2E6BBF'; ctx.lineWidth=1;
-              ctx.setLineDash([3,2]); ctx.beginPath();
-              ctx.moveTo(mx,ys.top); ctx.lineTo(mx,ys.bottom); ctx.stroke();
-              ctx.fillStyle='#2E6BBF'; ctx.font="600 8px var(--mono)";
-              ctx.textAlign='center'; ctx.fillText('μ',mx,ys.top-4); ctx.restore();
-              // Spot line
-              const spI = D.strikes.reduce((a,v,i) => Math.abs(v-D.spot)<Math.abs(D.strikes[a]-D.spot)?i:a, 0);
-              const sx = xs.getPixelForValue(spI);
-              ctx.save(); ctx.strokeStyle='#6B6960'; ctx.lineWidth=1;
-              ctx.setLineDash([2,3]); ctx.beginPath();
-              ctx.moveTo(sx,ys.top); ctx.lineTo(sx,ys.bottom); ctx.stroke();
-              ctx.fillStyle='#6B6960'; ctx.font="600 8px var(--mono)";
-              ctx.textAlign='center'; ctx.fillText('SPOT',sx,ys.top-4); ctx.restore();
+              const muI = D.strikes.reduce((a,v,i) => !Number.isFinite(D.mu) ? a : (Math.abs(v-D.mu)<Math.abs(D.strikes[a]-D.mu)?i:a), 0);
+              if (Number.isFinite(D.mu)) {{
+                const mx = xs.getPixelForValue(muI);
+                ctx.save(); ctx.strokeStyle='#2E6BBF'; ctx.lineWidth=1;
+                ctx.setLineDash([3,2]); ctx.beginPath();
+                ctx.moveTo(mx,ys.top); ctx.lineTo(mx,ys.bottom); ctx.stroke();
+                ctx.fillStyle='#2E6BBF'; ctx.font="600 8px var(--mono)";
+                ctx.textAlign='center'; ctx.fillText('μ',mx,ys.top-4); ctx.restore();
+              }}
+              const spI = D.strikes.reduce((a,v,i) => Number.isFinite(D.spot) && Math.abs(v-D.spot)<Math.abs(D.strikes[a]-D.spot)?i:a, 0);
+              if (Number.isFinite(D.spot)) {{
+                const sx = xs.getPixelForValue(spI);
+                ctx.save(); ctx.strokeStyle='#6B6960'; ctx.lineWidth=1;
+                ctx.setLineDash([2,3]); ctx.beginPath();
+                ctx.moveTo(sx,ys.top); ctx.lineTo(sx,ys.bottom); ctx.stroke();
+                ctx.fillStyle='#6B6960'; ctx.font="600 8px var(--mono)";
+                ctx.textAlign='center'; ctx.fillText('SPOT',sx,ys.top-4); ctx.restore();
+              }}
             }}
           }}]
         }});
 
-        // ── Max Pain Curve ──
-        new Chart(document.getElementById('mp_{idx}'), {{
+        const mpChart = new Chart(document.getElementById('mp_{idx}'), {{
           type: 'line',
           data: {{
             labels: MPC.map(d=>d.strike),
@@ -646,13 +740,12 @@ def build_exp_html(r: ExpResult, idx: int) -> str:
             scales: {{
               x: {{ ticks:{{ font:{{size:9,family:'var(--mono)'}}}}, grid:{{display:false}} }},
               y: {{ ticks:{{ callback:v=>(v/1e6).toFixed(1)+'M', font:{{size:9,family:'var(--mono)'}} }},
-                   grid:{{ color:'rgba(0,0,0,0.05)' }} }}
+                   grid:{{ color:'rgba(128,128,128,0.14)' }} }}
             }}
           }}
         }});
 
-        // ── Calls vs Puts ──
-        new Chart(document.getElementById('cp_{idx}'), {{
+        const cpChart = new Chart(document.getElementById('cp_{idx}'), {{
           type: 'bar',
           data: {{
             labels: D.strikes,
@@ -673,33 +766,34 @@ def build_exp_html(r: ExpResult, idx: int) -> str:
                      if(Math.abs(v)>=1e3) return (v/1e3).toFixed(0)+'k';
                      return Math.round(v);
                    }}, font:{{size:9, family:'var(--mono)'}} }},
-                   grid:{{ color:'rgba(0,0,0,0.05)' }} }}
+                   grid:{{ color:'rgba(128,128,128,0.14)' }} }}
             }}
           }},
           plugins: [{{
             afterDraw(chart) {{
               const xs=chart.scales.x, ys=chart.scales.y, ctx=chart.ctx;
-              // Call mean
-              const ci = D.strikes.reduce((a,v,i)=>Math.abs(v-D.call_mean)<Math.abs(D.strikes[a]-D.call_mean)?i:a,0);
-              const cx = xs.getPixelForValue(ci);
-              ctx.save(); ctx.strokeStyle='#148A63'; ctx.lineWidth=1; ctx.setLineDash([3,2]);
-              ctx.beginPath(); ctx.moveTo(cx,ys.top); ctx.lineTo(cx,ys.bottom); ctx.stroke();
-              ctx.fillStyle='#148A63'; ctx.font="600 8px var(--mono)";
-              ctx.textAlign='center'; ctx.fillText('μ Call',cx,ys.top-4); ctx.restore();
-              // Put mean
-              const pi = D.strikes.reduce((a,v,i)=>Math.abs(v-D.put_mean)<Math.abs(D.strikes[a]-D.put_mean)?i:a,0);
-              const px = xs.getPixelForValue(pi);
-              ctx.save(); ctx.strokeStyle='#B33530'; ctx.lineWidth=1; ctx.setLineDash([3,2]);
-              ctx.beginPath(); ctx.moveTo(px,ys.top); ctx.lineTo(px,ys.bottom); ctx.stroke();
-              ctx.fillStyle='#B33530'; ctx.font="600 8px var(--mono)";
-              ctx.textAlign='center'; ctx.fillText('μ Put',px,ys.top-4); ctx.restore();
+              if (Number.isFinite(D.call_mean) && D.strikes.length) {{
+                const ci = D.strikes.reduce((a,v,i)=>Math.abs(v-D.call_mean)<Math.abs(D.strikes[a]-D.call_mean)?i:a,0);
+                const cx = xs.getPixelForValue(ci);
+                ctx.save(); ctx.strokeStyle='#148A63'; ctx.lineWidth=1; ctx.setLineDash([3,2]);
+                ctx.beginPath(); ctx.moveTo(cx,ys.top); ctx.lineTo(cx,ys.bottom); ctx.stroke();
+                ctx.fillStyle='#148A63'; ctx.font="600 8px var(--mono)";
+                ctx.textAlign='center'; ctx.fillText('μ Call',cx,ys.top-4); ctx.restore();
+              }}
+              if (Number.isFinite(D.put_mean) && D.strikes.length) {{
+                const pi = D.strikes.reduce((a,v,i)=>Math.abs(v-D.put_mean)<Math.abs(D.strikes[a]-D.put_mean)?i:a,0);
+                const px = xs.getPixelForValue(pi);
+                ctx.save(); ctx.strokeStyle='#B33530'; ctx.lineWidth=1; ctx.setLineDash([3,2]);
+                ctx.beginPath(); ctx.moveTo(px,ys.top); ctx.lineTo(px,ys.bottom); ctx.stroke();
+                ctx.fillStyle='#B33530'; ctx.font="600 8px var(--mono)";
+                ctx.textAlign='center'; ctx.fillText('μ Put',px,ys.top-4); ctx.restore();
+              }}
             }}
           }}]
         }});
 
-        // ── Residuals ──
         const resColors = D.residuals.map(v => v >= 0 ? 'rgba(90,133,24,0.65)' : 'rgba(179,53,48,0.6)');
-        new Chart(document.getElementById('res_{idx}'), {{
+        const resChart = new Chart(document.getElementById('res_{idx}'), {{
           type: 'bar',
           data: {{
             labels: D.strikes,
@@ -716,35 +810,90 @@ def build_exp_html(r: ExpResult, idx: int) -> str:
                      if(Math.abs(v)>=1e3) return (v/1e3).toFixed(0)+'k';
                      return Math.round(v);
                    }}, font:{{size:9, family:'var(--mono)'}} }},
-                   grid:{{ color:'rgba(0,0,0,0.05)' }} }}
+                   grid:{{ color:'rgba(128,128,128,0.14)' }} }}
             }}
           }}
         }});
-      }})();
+        window.__oiCharts[{idx}] = {{ oi: oiChart, mp: mpChart, cp: cpChart, res: resChart }};
+        window.__oiDone[{idx}] = true;
+      }};
       </script>
     </div>"""
 
 
 def generate_dashboard(results: list[ExpResult], ref: date, ref_tag: str) -> str:
     now = datetime.now().strftime("%d/%m/%Y %H:%M")
+    ref_br = _fmt_date_br(ref.isoformat())
     spot_ref = results[0].dist.spot if results else 0
 
-    nav_items = ""
+    tabs_html = ""
+    rows_html = ""
+    compare_options = ""
+    payload = []
     for i, r in enumerate(results):
+        d = r.dist
+        partial = d.oi_coverage < 1
+        date_br = _fmt_date_br(r.exp_date)
+        mp_txt = f"R$ {d.max_pain:.0f}" if (not partial and d.max_pain is not None) else "N/A"
+        oi_txt = _fk(d.total_oi_sum) if not partial else _fk(d.partial_oi_sum)
+        cov_txt = f"{d.oi_coverage:.1%}"
+        mu_txt = _fmt_opt(d.oi_weighted_mean, 2, "") if not partial else "N/A"
+        sigma_txt = _fmt_opt(d.oi_weighted_std, 2, "") if not partial else "N/A"
+        gini_txt = _fmt_opt(d.gini, 3, "") if not partial else "N/A"
+        top3_txt = _fmt_opt(d.top3_share, 1, "%") if (not partial and d.top3_share is not None) else "N/A"
+        grade = d.concentration_grade
+        grade_short = "N/A" if partial else (grade.split()[0] if grade else "N/A")
         gc = {"Alta concentração": "#148A63", "Concentração moderada": "#5A8518",
               "Levemente concentrado": "#B8720A", "Distribuição dispersa": "#B33530"}
-        c = gc.get(r.dist.concentration_grade, "#8A877F")
-        nav_items += f"""
-        <a class="nav-chip" href="#" onclick="event.preventDefault();
-           document.getElementById('exp{i}').scrollIntoView({{behavior:'smooth'}})">
-          <div class="nc-label">{r.label}</div>
-          <div class="nc-row">
-            <span class="nc-mp">MP {"N/A" if r.dist.max_pain is None else f"R${r.dist.max_pain:.0f}"}</span>
-            <span class="nc-grade" style="color:{c}">{r.dist.concentration_grade.split()[0]}</span>
-          </div>
-          <div class="nc-sub">{"R²/Gini: N/A" if r.dist.oi_coverage < 1 else f"R²={r.dist.normal_r_squared:.2f} · Gini={r.dist.gini:.2f}"} · {r.dte}DTE</div>
-        </a>"""
-
+        color = gc.get(grade, "#8A877F")
+        tabs_html += f"""
+          <button type="button" class="exp-tab{' is-active' if i == 0 else ''}" role="tab"
+                  id="tab-exp{i}" aria-controls="exp{i}" aria-selected="{'true' if i == 0 else 'false'}"
+                  tabindex="{'0' if i == 0 else '-1'}" data-exp-tab="{i}">
+            <span class="tab-label">{r.label}</span>
+            <span class="tab-sub">{date_br} · {r.dte} DTE</span>
+            <span class="tab-score">MP {mp_txt} · <span style="color:{color}">{grade_short}</span></span>
+          </button>"""
+        rows_html += f"""
+          <tr>
+            <td>{r.label}</td>
+            <td>{date_br}</td>
+            <td>{r.dte} DTE</td>
+            <td>{mp_txt}</td>
+            <td>{oi_txt}</td>
+            <td>{cov_txt}</td>
+            <td>{mu_txt}</td>
+            <td>{sigma_txt}</td>
+            <td>{gini_txt}</td>
+            <td>{top3_txt}</td>
+            <td style="color:{color};font-weight:600">{grade}</td>
+          </tr>"""
+        compare_options += f'<option value="{i}">{r.label} · {date_br} · {r.dte} DTE</option>'
+        payload.append({
+            "label": r.label,
+            "exp_date": r.exp_date,
+            "date_br": date_br,
+            "dte": r.dte,
+            "exp_type": r.exp_type,
+            "coverage": _safe_float(d.oi_coverage),
+            "metrics": {
+                "max_pain": _safe_float(d.max_pain) if not partial else None,
+                "total_oi_sum": _safe_float(d.total_oi_sum) if not partial else None,
+                "partial_oi_sum": _safe_float(d.partial_oi_sum),
+                "oi_weighted_mean": _safe_float(d.oi_weighted_mean) if not partial else None,
+                "oi_weighted_std": _safe_float(d.oi_weighted_std) if not partial else None,
+                "gini": _safe_float(d.gini) if not partial else None,
+                "hhi": _safe_float(d.hhi) if not partial else None,
+                "normal_r_squared": _safe_float(d.normal_r_squared) if not partial else None,
+                "top3_share": _safe_float(d.top3_share) if not partial else None,
+                "grade": d.concentration_grade,
+            },
+            "strikes": _safe_float_list(d.strikes),
+            "call_oi": _safe_float_list(d.call_oi),
+            "put_oi": _safe_float_list(d.put_oi),
+            "total_oi": _safe_float_list(d.total_oi),
+        })
+    payload_json = json.dumps(payload, allow_nan=False, default=float)
     cards_html = "\n".join(build_exp_html(r, i) for i, r in enumerate(results))
 
     return f"""<!DOCTYPE html>
@@ -757,11 +906,12 @@ def generate_dashboard(results: list[ExpResult], ref: date, ref_tag: str) -> str
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="shared.js"></script>
+<script>document.documentElement.classList.add('js');</script>
 <style>
 :root {{
   --bg:#FAFAF8; --bg2:#F2F1EE; --bg3:#E8E7E3; --card:#FFFFFF;
   --border:rgba(0,0,0,0.08); --border2:rgba(0,0,0,0.14);
-  --t1:#1A1A18; --t2:#6B6960; --t3:#9C9A91;
+  --t1:#1A1A18; --t2:#6B6960; --t3:#8A877F;
   --green:#148A63; --lime:#5A8518; --amber:#B8720A; --red:#B33530; --blue:#2E6BBF;
   --font:'Instrument Sans',system-ui,sans-serif;
   --mono:'JetBrains Mono',monospace;
@@ -769,190 +919,190 @@ def generate_dashboard(results: list[ExpResult], ref: date, ref_tag: str) -> str
 [data-theme="dark"] {{
   --bg:#0d1117; --bg2:#161b22; --bg3:#21262d; --card:#21262d;
   --border:rgba(255,255,255,0.1); --border2:rgba(255,255,255,0.16);
-  --t1:#c9d1d9; --t2:#8b949e; --t3:#636c76;
+  --t1:#c9d1d9; --t2:#8b949e; --t3:#6e7681;
   --green:#3fb950; --lime:#7ee787; --amber:#d29922; --red:#f85149; --blue:#58a6ff;
 }}
-#theme-toggle {{ position:fixed; top:16px; right:16px; z-index:999; background:var(--card);
-  border:1px solid var(--border2); border-radius:8px; padding:6px 10px; cursor:pointer;
-  font-size:16px; line-height:1; box-shadow:0 2px 8px rgba(0,0,0,0.12); transition:all 0.2s; }}
 *,*::before,*::after {{ box-sizing:border-box; margin:0; padding:0; }}
-html {{ scroll-behavior:smooth; }}
-body {{ background:var(--bg); color:var(--t1); font-family:var(--font); -webkit-font-smoothing:antialiased; }}
+html {{ scroll-behavior:smooth; max-width:100%; overflow-x:hidden; }}
+body {{ background:var(--bg); color:var(--t1); font-family:var(--font); -webkit-font-smoothing:antialiased; max-width:100%; overflow-x:hidden; }}
+img, canvas {{ max-width:100%; }}
+button, select {{ font:inherit; }}
+button:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible {{
+  outline:2px solid var(--blue); outline-offset:2px;
+}}
+#theme-toggle {{ position:fixed; top:12px; right:12px; z-index:999; min-width:44px; min-height:44px;
+  background:var(--card); border:1px solid var(--border2); border-radius:8px; padding:8px 10px;
+  cursor:pointer; font-size:16px; line-height:1; color:var(--t2); box-shadow:0 2px 8px rgba(0,0,0,0.12); }}
 
-.shell {{ max-width:1200px; margin:0 auto; padding:48px 28px 80px; }}
+.shell {{ width:min(1200px,100%); margin:0 auto; padding:clamp(18px,4vw,48px) clamp(12px,4vw,28px) 72px; }}
 
-/* Header */
 .hdr {{ display:flex; justify-content:space-between; align-items:flex-end;
-        margin-bottom:36px; border-bottom:1px solid var(--border); padding-bottom:24px;
+        margin-bottom:22px; border-bottom:1px solid var(--border); padding-bottom:20px;
         flex-wrap:wrap; gap:16px; }}
-.hdr h1 {{ font-size:26px; font-weight:700; letter-spacing:-0.03em; }}
-.hdr h1 span {{ color:var(--t3); font-weight:400; font-size:20px; }}
+.hdr h1 {{ font-size:clamp(22px,4vw,26px); font-weight:700; letter-spacing:-0.03em; }}
+.hdr h1 span {{ color:var(--t3); font-weight:400; font-size:clamp(15px,3vw,20px); }}
 .hdr .meta {{ font-size:11px; color:var(--t3); font-family:var(--mono); text-align:right; line-height:1.7; }}
+.hdr .meta strong {{ color:var(--t2); font-weight:600; }}
 
-/* Nav strip */
-.nav-strip {{
-  display:flex; gap:6px; overflow-x:auto; margin-bottom:36px;
-  padding-bottom:4px; scrollbar-width:thin;
-}}
-.nav-strip::-webkit-scrollbar {{ height:3px; }}
-.nav-strip::-webkit-scrollbar-thumb {{ background:var(--t3); border-radius:2px; }}
-.nav-chip {{
-  flex:0 0 auto; padding:10px 14px; border-radius:10px;
-  background:var(--card); border:1px solid var(--border);
-  cursor:pointer; transition:all 0.2s; text-decoration:none; display:block;
-  min-width:170px;
-}}
-.nav-chip:hover {{ border-color:var(--border2); background:var(--bg3); }}
-.nc-label {{ font-size:12px; font-weight:600; color:var(--t1); margin-bottom:3px; }}
-.nc-row {{ display:flex; align-items:baseline; gap:8px; }}
-.nc-mp {{ font-size:13px; font-family:var(--mono); color:var(--t2); }}
-.nc-grade {{ font-size:11px; font-weight:600; }}
-.nc-sub {{ font-size:10px; color:var(--t3); font-family:var(--mono); margin-top:3px; }}
+.summary-block {{ background:var(--card); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:18px; min-width:0; }}
+.summary-title {{ font-size:11px; font-weight:600; color:var(--t3); text-transform:uppercase; letter-spacing:0.06em; margin-bottom:10px; }}
+.table-wrap {{ width:100%; max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; }}
+table.summary-table {{ width:100%; min-width:900px; border-collapse:collapse; font-size:11px; }}
+table.summary-table th {{ text-align:left; color:var(--t3); font-weight:600; padding:8px 8px; border-bottom:1px solid var(--border); white-space:nowrap; }}
+table.summary-table td {{ padding:8px 8px; border-bottom:1px solid var(--border); font-family:var(--mono); white-space:nowrap; }}
+table.summary-table tr:last-child td {{ border-bottom:none; }}
 
-/* Expiration blocks */
-.exp-block {{
-  background:var(--card); border:1px solid var(--border);
-  border-radius:16px; padding:28px; margin-bottom:28px;
+.exp-tabs {{ display:flex; gap:8px; overflow-x:auto; padding-bottom:6px; scrollbar-width:thin; }}
+.exp-tab {{ flex:1 0 auto; min-width:175px; min-height:64px; text-align:left; padding:9px 12px; border-radius:10px;
+  background:var(--card); border:1px solid var(--border); cursor:pointer; color:var(--t1);
+  display:flex; flex-direction:column; justify-content:center; gap:2px; }}
+.exp-tab:hover {{ border-color:var(--border2); background:var(--bg2); }}
+.exp-tab.is-active {{ border-color:var(--blue); box-shadow:inset 0 0 0 1px var(--blue); }}
+.tab-label {{ font-size:12px; font-weight:600; }}
+.tab-sub {{ font-size:10px; color:var(--t3); font-family:var(--mono); }}
+.tab-score {{ font-size:11px; font-weight:700; font-family:var(--mono); }}
+
+.compare-controls {{ display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:12px; }}
+.compare-controls label {{ font-size:11px; color:var(--t2); font-weight:600; }}
+.compare-controls select {{ min-height:44px; max-width:100%; flex:1 1 220px; min-width:0; padding:8px 10px;
+  border-radius:8px; border:1px solid var(--border2); background:var(--bg2); color:var(--t1); }}
+
+.exp-panel {{ min-width:0; }}
+html.js .exp-panel {{ display:none; }}
+html.js .exp-panel.is-active {{ display:block; }}
+.exp-block {{ background:var(--card); border:1px solid var(--border); border-radius:16px;
+  padding:clamp(14px,3vw,28px); margin-bottom:20px; min-width:0;
   box-shadow:0 1px 3px rgba(0,0,0,0.04), 0 4px 12px rgba(0,0,0,0.03);
-  animation: fadeUp 0.5s ease both;
-}}
-@keyframes fadeUp {{
-  from {{ opacity:0; transform:translateY(16px); }}
-  to   {{ opacity:1; transform:translateY(0); }}
-}}
-.exp-top {{
-  display:flex; justify-content:space-between; align-items:flex-start;
-  margin-bottom:20px; flex-wrap:wrap; gap:12px;
-}}
-.exp-top h2 {{ font-size:20px; font-weight:600; letter-spacing:-0.02em; margin-bottom:6px; }}
-.tag {{
-  display:inline-block; font-size:10px; font-weight:600; font-family:var(--mono);
-  padding:3px 8px; border-radius:5px; text-transform:uppercase; letter-spacing:0.04em;
-}}
+  animation:fadeUp 0.35s ease both; }}
+@keyframes fadeUp {{ from {{ opacity:0; transform:translateY(10px); }} to {{ opacity:1; transform:translateY(0); }} }}
+.exp-top {{ display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:16px; flex-wrap:wrap; gap:12px; }}
+.exp-top h2 {{ font-size:clamp(17px,3vw,20px); font-weight:600; letter-spacing:-0.02em; margin-bottom:6px; }}
+.tag {{ display:inline-block; font-size:10px; font-weight:600; font-family:var(--mono);
+  padding:3px 8px; border-radius:5px; text-transform:uppercase; letter-spacing:0.04em; }}
 .tw {{ background:rgba(59,125,216,0.12); color:var(--blue); }}
 .tm {{ background:rgba(29,158,117,0.12); color:var(--green); }}
-.tg {{ background:rgba(0,0,0,0.04); color:var(--t2); margin-left:4px; }}
-.grade-pill {{
-  display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600;
-  color:var(--gc); padding:6px 14px; border-radius:20px;
+.tg {{ background:var(--bg3); color:var(--t2); margin-left:4px; }}
+.grade-pill {{ display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600;
+  color:var(--gc); padding:6px 12px; border-radius:20px;
   background:color-mix(in srgb, var(--gc) 8%, transparent);
-  border:1px solid color-mix(in srgb, var(--gc) 20%, transparent);
-}}
-.gp-dot {{ width:6px; height:6px; border-radius:50%; background:var(--gc); animation:pulse 2s infinite; }}
-@keyframes pulse {{ 0%,100%{{opacity:1}} 50%{{opacity:0.4}} }}
+  border:1px solid color-mix(in srgb, var(--gc) 20%, transparent); }}
+.gp-dot {{ width:6px; height:6px; border-radius:50%; background:var(--gc); }}
 
-/* Section titles */
-.stat-section-title {{
-  font-size:10px; font-weight:600; color:var(--t3);
-  text-transform:uppercase; letter-spacing:0.07em;
-  margin:20px 0 8px; padding-left:2px;
-}}
+.stat-section-title {{ font-size:10px; font-weight:600; color:var(--t3);
+  text-transform:uppercase; letter-spacing:0.07em; margin:18px 0 8px; padding-left:2px; }}
+.stats-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr)); gap:8px; margin-bottom:4px; }}
+.st-card {{ background:var(--bg2); border-radius:8px; padding:10px 12px; min-width:0; }}
+.st-label {{ font-size:10px; color:var(--t3); text-transform:uppercase; letter-spacing:0.05em; font-weight:600; margin-bottom:4px; }}
+.st-value {{ font-size:15px; font-weight:600; font-family:var(--mono); letter-spacing:-0.02em; line-height:1.3; overflow-wrap:anywhere; }}
+.st-sub {{ font-size:10px; color:var(--t3); margin-top:3px; line-height:1.4; }}
 
-/* Stat cards */
-.stats-grid {{
-  display:grid; grid-template-columns:repeat(auto-fill, minmax(155px,1fr));
-  gap:8px; margin-bottom:4px;
-}}
-.st-card {{
-  background:var(--bg2); border-radius:8px; padding:10px 12px;
-}}
-.st-label {{
-  font-size:10px; color:var(--t3); text-transform:uppercase;
-  letter-spacing:0.05em; font-weight:600; margin-bottom:4px;
-}}
-.st-value {{
-  font-size:15px; font-weight:600; font-family:var(--mono);
-  letter-spacing:-0.02em; line-height:1.3;
-}}
-.st-sub {{
-  font-size:10px; color:var(--t3); margin-top:3px; line-height:1.4;
-}}
+.top3-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); gap:8px; }}
+.top3-card {{ background:var(--bg2); border-radius:8px; padding:10px 12px; min-width:0; }}
+.top3-rank {{ font-size:10px; color:var(--t3); font-family:var(--mono); font-weight:600; }}
+.top3-strike {{ font-size:16px; font-weight:700; font-family:var(--mono); margin:2px 0; }}
+.top3-val {{ font-size:12px; font-family:var(--mono); color:var(--t2); }}
+.top3-sub {{ font-size:10px; color:var(--t3); line-height:1.4; margin-top:2px; }}
+.note {{ font-size:11px; color:var(--t2); line-height:1.55; margin:8px 0; }}
 
-/* Charts */
-.charts-2col {{
-  display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:16px;
-}}
-@media(max-width:750px) {{ .charts-2col {{ grid-template-columns:1fr; }} }}
-.ch-card {{
-  background:var(--bg2); border-radius:10px; padding:14px;
-}}
-.ch-card h4 {{
-  font-size:10px; color:var(--t3); text-transform:uppercase;
-  letter-spacing:0.05em; font-weight:600; margin-bottom:8px;
-}}
-.ch-wrap {{ position:relative; height:300px; }}
-.ch-wrap canvas {{ position:absolute; inset:0; }}
+.charts-2col {{ display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px; margin-top:14px; }}
+@media(max-width:750px) {{ .charts-2col {{ grid-template-columns:minmax(0,1fr); }} }}
+.ch-card {{ background:var(--bg2); border-radius:10px; padding:14px; min-width:0; }}
+.ch-card h4 {{ font-size:10px; color:var(--t3); text-transform:uppercase; letter-spacing:0.05em; font-weight:600; margin-bottom:8px; }}
+.ch-wrap {{ position:relative; height:250px; }}
+.ch-wrap canvas {{ position:absolute; inset:0; width:100%!important; height:100%!important; }}
+.chart-fallback {{ display:none; font-size:11px; color:var(--t2); line-height:1.55; padding-top:4px; }}
+.no-chart .chart-fallback {{ display:block; }}
+.no-chart .ch-wrap {{ height:auto; min-height:0; }}
+.no-chart .ch-wrap canvas {{ display:none; }}
 
-/* Glossary */
-.glossary {{
-  margin:32px 0 24px; border:1px solid var(--border); border-radius:12px;
-  background:var(--bg2); overflow:hidden;
-}}
-.glossary summary {{
-  padding:14px 20px; cursor:pointer; font-size:13px; font-weight:600;
-  color:var(--t2); list-style:none; user-select:none;
-}}
-.glossary summary::-webkit-details-marker {{ display:none }}
-.glossary[open] summary {{ border-bottom:1px solid var(--border); color:var(--t1); }}
-.gl-grid {{
-  display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr));
-  gap:1px; background:var(--border);
-}}
-.gl-item {{ background:var(--bg2); padding:14px 18px; }}
-.gl-title {{ font-size:11px; font-weight:700; color:var(--t1); margin-bottom:5px; letter-spacing:0.02em; }}
-.gl-body {{ font-size:11px; color:var(--t2); line-height:1.6; }}
+.compare-box {{ background:var(--card); border:1px solid var(--blue); border-radius:14px; padding:clamp(14px,3vw,20px); margin-bottom:20px; min-width:0; }}
+.compare-box h3 {{ font-size:14px; margin-bottom:6px; }}
+.compare-box .ch-wrap {{ height:230px; }}
+.cmp-table {{ width:100%; min-width:420px; border-collapse:collapse; font-size:11px; }}
+.cmp-table th, .cmp-table td {{ padding:7px 8px; border-bottom:1px solid var(--border); text-align:right; font-family:var(--mono); white-space:nowrap; }}
+.cmp-table th:first-child, .cmp-table td:first-child {{ text-align:left; font-family:var(--font); color:var(--t2); }}
+.cmp-table th {{ color:var(--t3); font-weight:600; font-size:10px; }}
 
-/* Guide box */
-.guide-box {{
-  margin: 0 0 28px; border: 1px solid var(--border); border-radius: 12px;
-  background: var(--card); overflow: hidden;
-}}
-.guide-box summary {{
-  padding: 14px 20px; cursor: pointer; font-size: 13px; font-weight: 600;
-  color: var(--t2); list-style: none; user-select: none;
-}}
-.guide-box summary::-webkit-details-marker {{ display: none }}
-.guide-box[open] summary {{ border-bottom: 1px solid var(--border); color: var(--t1); }}
-.guide-grid {{
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 1px; background: var(--border);
-}}
-.gi {{ background: var(--bg2); padding: 13px 17px; font-size: 12px; color: var(--t2); line-height: 1.6; }}
-.gi b {{ color: var(--t1); display: block; margin-bottom: 3px; }}
+.guide-box, .glossary {{ margin:0 0 18px; border:1px solid var(--border); border-radius:12px; background:var(--card); overflow:hidden; }}
+.guide-box summary, .glossary summary {{ padding:12px 16px; min-height:44px; display:flex; align-items:center;
+  cursor:pointer; font-size:13px; font-weight:600; color:var(--t2); list-style:none; user-select:none; }}
+.guide-box summary::-webkit-details-marker, .glossary summary::-webkit-details-marker {{ display:none; }}
+.guide-box[open] summary, .glossary[open] summary {{ border-bottom:1px solid var(--border); color:var(--t1); }}
+.guide-grid, .gl-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr)); gap:1px; background:var(--border); }}
+.fold-body {{ padding:12px 14px; }}
+.gi, .gl-item {{ background:var(--bg2); padding:12px 15px; }}
+.gi {{ font-size:12px; color:var(--t2); line-height:1.55; }}
+.gi b {{ color:var(--t1); display:block; margin-bottom:3px; }}
+.gl-title {{ font-size:11px; font-weight:700; color:var(--t1); margin-bottom:5px; }}
+.gl-body {{ font-size:11px; color:var(--t2); line-height:1.55; }}
 
-/* Footer */
-.footer {{
-  text-align:center; padding:32px 0 0; margin-top:16px;
-  border-top:1px solid var(--border);
-  font-size:11px; color:var(--t3); line-height:1.8;
-}}
+.footer {{ text-align:center; padding:24px 0 0; margin-top:12px; border-top:1px solid var(--border);
+  font-size:11px; color:var(--t3); line-height:1.8; }}
 </style>
 </head>
 <body>
-<button id="theme-toggle" onclick="toggleTheme()">◐</button>
+<button id="theme-toggle" onclick="toggleTheme()" aria-label="Alternar tema claro e escuro" title="Alternar tema">◐</button>
 <div class="shell">
   <div class="hdr">
     <div><h1>BOVA11 <span>Distribuição estatística do OI</span></h1></div>
-    <div class="meta">Referência: {ref.strftime("%d/%b/%Y")} ({ref_tag})<br>Spot ≈ R$ {spot_ref:.2f}<br>Gerado: {now}</div>
+    <div class="meta"><strong>Data-base: {ref_br} ({ref_tag}) · Spot: R$ {spot_ref:.2f}</strong><br>Gerado: {now}</div>
   </div>
 
-  <div class="nav-strip">{nav_items}</div>
+  <div class="summary-block">
+    <div class="summary-title">Vencimentos ativos — inventário comum em ordem de data</div>
+    <div class="table-wrap">
+      <table class="summary-table">
+        <thead><tr><th>Vencimento</th><th>Data</th><th>Prazo</th><th>Max Pain</th><th>OI / parcial</th><th>Cobertura</th><th>μ OI</th><th>σ OI</th><th>Gini</th><th>Top 3 strikes</th><th>Classificação</th></tr></thead>
+        <tbody>{rows_html}</tbody>
+      </table>
+    </div>
+    <div class="compare-controls">
+      <label for="compare-select">Comparador opcional</label>
+      <select id="compare-select" aria-label="Comparar vencimento em foco com outro vencimento">
+        <option value="">Sem comparação</option>
+        {compare_options}
+      </select>
+    </div>
+  </div>
 
-  <details class="guide-box" open>
+  <div class="summary-block">
+    <div class="summary-title">Foco por vencimento</div>
+    <div class="exp-tabs" role="tablist" aria-label="Selecionar vencimento em foco">{tabs_html}</div>
+  </div>
+
+  <section class="compare-box" id="compareBox" hidden aria-live="polite">
+    <h3 id="compareTitle">Comparação</h3>
+    <p class="note" id="compareSummary"></p>
+    <div class="charts-2col">
+      <div class="ch-card">
+        <h4>OI total por strike — sobreposição</h4>
+        <div class="ch-wrap"><canvas id="cmpChart" aria-label="Gráfico comparativo de OI total por strike"></canvas></div>
+        <div class="chart-fallback" id="cmpFallback"></div>
+      </div>
+      <div class="ch-card">
+        <h4>Métricas lado a lado</h4>
+        <div class="table-wrap"><table class="cmp-table" id="cmpTable"></table></div>
+      </div>
+    </div>
+  </section>
+
+  <details class="guide-box">
     <summary>📖 Como interpretar — Distribuição estatística do OI</summary>
     <div class="guide-grid">
       <div class="gi"><b>μ — Centro de massa do OI</b>
-        Strike onde o OI está "equilibrado". Quando μ ≈ Max Pain, a gravidade de pinning é forte. Quando diverge, há assimetria de posicionamento que pode puxar o preço para um lado.</div>
+        Strike médio ponderado pelo OI total. Quando μ fica próximo do Max Pain, a distribuição observada está mais concentrada perto do preço de menor desembolso; quando diverge, descreve assimetria de posicionamento.</div>
       <div class="gi"><b>σ — Dispersão ponderada</b>
-        Baixo: OI concentrado em poucos strikes (efeito de pinning forte). Alto: OI espalhado por toda a cadeia, sem ponto de gravidade claro.</div>
+        Baixo: OI concentrado em poucos strikes. Alto: OI espalhado pela cadeia. Mede dispersão descritiva, não força de pinning.</div>
       <div class="gi"><b>Skewness — Assimetria</b>
-        Negativo: cauda pesada em puts OTM (hedge de queda, viés bearish). Positivo: cauda em calls OTM (financiamento ou viés de alta). Zero: distribuição simétrica.</div>
+        Negativo: cauda mais longa à esquerda (strikes menores). Positivo: cauda à direita (strikes maiores). Zero: distribuição simétrica.</div>
       <div class="gi"><b>Kurtosis — Concentração de pico</b>
-        Acima de 3 (leptocúrtica): pico concentrado, OI agrupado em poucos strikes, pinning mais preciso. Abaixo de 3 (platicúrtica): distribuição achatada, sem concentração clara.</div>
+        Acima de 3 (leptocúrtica): pico concentrado. Abaixo de 3 (platicúrtica): distribuição mais achatada.</div>
       <div class="gi"><b>HHI e Gini — Concentração</b>
-        HHI &gt; 0.25 ou Gini &gt; 0.5: poucos strikes dominam o OI. Alta concentração reforça o campo gravitacional do max pain.</div>
+        Descrevem o quanto poucos strikes dominam o OI. Valores altos indicam concentração; não preveem preço.</div>
+      <div class="gi"><b>Três maiores strikes</b>
+        Participação dos três strikes com maior OI total no vencimento, em % do OI do próprio vencimento. Cada vencimento soma 100% entre todos os strikes.</div>
       <div class="gi"><b>Entropia de Shannon — Desordem</b>
-        Alta: OI distribuído uniformemente (mais incerteza). Baixa: concentrado. O ratio mostra o percentual de uniformidade — 100% = máxima dispersão, 0% = completamente concentrado.</div>
+        Alta: OI distribuído uniformemente. Baixa: concentrado. O ratio expressa a fração da entropia máxima.</div>
       <div class="gi"><b>R² gaussiano — Ajuste descritivo</b>
         Mede a proximidade do perfil de OI a uma curva gaussiana. Não testa normalidade nem prevê preços.</div>
     </div>
@@ -963,56 +1113,205 @@ body {{ background:var(--bg); color:var(--t1); font-family:var(--font); -webkit-
   <details class="glossary">
     <summary>📖 Glossário — o que cada métrica estatística significa</summary>
     <div class="gl-grid">
-      <div class="gl-item">
-        <div class="gl-title">μ — Média ponderada (centro de massa)</div>
-        <div class="gl-body">O strike onde, se você "equilibrasse" toda a distribuição como uma régua, ela ficaria nivelada. Quando μ coincide com o max pain, a maior parte da exposição dos dealers está centrada no ponto de mínima perda, reforçando o efeito gravitacional. Quando μ diverge do max pain, existe assimetria de posicionamento que pode puxar o preço para um lado.</div>
-      </div>
-      <div class="gl-item">
-        <div class="gl-title">σ — Desvio padrão ponderado (dispersão)</div>
-        <div class="gl-body">Mede o quanto o OI está espalhado. σ baixo = OI extremamente concentrado em poucos strikes (efeito pinning forte). σ alto = distribuição espalhada por toda a cadeia, sem ponto de gravidade claro.</div>
-      </div>
-      <div class="gl-item">
-        <div class="gl-title">Skewness — Assimetria</div>
-        <div class="gl-body">Zero = distribuição simétrica. Negativo = cauda pesada à esquerda (mais OI em puts OTM profundas — proteção contra queda, viés bearish). Positivo = cauda à direita (mais OI em calls OTM — posicionamento para alta ou operações de financiamento).</div>
-      </div>
-      <div class="gl-item">
-        <div class="gl-title">Kurtosis — Concentração de pico</div>
-        <div class="gl-body">A distribuição normal tem curtose 3 (excesso 0). Acima de 3 (leptocúrtica) = pico concentrado com caudas finas, OI agrupado em poucos strikes. Abaixo de 3 (platicúrtica) = distribuição achatada e uniforme, sem concentração clara em nenhum ponto.</div>
-      </div>
-      <div class="gl-item">
-        <div class="gl-title">HHI — Índice Herfindahl-Hirschman</div>
-        <div class="gl-body">Índice de concentração que vai de 1/N (OI perfeitamente uniforme entre todos os strikes) a 1.0 (todo o OI em um único strike). Acima de 0.25 indica concentração alta — poucos strikes dominam o posicionamento.</div>
-      </div>
-      <div class="gl-item">
-        <div class="gl-title">Gini — Desigualdade de distribuição</div>
-        <div class="gl-body">0 = todos os strikes têm exatamente o mesmo OI. 1 = todo o OI está em um único strike. Valores acima de 0.5 indicam concentração significativa, com a maioria dos strikes tendo OI negligenciável comparado ao pico.</div>
-      </div>
-      <div class="gl-item">
-        <div class="gl-title">Entropia de Shannon — Desordem informacional</div>
-        <div class="gl-body">Máxima quando o OI está uniformemente distribuído (máxima incerteza sobre onde o preço "quer ir"). Mínima quando está concentrado em um único strike. O ratio entropia/máximo expressa o percentual de uniformidade — 100% = totalmente uniforme, 0% = totalmente concentrado.</div>
-      </div>
-      <div class="gl-item">
-        <div class="gl-title">R² Gaussiano — Ajuste à curva normal</div>
-        <div class="gl-body">Qualidade descritiva do ajuste do perfil de OI a uma curva gaussiana. R² próximo de 1 indica menor erro do ajuste; valores baixos indicam maior erro. Não é teste de normalidade nem evidência de previsibilidade do preço.</div>
-      </div>
+      <div class="gl-item"><div class="gl-title">μ — Média ponderada (centro de massa)</div>
+        <div class="gl-body">Strike médio ponderado pelo OI total de cada strike. Resume onde a distribuição está centrada; divergência do Max Pain descreve assimetria, sem indicar direção futura.</div></div>
+      <div class="gl-item"><div class="gl-title">σ — Desvio padrão ponderado (dispersão)</div>
+        <div class="gl-body">Mede o quanto o OI está espalhado entre strikes. σ baixo indica concentração em poucos strikes; σ alto indica distribuição mais ampla.</div></div>
+      <div class="gl-item"><div class="gl-title">Skewness — Assimetria</div>
+        <div class="gl-body">Zero = distribuição simétrica. Negativo = cauda à esquerda (mais peso em strikes menores). Positivo = cauda à direita (mais peso em strikes maiores).</div></div>
+      <div class="gl-item"><div class="gl-title">Kurtosis — Concentração de pico</div>
+        <div class="gl-body">A distribuição normal tem curtose 3 (excesso 0). Acima de 3 = pico concentrado; abaixo de 3 = distribuição mais achatada.</div></div>
+      <div class="gl-item"><div class="gl-title">HHI — Índice Herfindahl-Hirschman</div>
+        <div class="gl-body">Concentração entre strikes: vai de 1/N (uniforme) a 1 (todo o OI em um strike). Valores mais altos indicam poucos strikes dominando o OI.</div></div>
+      <div class="gl-item"><div class="gl-title">Gini — Desigualdade de distribuição</div>
+        <div class="gl-body">0 = todos os strikes com o mesmo OI. 1 = todo o OI em um único strike. Valores altos indicam concentração em poucos strikes.</div></div>
+      <div class="gl-item"><div class="gl-title">Entropia de Shannon — Desordem informacional</div>
+        <div class="gl-body">Máxima quando o OI está uniformemente distribuído; mínima quando concentrado em um strike. O ratio expressa a fração da entropia máxima.</div></div>
+      <div class="gl-item"><div class="gl-title">R² Gaussiano — Ajuste à curva normal</div>
+        <div class="gl-body">Qualidade descritiva do ajuste do perfil de OI a uma curva gaussiana. R² próximo de 1 indica menor erro do ajuste; não é teste de normalidade nem evidência de previsibilidade.</div></div>
     </div>
   </details>
 
   <div class="footer">
     BOVA11 OI Distribution Analysis — Ajuste gaussiano, concentração e forma<br>
-    Métricas: HHI, Gini, Entropia de Shannon, Skewness, Kurtosis, R² descritivo<br>
-    Não constitui recomendação de investimento.
+    Métricas descritivas: HHI, Gini, Entropia de Shannon, Skewness, Kurtosis, R² descritivo<br>
+    Não é probabilidade nem constitui recomendação de investimento.
   </div>
 </div>
 
 <script>
-Chart.defaults.color = '#9C9A91';
-Chart.defaults.borderColor = 'rgba(0,0,0,0.06)';
-Chart.defaults.font.family = "'Instrument Sans', sans-serif";
-Chart.defaults.font.size = 10;
-</script>
+(function() {{
+  const DATA = {payload_json};
+  const tabs = Array.from(document.querySelectorAll('[data-exp-tab]'));
+  const panels = Array.from(document.querySelectorAll('[data-exp-panel]'));
+  const compareSelect = document.getElementById('compare-select');
+  const compareBox = document.getElementById('compareBox');
+  const compareTitle = document.getElementById('compareTitle');
+  const compareSummary = document.getElementById('compareSummary');
+  const compareTable = document.getElementById('cmpTable');
+  const compareFallback = document.getElementById('cmpFallback');
+  let active = 0;
+  let compareChart = null;
 
+  function finite(v) {{ return typeof v === 'number' && Number.isFinite(v); }}
+  function fmtK(v) {{
+    if (!finite(v)) return 'N/A';
+    const a = Math.abs(v);
+    if (a >= 1e6) return (v/1e6).toFixed(1) + 'M';
+    if (a >= 1e3) return (v/1e3).toFixed(0) + 'k';
+    return Math.round(v).toString();
+  }}
+  function fmtNum(v, digits, suffix) {{
+    if (!finite(v)) return 'N/A';
+    return v.toFixed(digits) + (suffix || '');
+  }}
+  function fmtSigned(v, digits, suffix) {{
+    if (!finite(v)) return '';
+    return (v >= 0 ? '+' : '') + v.toFixed(digits) + (suffix || '');
+  }}
+  function fmtPct(v, digits) {{
+    if (!finite(v)) return 'N/A';
+    return v.toFixed(digits === undefined ? 1 : digits) + '%';
+  }}
+  function esc(text) {{
+    return String(text == null ? '' : text).replace(/[&<>"']/g, ch => ({{
+      '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+    }}[ch]));
+  }}
+
+  function activate(idx, focusTab) {{
+    if (!panels.length) return;
+    idx = Math.max(0, Math.min(panels.length - 1, idx));
+    active = idx;
+    panels.forEach((panel, i) => {{
+      const on = i === idx;
+      panel.hidden = !on;
+      panel.classList.toggle('is-active', on);
+    }});
+    tabs.forEach((tab, i) => {{
+      const on = i === idx;
+      tab.classList.toggle('is-active', on);
+      tab.setAttribute('aria-selected', on ? 'true' : 'false');
+      tab.tabIndex = on ? 0 : -1;
+      if (on && focusTab) tab.focus();
+    }});
+    if (window.__oiInit && window.__oiInit[idx]) window.__oiInit[idx]();
+    if (!window.Chart) document.documentElement.classList.add('no-chart');
+    window.requestAnimationFrame(() => {{
+      const charts = (window.__oiCharts || {{}})[idx];
+      if (charts) Object.values(charts).forEach(chart => {{ try {{ chart.resize(); }} catch (e) {{}} }});
+    }});
+    updateCompare();
+  }}
+
+  function buildCompareTable(a, b) {{
+    const am = a.metrics || {{}};
+    const bm = b.metrics || {{}};
+    const rows = [
+      ['Max Pain', finite(am.max_pain) ? 'R$ ' + fmtNum(am.max_pain, 0) : 'N/A', finite(bm.max_pain) ? 'R$ ' + fmtNum(bm.max_pain, 0) : 'N/A', fmtSigned(finite(am.max_pain) && finite(bm.max_pain) ? bm.max_pain - am.max_pain : null, 0)],
+      ['OI total', fmtK(am.total_oi_sum), fmtK(bm.total_oi_sum), fmtSigned(finite(am.total_oi_sum) && finite(bm.total_oi_sum) ? bm.total_oi_sum - am.total_oi_sum : null, 0)],
+      ['Cobertura de OI', fmtPct(finite(a.coverage) ? a.coverage * 100 : null, 1), fmtPct(finite(b.coverage) ? b.coverage * 100 : null, 1), ''],
+      ['μ OI (centro de massa)', fmtNum(am.oi_weighted_mean, 2, ''), fmtNum(bm.oi_weighted_mean, 2, ''), fmtSigned(finite(am.oi_weighted_mean) && finite(bm.oi_weighted_mean) ? bm.oi_weighted_mean - am.oi_weighted_mean : null, 2)],
+      ['σ OI (dispersão)', fmtNum(am.oi_weighted_std, 2, ''), fmtNum(bm.oi_weighted_std, 2, ''), fmtSigned(finite(am.oi_weighted_std) && finite(bm.oi_weighted_std) ? bm.oi_weighted_std - am.oi_weighted_std : null, 2)],
+      ['Gini', fmtNum(am.gini, 3, ''), fmtNum(bm.gini, 3, ''), fmtSigned(finite(am.gini) && finite(bm.gini) ? bm.gini - am.gini : null, 3)],
+      ['HHI', fmtNum(am.hhi, 4, ''), fmtNum(bm.hhi, 4, ''), fmtSigned(finite(am.hhi) && finite(bm.hhi) ? bm.hhi - am.hhi : null, 4)],
+      ['R² ajuste normal', fmtNum(am.normal_r_squared, 4, ''), fmtNum(bm.normal_r_squared, 4, ''), fmtSigned(finite(am.normal_r_squared) && finite(bm.normal_r_squared) ? bm.normal_r_squared - am.normal_r_squared : null, 4)],
+      ['Concentração em 3 strikes', fmtPct(am.top3_share, 1), fmtPct(bm.top3_share, 1), fmtSigned(finite(am.top3_share) && finite(bm.top3_share) ? bm.top3_share - am.top3_share : null, 1, ' p.p.')],
+      ['Classificação', esc(am.grade || 'N/A'), esc(bm.grade || 'N/A'), ''],
+    ];
+    let html = '<thead><tr><th>Métrica</th><th>' + esc(a.label) + '</th><th>' + esc(b.label) + '</th><th>Δ (comparador − foco)</th></tr></thead><tbody>';
+    rows.forEach(row => {{
+      html += '<tr><td>' + row[0] + '</td><td>' + row[1] + '</td><td>' + row[2] + '</td><td>' + row[3] + '</td></tr>';
+    }});
+    html += '</tbody>';
+    compareTable.innerHTML = html;
+  }}
+
+  function updateCompare() {{
+    const value = compareSelect ? compareSelect.value : '';
+    if (!compareBox) return;
+    if (value === '' || !DATA[Number(value)]) {{
+      compareBox.hidden = true;
+      if (compareChart) {{ compareChart.destroy(); compareChart = null; }}
+      compareFallback.textContent = '';
+      return;
     }}
+    const a = DATA[active];
+    const b = DATA[Number(value)];
+    compareBox.hidden = false;
+    compareTitle.textContent = 'Comparação: ' + a.label + ' × ' + b.label;
+    const am = a.metrics || {{}};
+    const bm = b.metrics || {{}};
+    compareSummary.textContent = 'Max Pain: ' + (finite(am.max_pain) ? 'R$ ' + fmtNum(am.max_pain, 0) : 'N/A') +
+      ' vs ' + (finite(bm.max_pain) ? 'R$ ' + fmtNum(bm.max_pain, 0) : 'N/A') +
+      ' · OI total: ' + fmtK(am.total_oi_sum) + ' vs ' + fmtK(bm.total_oi_sum) +
+      ' · Top 3 strikes: ' + (finite(am.top3_share) ? fmtPct(am.top3_share, 1) : 'N/A') +
+      ' vs ' + (finite(bm.top3_share) ? fmtPct(bm.top3_share, 1) : 'N/A') + '.';
+    buildCompareTable(a, b);
+
+    const labelSet = new Set();
+    (a.strikes || []).forEach(s => {{ if (finite(s)) labelSet.add(s); }});
+    (b.strikes || []).forEach(s => {{ if (finite(s)) labelSet.add(s); }});
+    const strikes = Array.from(labelSet).sort((x, y) => x - y);
+    const mapA = new Map();
+    (a.strikes || []).forEach((s, i) => mapA.set(s, (a.total_oi || [])[i]));
+    const mapB = new Map();
+    (b.strikes || []).forEach((s, i) => mapB.set(s, (b.total_oi || [])[i]));
+    const dataA = strikes.map(s => mapA.has(s) ? mapA.get(s) : null);
+    const dataB = strikes.map(s => mapB.has(s) ? mapB.get(s) : null);
+
+    compareFallback.textContent = 'Visão textual: ' + strikes.map((s, i) =>
+      'R$ ' + s + ': foco ' + fmtK(dataA[i]) + ', comparador ' + fmtK(dataB[i])
+    ).join('; ') + '.';
+
+    if (!window.Chart) {{
+      document.documentElement.classList.add('no-chart');
+      compareFallback.textContent = 'Chart.js indisponível. ' + compareFallback.textContent;
+      return;
+    }}
+    if (compareChart) compareChart.destroy();
+    compareChart = new Chart(document.getElementById('cmpChart'), {{
+      type: 'bar',
+      data: {{
+        labels: strikes,
+        datasets: [
+          {{ label: a.label, data: dataA, backgroundColor: 'rgba(46,107,191,0.55)', borderRadius: 2 }},
+          {{ label: b.label, data: dataB, backgroundColor: 'rgba(184,114,10,0.55)', borderRadius: 2 }},
+        ]
+      }},
+      options: {{
+        responsive: true, maintainAspectRatio: false,
+        interaction: {{ mode: 'index', intersect: false }},
+        plugins: {{ legend: {{ position: 'top', labels: {{ boxWidth: 8, padding: 8, font: {{ size: 9 }} }} }} }},
+        scales: {{
+          x: {{ ticks: {{ font: {{ size: 9, family: 'var(--mono)' }} }}, grid: {{ display: false }} }},
+          y: {{ ticks: {{ callback: v => fmtK(v), font: {{ size: 9, family: 'var(--mono)' }} }},
+               grid: {{ color: 'rgba(128,128,128,0.14)' }} }}
+        }}
+      }}
+    }});
+  }}
+
+  tabs.forEach((tab, i) => {{
+    tab.addEventListener('click', () => activate(i, false));
+    tab.addEventListener('keydown', ev => {{
+      if (ev.key === 'ArrowRight') {{ ev.preventDefault(); activate((i + 1) % tabs.length, true); }}
+      else if (ev.key === 'ArrowLeft') {{ ev.preventDefault(); activate((i - 1 + tabs.length) % tabs.length, true); }}
+      else if (ev.key === 'Home') {{ ev.preventDefault(); activate(0, true); }}
+      else if (ev.key === 'End') {{ ev.preventDefault(); activate(tabs.length - 1, true); }}
+    }});
+  }});
+  if (compareSelect) compareSelect.addEventListener('change', updateCompare);
+
+  if (!window.Chart) document.documentElement.classList.add('no-chart');
+  if (window.Chart) {{
+    Chart.defaults.color = 'var(--t3)';
+    Chart.defaults.borderColor = 'rgba(128,128,128,0.14)';
+    Chart.defaults.font.family = "'Instrument Sans', sans-serif";
+    Chart.defaults.font.size = 10;
+  }}
+  activate(0, false);
+}})();
 </script>
 </body>
 </html>"""
@@ -1044,7 +1343,7 @@ def main():
         print(f"  → {cfg['label']}...")
         r = analyze_one(data_dir, cfg, ref, args.spot)
         if r is None:
-            print(f"    ⚠ Sem dados, pulando...")
+            print("    ⚠ Sem dados, pulando...")
             continue
         d = r.dist
         if d.oi_coverage < 1:
@@ -1054,6 +1353,7 @@ def main():
             print(f"    MP=R${d.max_pain:.0f}  μ=R${d.oi_weighted_mean:.2f}  σ=R${d.oi_weighted_std:.2f}")
             print(f"    Skew={d.skewness:+.3f}  Kurt={d.kurtosis:.3f}  R²={d.normal_r_squared:.4f}")
             print(f"    HHI={d.hhi:.4f}  Gini={d.gini:.3f}  Entropy={d.entropy:.2f}b")
+            print(f"    Top 3 strikes={_fmt_opt(d.top3_share, 1, '%')}")
         print(f"    {d.concentration_grade} · {d.shape_desc}")
         results.append(r)
 
