@@ -4,9 +4,11 @@ Sistema em Python que lê os CSVs diários de opções da B3 e gera o dashboard 
 
 **Site publicado:** https://leocarneiroo.github.io/bova11-dashboard/
 
+> **Evolução e auditoria:** o roteiro de melhorias, os critérios de revisão por frente e os limites conhecidos estão em [docs/evolucao/README.md](docs/evolucao/README.md), com origem na [auditoria de 17/12/2026](docs/auditoria_bova11_2026-12-17.md). A frente de integração e o roteiro de validação local estão em [docs/evolucao/13.md](docs/evolucao/13.md). A documentação dos scripts automáticos legados está em [docs/README_AUTO.md](docs/README_AUTO.md).
+
 ## Estrutura
 
-Este é o único repositório do projeto. Ele tem duas branches:
+Branches permanentes do projeto
 
 | Branch | Conteúdo |
 |---|---|
@@ -17,12 +19,14 @@ O `output/` local é um worktree da `gh-pages`: o runner gera ali e publica com 
 
 ```
 bova11_runner.py            ponto de entrada
-scripts/                    12 módulos de análise + shared/helper + bova11_prune_site.py
+scripts/                    12 módulos de análise + shared/helper + validador e poda
 tests/                      suíte de testes
 data/                       CSVs diários da B3 (entrada)
 history/                    JSONs acumulados (não apagar)
-docs/                       documentação dos módulos
+docs/                       documentação, auditorias e frentes de evolução
 ```
+
+O índice reúne 15 páginas em seis áreas. Após os módulos diários, o runner grava os preços do ETF em `history/prices/`, reconstrói o estudo temporal e gera Próximo pregão e Placar. As emissões e realizações ficam em `history/bova11_forecasts.jsonl`. Preserve esse arquivo. A ausência de dados pode levar à abstenção.
 
 ## Como rodar
 
@@ -31,6 +35,18 @@ python3 bova11_runner.py
 ```
 
 O runner detecta as datas D-1 e D pelos CSVs em `data/`, pede os spots, roda os módulos em sequência, gera o `index.html` e pergunta se deve publicar no Pages.
+
+**Operação sem publicação:** gerar os arquivos localmente e rodar validações **não publica**. A publicação só ocorre após confirmação explícita no runner, poda da `output/` e commit na `gh-pages`. Para testes integrados, rode em cópia temporária do workspace, com `output/` próprio, respondendo **não** à publicação; não edite `output/`, `history/` nem faça `git push` durante a validação. O validador `scripts/bova11_validate_site.py` é somente leitura.
+
+### Validação local do site
+
+```bash
+python3 scripts/bova11_validate_site.py --output output --ref-date 2026-12-16
+# ou, com o ambiente virtual do repositório:
+.venv/bin/python scripts/bova11_validate_site.py --output output --ref-date 2026-12-16
+```
+
+O utilitário confere `index.html`, `const MODULES = [...];`, os 15 módulos (incluindo os dois novos), a existência dos HTMLs e recursos locais referenciados e a data apenas em arquivos que tenham metadado explícito. Arquivos sem metadado são listados como **data não verificada**. Ele não valida cálculos, origem dos dados, JavaScript em execução nem publicação. Detalhes e roteiro em [docs/evolucao/13.md](docs/evolucao/13.md).
 
 ### Planilha complementar de opções
 
@@ -55,6 +71,12 @@ Módulo individual:
 ```bash
 python3 scripts/bova11_max_pain.py
 ```
+
+## Dados, simulação e cautela nos cálculos
+
+- **Dados adicionais:** os CSVs atuais não identificam posição líquida de dealers, agressor, corretora, ordem de toque nem P&L realizável. A auditoria também aponta ausência de série versionada de abertura/máxima/mínima/fechamento, calendário, cadastro de instrumentos, horário de captura, unidade confirmada das gregas e quantidade negociada. Fontes externas que faltarem devem ser explicitadas; não inventar quantidade negociada, horário de captura, participantes, preços de execução ou unidades não confirmadas. Ver [dados adicionais prioritários](docs/auditoria_bova11_2026-12-17.md).
+- **Simulação não é emissão:** resultados reconstruídos do placar e da auditoria são simulações retrospectivas e nunca contam como previsões publicadas antes da abertura. O placar deve separar reconstruções, pendências e emissões reais, com horário de corte, versão e registro imutável.
+- **Cautela nos cálculos:** valores desconhecidos permanecem nulos e zero observado é válido; totais parciais exigem cobertura explícita; GEX estático e perfis modelados não se preenchem mutuamente; flip depende de troca de sinal e cobertura; unidades de delta/vanna/vega/theta precisam estar declaradas. Nada no painel é recomendação automática de investimento.
 
 ## Testes
 
