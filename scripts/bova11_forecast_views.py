@@ -269,6 +269,15 @@ _ORIGIN_INFO: Dict[str, Dict[str, str]] = {
             "horário de emissão informado e não é recertificada por esta página."
         ),
     },
+    "pre_close": {
+        "label": "Emissão antes do fechamento",
+        "short": "pré-fechamento",
+        "css": "origin-late",
+        "description": (
+            "Dados ainda sujeitos a alterações. Esta emissão fica separada do "
+            "placar de previsões feitas após o fechamento."
+        ),
+    },
     "late": {
         "label": "Emissão atrasada",
         "short": "atrasada",
@@ -313,7 +322,7 @@ def _origin_info(value: Any) -> Dict[str, str]:
     if raw:
         info["label"] = f"Origem não reconhecida: {raw}"
         info["description"] = (
-            "Valor de origem fora de 'live', 'late' e 'replay'. O grupo fica "
+            "Valor de origem fora de 'live', 'pre_close', 'late' e 'replay'. O grupo fica "
             "isolado e não é somado a outras origens."
         )
     return info
@@ -1509,7 +1518,7 @@ def _build_scoreboard_groups(records: Any) -> Tuple[List[Dict[str, Any]], List[s
         )
         grouped.setdefault(key, []).append(rec)
 
-    origin_order = {"live": 0, "late": 1, "replay": 2, "unknown": 3}
+    origin_order = {"live": 0, "late": 1, "pre_close": 2, "replay": 3, "unknown": 4}
     groups: List[Dict[str, Any]] = []
     for key, group_records in grouped.items():
         enriched = []
@@ -1570,7 +1579,7 @@ def _render_scoreboard_html(records: Any, forecast: Any) -> str:
     origins_present = {}
     for g in groups:
         origins_present[g["origin"]["key"]] = g["origin"]["label"]
-    origin_order = {"live": 0, "late": 1, "replay": 2, "unknown": 3}
+    origin_order = {"live": 0, "late": 1, "pre_close": 2, "replay": 3, "unknown": 4}
     origins = sorted(
         origins_present.items(), key=lambda item: (origin_order.get(item[0], 9), item[0])
     )

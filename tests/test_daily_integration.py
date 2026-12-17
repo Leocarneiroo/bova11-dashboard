@@ -21,13 +21,16 @@ class DailyIntegrationTests(unittest.TestCase):
             self.assertEqual(len(modules), 15)
             old = "bova11_skew_history.html"
             (Path(tmp) / old).write_text("antigo")
+            removed = "bova11_max_pain.html"
+            (Path(tmp) / removed).write_text("antigo")
             before = runner.report_versions(modules)
+            (Path(tmp) / removed).unlink()
             for m in modules:
-                if m["file"] != old:
+                if m["file"] not in (old, removed):
                     (Path(tmp) / m["file"]).write_text("novo")
             stale = runner.stale_reports(modules, before, ["bova11_auto.py", "bova11_daily_forecast.py"])
             self.assertCountEqual(stale, [
-                old, "bova11_next.html", "bova11_scoreboard.html",
+                old, removed, "bova11_next.html", "bova11_scoreboard.html",
                 "bova11_rankings_pro_15dez_vs_16dez.html", "bova11_gex_pro_15dez_vs_16dez.html",
             ])
 
@@ -85,6 +88,21 @@ class DailyIntegrationTests(unittest.TestCase):
         self.assertIsNone(shown[1]["actual_close"])
         self.assertIsNone(shown[1]["hit"])
         self.assertTrue(today["hit"])
+
+    def test_live_supersedes_pre_close_with_same_inputs(self):
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp, "prices.csv")
+            ref = "2026-12-16"
+            p.write_text("date,close\n2026-12-16,161.05\n")
+            row = dict(date=ref, target_date="2026-12-17", spot=161.05, model="Referência",
+                       signal="queda", version="1", p_up=.45, lower=158, upper=163, reason="teste")
+            with patch.object(daily, "prepare_rows", return_value=([row], row, "hash")), \
+                    patch.object(daily, "walk_forward", return_value=[row]):
+                for hour, origin in [(14, "pre_close"), (20, "live")]:
+                    result = daily.generate_daily(tmp, tmp, tmp, ref, "16dez", 161.05, 160.3, p,
+                                                  now=f"{ref}T{hour}:00:00-03:00")
+                    self.assertEqual(result["origin"], origin)
+                    self.assertIn(f"T{hour}:", result["issued_at"])
 
     def test_discrepancy_blocks_projection(self):
         with TemporaryDirectory() as tmp:

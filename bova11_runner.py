@@ -259,7 +259,7 @@ def stale_reports(modules, before, errors):
             ("bova11_next.", "bova11_daily_forecast"),
             ("bova11_scoreboard.", "bova11_daily_forecast"),
         ) if file.startswith(prefix)), Path(file).stem)
-        if owner in failed or after.get(file) == before.get(file):
+        if owner in failed or file not in after or after[file] == before.get(file):
             unavailable.append(file)
     return unavailable
 

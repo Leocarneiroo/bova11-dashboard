@@ -182,9 +182,12 @@ def generate_daily(data_dir, history_dir, output_dir, ref_date, ref_tag, spot, p
             if not warnings:
                 issuance.pop("origin", None)
             settled = update_ledger(ledger, issuance, prices, now=now)
-        original = next((r for r in settled if r["date"] == ref_date
-                         and r["model"] == forecast["model"] and r["version"] == forecast["version"]
-                         and r.get("source_hash") == fingerprint), None)
+        # Uma coleta preliminar pode ter o mesmo hash da emissão após o fechamento.
+        candidates = (r for r in settled if r["date"] == ref_date
+                      and r["model"] == forecast["model"] and r["version"] == forecast["version"]
+                      and r.get("source_hash") == fingerprint
+                      and (r["origin"] == "replay") == bool(warnings))
+        original = max(candidates, key=lambda r: r["origin"] in ("live", "late"), default=None)
         if original:
             forecast.update(origin=original["origin"], issued_at=original["issued_at"])
     render_views(output_dir, forecast, scoreboard_rows(results, settled, ref_date))

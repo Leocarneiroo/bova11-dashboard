@@ -268,6 +268,7 @@ class ForecastViewsContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for origin, label in [
                 ("live", "Emissão ao vivo"),
+                ("pre_close", "Emissão antes do fechamento"),
                 ("late", "Emissão atrasada"),
                 ("replay", "Reconstrução retrospectiva"),
                 ("outra", "Origem não reconhecida"),
