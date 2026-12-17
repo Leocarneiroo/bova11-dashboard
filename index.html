@@ -1,727 +1,764 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
-<head>
+<head><meta name="bova11-ref-date" content="2026-12-16">
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>BOVA11 Dashboard - 15/Dez vs 16/Dez</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="color-scheme" content="light dark">
+    <title>BOVA11 · Rankings &amp; Overview</title>
+    <script>
+        (function() {
+            try {
+                var saved = localStorage.getItem('bova11-theme');
+                if (saved === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+                else document.documentElement.removeAttribute('data-theme');
+            } catch (e) {}
+        })();
+    </script>
     <style>
-        :root {
-            --bg: #f3f5f7;
-            --surface: #ffffff;
-            --surface-2: #f7f9fb;
-            --surface-3: #eef3f8;
-            --border: #dce2e8;
-            --border-strong: #c9d3dd;
-            --text: #111827;
-            --muted: #5f6b7a;
-            --soft: #7a8696;
-            --accent: #2563eb;
-            --accent-soft: rgba(37, 99, 235, 0.08);
-            --danger: #c33c31;
-            --shadow: 0 18px 45px rgba(17, 24, 39, 0.06);
-            --sidebar-w: 330px;
-            --topbar-h: 56px;
-            --font: 'Instrument Sans', system-ui, sans-serif;
-            --mono: 'JetBrains Mono', monospace;
-        }
-        [data-theme="dark"] {
-            --bg: #0f141b;
-            --surface: #141b23;
-            --surface-2: #19212b;
-            --surface-3: #1f2933;
-            --border: #273240;
-            --border-strong: #334155;
-            --text: #e5ebf3;
-            --muted: #a3afbf;
-            --soft: #7d8a9b;
-            --accent: #6ea8ff;
-            --accent-soft: rgba(110, 168, 255, 0.12);
-            --danger: #f87171;
-            --shadow: 0 22px 50px rgba(0, 0, 0, 0.28);
-        }
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        html, body { height: 100%; }
-        body {
-            font-family: var(--font);
-            background: var(--bg);
-            color: var(--text);
-            display: flex;
-            min-height: 100vh;
-            height: 100dvh;
-            overflow: hidden;
-        }
-        button { font: inherit; }
-        .mono { font-family: var(--mono); }
-        .topbar {
-            display: none;
-            align-items: center;
-            gap: 12px;
-            min-height: var(--topbar-h);
-            padding: 12px 16px;
-            background: var(--surface);
-            border-bottom: 1px solid var(--border);
-            position: relative;
-            z-index: 180;
-        }
-        .hamburger, .theme-toggle {
-            border: 1px solid var(--border);
-            background: var(--surface);
-            color: var(--text);
-            border-radius: 999px;
-            padding: 9px 12px;
-            cursor: pointer;
-            transition: border-color 0.2s ease, color 0.2s ease, background 0.2s ease;
-        }
-        .hamburger:hover, .theme-toggle:hover {
-            border-color: var(--accent);
-            color: var(--accent);
-        }
-        .topbar-title {
-            min-width: 0;
-            display: flex;
-            flex-direction: column;
-            gap: 2px;
-        }
-        .topbar-title strong {
-            font-size: 0.98rem;
-            line-height: 1.2;
-        }
-        .topbar-title span {
-            font-size: 0.72rem;
-            color: var(--muted);
-            line-height: 1.2;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-        .overlay {
-            display: none;
-            position: fixed;
-            inset: 0;
-            background: rgba(15, 23, 42, 0.4);
-            backdrop-filter: blur(2px);
-            z-index: 190;
-        }
-        .overlay.open { display: block; }
-        .sidebar {
-            width: var(--sidebar-w);
-            background: var(--surface);
-            border-right: 1px solid var(--border);
-            display: flex;
-            flex-direction: column;
-            flex-shrink: 0;
-            min-height: 100%;
-            box-shadow: inset -1px 0 0 rgba(255,255,255,0.02);
-        }
-        @media (min-width: 981px) {
-            body.sidebar-collapsed .sidebar { display: none; }
-        }
-        .brand {
-            padding: 28px 24px 20px;
-            border-bottom: 1px solid var(--border);
-        }
-        .brand-kicker {
-            font-size: 0.7rem;
-            letter-spacing: 0.12em;
-            text-transform: uppercase;
-            color: var(--soft);
-            margin-bottom: 10px;
-            font-family: var(--mono);
-        }
-        .brand h1 {
-            font-size: 1.18rem;
-            letter-spacing: -0.03em;
-            margin-bottom: 6px;
-        }
-        .brand p {
-            font-size: 0.88rem;
-            color: var(--muted);
-            line-height: 1.5;
-            max-width: 28ch;
-        }
-        .menu {
-            padding: 18px 16px 22px;
-            overflow-y: auto;
-            flex: 1;
-            min-height: 0;
-        }
-        .menu-group + .menu-group {
-            margin-top: 10px;
-        }
-        .group-toggle {
-            width: 100%;
-            border: none;
-            background: transparent;
-            color: var(--text);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 10px 10px 10px 12px;
-            border-radius: 12px;
-            cursor: pointer;
-            font-weight: 600;
-            letter-spacing: -0.01em;
-        }
-        .group-toggle:hover {
-            background: var(--surface-2);
-        }
-        .group-toggle::after {
-            content: '+';
-            color: var(--muted);
-            font-weight: 500;
-        }
-        .group-toggle.expanded::after {
-            content: '−';
-        }
-        .group-count {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            min-width: 28px;
-            height: 22px;
-            padding: 0 8px;
-            border-radius: 999px;
-            border: 1px solid var(--border);
-            color: var(--muted);
-            font-size: 0.74rem;
-            font-family: var(--mono);
-        }
-        .group-items {
-            display: none;
-            gap: 6px;
-            padding: 6px 0 4px;
-        }
-        .group-items.expanded {
-            display: grid;
-        }
-        .menu-item {
-            border: 1px solid transparent;
-            background: transparent;
-            width: 100%;
-            text-align: left;
-            padding: 12px 14px;
-            border-radius: 14px;
-            cursor: pointer;
-            display: grid;
-            gap: 4px;
-            color: var(--text);
-            transition: background 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
-        }
-        .menu-item:hover {
-            background: var(--surface-2);
-            border-color: var(--border);
-            transform: translateY(-1px);
-        }
-        .menu-item.active {
-            background: var(--accent-soft);
-            border-color: rgba(37, 99, 235, 0.2);
-        }
-        .mi-title {
-            font-size: 0.92rem;
-            font-weight: 600;
-            letter-spacing: -0.01em;
-        }
-        .mi-desc {
-            font-size: 0.76rem;
-            line-height: 1.45;
-            color: var(--muted);
-        }
-        .content {
-            flex: 1;
-            min-width: 0;
-            display: flex;
-            flex-direction: column;
-            overflow: hidden;
-        }
-        .content-shell {
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-            padding: 18px 20px 20px;
-            height: 100%;
-            min-height: 0;
-        }
-        .context-bar {
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: 20px;
-            padding: 18px 20px;
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            gap: 18px;
-            box-shadow: var(--shadow);
-        }
-        .sidebar-toggle {
-            flex-shrink: 0;
-            border: 1px solid var(--border);
-            background: var(--surface);
-            color: var(--text);
-            border-radius: 999px;
-            padding: 9px 12px;
-            cursor: pointer;
-        }
-        .sidebar-toggle:hover {
-            border-color: var(--accent);
-            color: var(--accent);
-        }
-        .context-meta {
-            min-width: 0;
-            display: grid;
-            gap: 8px;
-        }
-        .context-kicker {
-            font-size: 0.72rem;
-            font-family: var(--mono);
-            letter-spacing: 0.1em;
-            text-transform: uppercase;
-            color: var(--soft);
-        }
-        .context-head {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: baseline;
-            gap: 12px;
-        }
-        .context-head h2 {
-            font-size: 1.38rem;
-            letter-spacing: -0.04em;
-            line-height: 1.1;
-        }
-        .context-desc {
-            font-size: 0.92rem;
-            color: var(--muted);
-            line-height: 1.5;
-            max-width: 68ch;
-        }
-        .context-time {
-            font-size: 0.76rem;
-            color: var(--soft);
-            white-space: nowrap;
-        }
-        .context-side {
-            display: flex;
-            flex-direction: column;
-            align-items: flex-end;
-            gap: 10px;
-            flex-shrink: 0;
-        }
-        .update-badge {
-            font-size: 0.72rem;
-            color: var(--soft);
-            padding: 7px 10px;
-            border-radius: 999px;
-            background: var(--surface-2);
-            border: 1px solid var(--border);
-            white-space: nowrap;
-        }
-        .quick-switch {
-            display: flex;
-            gap: 8px;
-            overflow-x: auto;
-            padding-bottom: 2px;
-        }
-        .quick-link {
-            flex: 0 0 auto;
-            border: 1px solid var(--border);
-            background: var(--surface);
-            color: var(--muted);
-            border-radius: 999px;
-            padding: 10px 14px;
-            cursor: pointer;
-            transition: border-color 0.2s ease, color 0.2s ease, background 0.2s ease;
-        }
-        .quick-link:hover {
-            border-color: var(--accent);
-            color: var(--text);
-        }
-        .quick-link.active {
-            background: var(--accent-soft);
-            border-color: rgba(37, 99, 235, 0.2);
-            color: var(--accent);
-        }
-        .frame-shell {
-            flex: 1;
-            min-height: 0;
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: 24px;
-            overflow: hidden;
-            box-shadow: var(--shadow);
-            display: flex;
-            flex-direction: column;
-        }
-        .frame-shell iframe {
-            border: none;
-            width: 100%;
-            height: 100%;
-            flex: 1;
-            background: var(--surface);
-        }
-        .missing-file {
-            display: none;
-            height: 100%;
-            padding: 48px 28px;
-            color: var(--danger);
-            text-align: center;
-            align-items: center;
-            justify-content: center;
-            flex-direction: column;
-            gap: 10px;
-        }
-        .missing-file h2 {
-            font-size: 1.1rem;
-        }
-        .missing-file p {
-            max-width: 42ch;
-            color: var(--muted);
-            line-height: 1.5;
-        }
-        @media (max-width: 980px) {
-            body {
-                flex-direction: column;
-            }
-            .topbar {
-                display: flex;
-            }
-            .sidebar-toggle { display: none; }
-            .sidebar {
-                position: fixed;
-                top: 0;
-                left: 0;
-                bottom: 0;
-                transform: translateX(-100%);
-                transition: transform 0.24s ease;
-                z-index: 200;
-                width: min(92vw, var(--sidebar-w));
-                box-shadow: var(--shadow);
-            }
-            .sidebar.open {
-                transform: translateX(0);
-            }
-            .content {
-                height: calc(100dvh - var(--topbar-h));
-            }
-            .content-shell {
-                padding: 14px 14px 16px;
-            }
-            .frame-shell {
-                flex: 1;
-            }
-            body.mobile-header-hidden .topbar,
-            body.mobile-header-hidden .context-bar,
-            body.mobile-header-hidden .quick-switch { display: none; }
-            body.mobile-header-hidden .content { height: 100dvh; }
-            .context-bar {
-                flex-direction: column;
-                align-items: stretch;
-            }
-            .context-side {
-                align-items: stretch;
-            }
-            .update-badge {
-                white-space: normal;
-            }
-        }
-        @media (max-width: 720px) {
-            .context-head h2 {
-                font-size: 1.12rem;
-            }
-            .quick-link {
-                padding: 9px 12px;
-                font-size: 0.84rem;
-            }
-        }
+
+:root {
+    --bg: #fafaf8;
+    --surface: #ffffff;
+    --surface-2: #f2f1ee;
+    --surface-3: #e8e7e3;
+    --border: rgba(0, 0, 0, 0.12);
+    --border-strong: rgba(0, 0, 0, 0.22);
+    --text: #1a1a18;
+    --muted: #5f5d55;
+    --soft: #6b6960;
+    --accent: #2563eb;
+    --accent-soft: rgba(37, 99, 235, 0.10);
+    --danger: #b33530;
+    --focus: #1d4ed8;
+    --shadow: 0 14px 36px rgba(20, 20, 18, 0.10);
+    --font: 'Instrument Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+[data-theme="dark"] {
+    --bg: #0d1117;
+    --surface: #161b22;
+    --surface-2: #21262d;
+    --surface-3: #2b323c;
+    --border: rgba(255, 255, 255, 0.14);
+    --border-strong: rgba(255, 255, 255, 0.24);
+    --text: #c9d1d9;
+    --muted: #a8b1bd;
+    --soft: #8b949e;
+    --accent: #6ea8ff;
+    --accent-soft: rgba(110, 168, 255, 0.15);
+    --danger: #f87171;
+    --focus: #93c5fd;
+    --shadow: 0 18px 42px rgba(0, 0, 0, 0.40);
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+}
+html { color-scheme: light dark; }
+body {
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+    font-family: var(--font);
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; touch-action: manipulation; }
+button:focus-visible, a:focus-visible, iframe:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+}
+[hidden] { display: none !important; }
+.mono { font-family: var(--mono); }
+.skip-link {
+    position: absolute;
+    left: 8px;
+    top: -80px;
+    z-index: 200;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: var(--accent);
+    color: #ffffff;
+    text-decoration: none;
+    font-weight: 700;
+}
+.skip-link:focus { top: 8px; }
+.app {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 100%;
+    height: 100%;
+    min-height: 0;
+}
+.app-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    padding: 10px 16px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+    min-width: 0;
+    z-index: 20;
+}
+.brand-block {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex-shrink: 0;
+}
+.brand-mark {
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    font-size: 0.98rem;
+}
+.brand-sub {
+    font-size: 0.68rem;
+    color: var(--soft);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+}
+.current-block { flex: 1 1 220px; min-width: 0; }
+.eyebrow {
+    display: block;
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--accent);
+}
+.current-block h1 {
+    margin: 0;
+    font-size: 1.12rem;
+    line-height: 1.18;
+    letter-spacing: -0.02em;
+    overflow-wrap: anywhere;
+}
+.current-desc {
+    margin: 2px 0 0;
+    font-size: 0.76rem;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+.context-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    margin: 0;
+    min-width: 0;
+    flex: 0 1 auto;
+}
+.meta-item { min-width: 0; }
+.meta-item dt {
+    font-family: var(--mono);
+    font-size: 0.62rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--soft);
+}
+.meta-item dd {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 0.76rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+.meta-sub {
+    display: block;
+    font-family: var(--font);
+    font-size: 0.66rem;
+    font-weight: 400;
+    color: var(--soft);
+}
+.muted-value { color: var(--soft); font-weight: 400; }
+.theme-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--text);
+    font-size: 0.78rem;
+    font-weight: 600;
+    flex-shrink: 0;
+    transition: border-color 0.18s ease, color 0.18s ease, background 0.18s ease;
+}
+.theme-toggle:hover { border-color: var(--accent); color: var(--accent); }
+.theme-icon { font-size: 1rem; line-height: 1; }
+.workspace {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    overflow: hidden;
+}
+.sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(88vw, 320px);
+    z-index: 70;
+    visibility: hidden;
+    transform: translateX(-105%);
+    transition: transform 0.22s ease, visibility 0.22s ease;
+    box-shadow: var(--shadow);
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 12px;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+}
+.sidebar.open { transition-property: transform; visibility: visible; transform: translateX(0); }
+.sidebar-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+.nav-kicker {
+    font-family: var(--mono);
+    font-size: 0.66rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--soft);
+}
+.sidebar-close {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+.nav-label {
+    margin: 10px 0 6px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+.shortcut-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+.shortcut-btn {
+    min-width: 0;
+    min-height: 44px;
+    padding: 7px 8px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-2);
+    font-size: 0.76rem;
+    font-weight: 600;
+    line-height: 1.15;
+    overflow-wrap: anywhere;
+    transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+.shortcut-btn:hover { border-color: var(--accent); }
+.shortcut-btn.active, .shortcut-btn[aria-current="true"] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+.is-unavailable { opacity: 0.68; }
+.shortcut-btn.is-unavailable { border-style: dashed; }
+.nav-group { margin-top: 12px; }
+.nav-group-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+.nav-group-title {
+    margin: 0;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+}
+.nav-count {
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    color: var(--soft);
+}
+.module-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 4px;
+}
+.module-link {
+    width: 100%;
+    min-height: 44px;
+    padding: 7px 9px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    text-align: left;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 1px 6px;
+    align-items: center;
+    transition: background 0.18s ease, border-color 0.18s ease;
+}
+.module-link:hover { background: var(--surface-2); border-color: var(--border); }
+.module-link.active, .module-link[aria-current="page"] {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+}
+.module-link.is-unavailable { border-style: dashed; border-color: var(--border); }
+.module-title {
+    font-size: 0.8rem;
+    font-weight: 600;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+}
+.module-desc {
+    grid-column: 1 / 2;
+    font-size: 0.68rem;
+    color: var(--muted);
+    line-height: 1.3;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+.badge {
+    grid-column: 2 / 3;
+    grid-row: 1 / 2;
+    align-self: start;
+    padding: 2px 5px;
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 0.58rem;
+    border: 1px solid var(--border);
+    color: var(--soft);
+    white-space: nowrap;
+}
+.badge-shortcut { color: var(--accent); border-color: var(--accent); }
+.badge-unavailable { color: var(--danger); border-color: var(--danger); }
+.overlay.open { opacity: 1; visibility: visible; }
+.overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgba(13, 17, 23, 0.48);
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.2s ease, visibility 0.2s ease;
+}
+.main-content {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 12px;
+    overflow: hidden;
+}
+.frame-shell {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+}
+.module-frame {
+    display: block;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    flex: 1;
+    border: 0;
+    background: var(--surface);
+}
+.fallback {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 28px 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 10px;
+}
+.fallback h2 { margin: 0; font-size: 1.08rem; }
+.fallback p { margin: 0; max-width: 46ch; color: var(--muted); font-size: 0.86rem; overflow-wrap: anywhere; }
+.fallback-action {
+    min-height: 44px;
+    padding: 0 16px;
+    border-radius: 999px;
+    border: 1px solid var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 700;
+    font-size: 0.82rem;
+}
+#menu-toggle {
+    flex: 0 0 48px;
+    min-height: 48px;
+    font-size: 1.4rem;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+}
+#menu-toggle:hover { background: var(--accent-soft); }
+
+@media (max-width: 899px) {
+    .theme-text { display: none; }
+    .theme-toggle { min-width: 44px; justify-content: center; }
+    .app-header { padding: 8px 10px; gap: 6px 10px; }
+    .brand-block { flex-direction: row; align-items: baseline; gap: 6px; }
+    .brand-sub { display: none; }
+    .current-block { flex: 1 1 90px; }
+    .current-desc { display: none; }
+    .context-grid {
+        order: 5;
+        width: 100%;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 4px 10px;
+    }
+    .meta-item { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
+    .meta-item dd {
+        min-width: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-size: 0.72rem;
+    }
+    .meta-sub { display: none; }
+    .main-content { padding: 8px; }
+}
+
+@media (max-width: 340px) {
+    .app-header { padding: 7px 8px; }
+    .theme-toggle { padding: 0 9px; font-size: 0.72rem; }
+    .context-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        transition-duration: 0.001ms !important;
+        animation-duration: 0.001ms !important;
+        scroll-behavior: auto !important;
+    }
+}
+
     </style>
 </head>
 <body>
-    <div class="topbar">
-        <button class="hamburger" onclick="toggleSidebar()" aria-label="Abrir navegação">Menu</button>
-        <div class="topbar-title">
-            <strong id="topbar-title">Rankings &amp; Overview</strong>
-            <span id="topbar-desc">Panorama agregado de OI, IV e volume por vencimento.</span>
-        </div>
-        <button class="theme-toggle" onclick="toggleTheme()" title="Alternar tema">Tema</button>
-    </div>
-
-    <div class="overlay" id="overlay" onclick="closeSidebar()"></div>
-
-    <aside class="sidebar" id="sidebar">
-        <div class="brand">
-            <div class="brand-kicker">BOVA11 Analytics</div>
-            <h1>Painel quantitativo unificado</h1>
-            <p>Leitura rápida do dia, estrutura por vencimento e módulos de apoio organizados por tarefa.</p>
-        </div>
-        <div class="menu">
-            
-            <section class="menu-group">
-                <button class="group-toggle expanded" data-group="hoje" onclick="toggleGroup('hoje')" aria-expanded="true">
-                    <span>Hoje</span>
-                    <span class="group-count">4</span>
-                </button>
-                <div class="group-items expanded" id="group-hoje">
-                    
-                <button class="menu-item active" data-file="bova11_rankings_pro_15dez_vs_16dez.html" onclick="loadPage(this.dataset.file)">
-                    <span class="mi-title">Rankings &amp; Overview</span>
-                    <span class="mi-desc">Panorama agregado de OI, IV e volume por vencimento.</span>
-                </button>
-                <button class="menu-item" data-file="bova11_gex_pro_15dez_vs_16dez.html" onclick="loadPage(this.dataset.file)">
-                    <span class="mi-title">GEX &amp; MaxPain</span>
-                    <span class="mi-desc">Regime gamma, flip e strikes dominantes do dia.</span>
-                </button>
-                <button class="menu-item" data-file="bova11_insights_15Dez_vs_16Dez.html" onclick="loadPage(this.dataset.file)">
-                    <span class="mi-title">Insights Analíticos</span>
-                    <span class="mi-desc">Leitura operacional por vencimento com foco no que mudou.</span>
-                </button>
-                <button class="menu-item" data-file="bova11_trade_score_15dez_vs_16dez.html" onclick="loadPage(this.dataset.file)">
-                    <span class="mi-title">Trade Score &amp; Bias</span>
-                    <span class="mi-desc">Score por strike e viés institucional estimado.</span>
-                </button>
-                </div>
-            </section>
-            <section class="menu-group">
-                <button class="group-toggle expanded" data-group="estrutura" onclick="toggleGroup('estrutura')" aria-expanded="true">
-                    <span>Estrutura</span>
-                    <span class="group-count">5</span>
-                </button>
-                <div class="group-items expanded" id="group-estrutura">
-                    
-                <button class="menu-item" data-file="bova11_oi_stats_light.html" onclick="loadPage(this.dataset.file)">
-                    <span class="mi-title">OI Stats</span>
-                    <span class="mi-desc">Distribuição estatística do OI e concentração por vencimento.</span>
-                </button>
-                <button class="menu-item" data-file="bova11_tex_dex_vex_15dez_vs_16dez.html" onclick="loadPage(this.dataset.file)">
-                    <span class="mi-title">GEX DEX VEX TEX CEX</span>
-                    <span class="mi-desc">Perfis por spot para GEX, DEX, VEX, TEX e CEX com Merton + forward implícito via put-call parity.</span>
-                </button>
-                <button class="menu-item" data-file="bova11_max_pain.html" onclick="loadPage(this.dataset.file)">
-                    <span class="mi-title">Max Pain Relevance</span>
-                    <span class="mi-desc">Força relativa do pinning considerando prazo e OI.</span>
-                </button>
-                <button class="menu-item" data-file="bova11_gravity_map.html" onclick="loadPage(this.dataset.file)">
-                    <span class="mi-title">Mapa Gravitacional</span>
-                    <span class="mi-desc">Centros de massa de OI, GEX e DEX no mesmo painel.</span>
-                </button>
-                <button class="menu-item" data-file="bova11_market_gamma.html" onclick="loadPage(this.dataset.file)">
-                    <span class="mi-title">Market Gamma</span>
-                    <span class="mi-desc">Curva gamma líquida agregada e por vencimento.</span>
-                </button>
-                </div>
-            </section>
-            <section class="menu-group">
-                <button class="group-toggle" data-group="hist-rico" onclick="toggleGroup('hist-rico')" aria-expanded="false">
-                    <span>Histórico</span>
-                    <span class="group-count">2</span>
-                </button>
-                <div class="group-items" id="group-hist-rico">
-                    
-                <button class="menu-item" data-file="bova11_skew_history.html" onclick="loadPage(this.dataset.file)">
-                    <span class="mi-title">Skew &amp; IV History</span>
-                    <span class="mi-desc">Evolução histórica de skew e IV média.</span>
-                </button>
-                <button class="menu-item" data-file="bova11_quant_institucional.html" onclick="loadPage(this.dataset.file)">
-                    <span class="mi-title">Quant Institucional</span>
-                    <span class="mi-desc">Força relativa, momentum e leitura institucional.</span>
-                </button>
-                </div>
-            </section>
-            <section class="menu-group">
-                <button class="group-toggle" data-group="laborat-rio" onclick="toggleGroup('laborat-rio')" aria-expanded="false">
-                    <span>Laboratório</span>
-                    <span class="group-count">1</span>
-                </button>
-                <div class="group-items" id="group-laborat-rio">
-                    
-                <button class="menu-item" data-file="bova11_diagnostico_4d.html" onclick="loadPage(this.dataset.file)">
-                    <span class="mi-title">Diagnóstico 4D</span>
-                    <span class="mi-desc">Leitura cruzada entre GEX, DEX, VEX e TEX.</span>
-                </button>
-                </div>
-            </section>
-            <section class="menu-group">
-                <button class="group-toggle expanded" data-group="varia-es" onclick="toggleGroup('varia-es')" aria-expanded="true">
-                    <span>Variações</span>
-                    <span class="group-count">1</span>
-                </button>
-                <div class="group-items expanded" id="group-varia-es">
-                    
-                <button class="menu-item" data-file="bova11_chain_oi_changes.html" onclick="loadPage(this.dataset.file)">
-                    <span class="mi-title">Chain OI Changes</span>
-                    <span class="mi-desc">Variação diária de OI por contrato e vencimento.</span>
-                </button>
-                </div>
-            </section>
-        </div>
-    </aside>
-
-    <main class="content">
-        <div class="content-shell">
-            <section class="context-bar">
-                <button class="sidebar-toggle" id="sidebar-toggle" onclick="toggleDesktopSidebar()" aria-controls="sidebar" aria-expanded="true" aria-label="Ocultar menu" title="Ocultar menu">☰</button>
-                <div class="context-meta">
-                    <div class="context-kicker" id="context-group">Hoje</div>
-                    <div class="context-head">
-                        <h2 id="context-title">Rankings &amp; Overview</h2>
-                        <span class="context-time mono">Atualizado em 17/12/2026 13:26:02</span>
-                    </div>
-                    <p class="context-desc" id="context-desc">Panorama agregado de OI, IV e volume por vencimento.</p>
-                </div>
-                <div class="context-side">
-                    <div class="update-badge mono" title="Momento em que os dados do dashboard foram gerados">17/12/2026 13:26:02</div>
-                    <button class="theme-toggle" id="theme-toggle" onclick="toggleTheme()" title="Alternar tema">Tema</button>
-                </div>
-            </section>
-
-            <div class="quick-switch">
-                <button class="quick-link active" data-file="bova11_rankings_pro_15dez_vs_16dez.html" onclick="loadPage(this.dataset.file)">Rankings &amp; Overview</button><button class="quick-link" data-file="bova11_gex_pro_15dez_vs_16dez.html" onclick="loadPage(this.dataset.file)">GEX &amp; MaxPain</button><button class="quick-link" data-file="bova11_insights_15Dez_vs_16Dez.html" onclick="loadPage(this.dataset.file)">Insights Analíticos</button>
+    <a class="skip-link" href="#main-content">Pular para o conteúdo</a>
+    <div class="app">
+        <header class="app-header">
+            <button id="menu-toggle" type="button" aria-label="Abrir menu" title="Abrir menu"
+                    aria-controls="sidebar" aria-expanded="false" onclick="toggleSidebar()">☰</button>
+            <div class="brand-block">
+                <span class="brand-mark">BOVA11</span>
+                <span class="brand-sub">Painel unificado</span>
             </div>
-
-            <section class="frame-shell">
-                <iframe id="main-frame" src="bova11_rankings_pro_15dez_vs_16dez.html?v=17/12/2026 13:26:02" onload="checkIframe()"></iframe>
-                <div id="error-msg" class="missing-file">
-                    <h2>Arquivo não encontrado</h2>
-                    <p>Este módulo pode não ter sido processado ainda ou o nome do arquivo gerado está incorreto.</p>
-                </div>
-            </section>
+            <div class="current-block">
+                <span class="eyebrow" id="current-destination">Hoje</span>
+                <h1 id="current-title" title="Panorama agregado de OI, IV e volume por vencimento.">Rankings &amp; Overview</h1>
+                <p class="current-desc" id="current-desc">Panorama agregado de OI, IV e volume por vencimento.</p>
+            </div>
+            <dl class="context-grid" aria-label="Contexto do painel">
+                <div class="meta-item"><dt>Data-base</dt><dd><time datetime="2026-12-16">16/12/2026</time><span class="meta-sub">Comparação 15/Dez → 16/Dez</span></dd></div>
+                <div class="meta-item"><dt>Spot</dt><dd><span class="spot-value" data-value="161.05">R$ 161,05</span></dd></div>
+                <div class="meta-item"><dt>Cobertura</dt><dd>15 de 15 módulos</dd></div>
+                <div class="meta-item"><dt>Atualizado</dt><dd>17/12/2026 15:19:28</dd></div>
+            </dl>
+            <button id="theme-toggle" class="theme-toggle" type="button" onclick="toggleTheme()" aria-label="Alternar para tema escuro" aria-pressed="false" title="Alternar tema">
+                <span class="theme-icon" aria-hidden="true">◐</span>
+                <span class="theme-text">Tema</span>
+            </button>
+        </header>
+        <div class="workspace">
+<nav class="sidebar" id="sidebar" inert aria-label="Destinos e detalhes dos módulos"><div class="sidebar-head"><span class="nav-kicker">Navegação</span><button type="button" class="sidebar-close" id="sidebar-close" onclick="closeSidebar()" aria-label="Fechar navegação">Fechar</button></div><section class="nav-shortcuts" aria-label="Atalhos por destino"><p class="nav-label">Atalhos</p><div class="shortcut-grid"><button type="button" class="shortcut-btn" data-destination="Hoje" data-group-id="hoje" onclick="openDestination(this.dataset.destination)">Hoje</button><button type="button" class="shortcut-btn" data-destination="Próximo pregão" data-group-id="proximo" onclick="openDestination(this.dataset.destination)">Próximo pregão</button><button type="button" class="shortcut-btn" data-destination="Posições" data-group-id="posicoes" onclick="openDestination(this.dataset.destination)">Posições</button><button type="button" class="shortcut-btn" data-destination="Exposições" data-group-id="exposicoes" onclick="openDestination(this.dataset.destination)">Exposições</button><button type="button" class="shortcut-btn" data-destination="Volatilidade" data-group-id="volatilidade" onclick="openDestination(this.dataset.destination)">Volatilidade</button><button type="button" class="shortcut-btn" data-destination="Placar" data-group-id="placar" onclick="openDestination(this.dataset.destination)">Placar</button></div></section><section class="nav-details" aria-label="Detalhes por destino"><p class="nav-label">Detalhes</p><section class="nav-group" data-group="hoje" aria-labelledby="group-hoje"><div class="nav-group-head"><h2 class="nav-group-title" id="group-hoje">Hoje</h2><span class="nav-count">2</span></div><ul class="module-list"><li><button type="button" class="module-link active" data-file="bova11_rankings_pro_15dez_vs_16dez.html" data-destination="Hoje" onclick="loadPage(this.dataset.file)" aria-current="page" title="Panorama agregado de OI, IV e volume por vencimento."><span class="module-title">Rankings &amp; Overview</span><span class="module-desc">Panorama agregado de OI, IV e volume por vencimento.</span><span class="badge badge-shortcut">atalho</span></button></li><li><button type="button" class="module-link" data-file="bova11_insights_15Dez_vs_16Dez.html" data-destination="Hoje" onclick="loadPage(this.dataset.file)" title="Leitura por vencimento com os dados e a cobertura que sustentam cada conclusão."><span class="module-title">Insights Analíticos</span><span class="module-desc">Leitura por vencimento com os dados e a cobertura que sustentam cada conclusão.</span><span class="badge badge-shortcut">atalho</span></button></li></ul></section><section class="nav-group" data-group="proximo" aria-labelledby="group-proximo"><div class="nav-group-head"><h2 class="nav-group-title" id="group-proximo">Próximo pregão</h2><span class="nav-count">2</span></div><ul class="module-list"><li><button type="button" class="module-link" data-file="bova11_next.html" data-destination="Próximo pregão" onclick="loadPage(this.dataset.file)" title="Cenários condicionais, frequência histórica e critérios de abstenção para o próximo pregão."><span class="module-title">Próximo pregão</span><span class="module-desc">Cenários condicionais, frequência histórica e critérios de abstenção para o próximo pregão.</span><span class="badge badge-shortcut">atalho</span></button></li><li><button type="button" class="module-link" data-file="bova11_diagnostico_4d.html" data-destination="Próximo pregão" onclick="loadPage(this.dataset.file)" title="Detalhe de pesquisa com sinais observados, cobertura e frequência histórica por cenário."><span class="module-title">Diagnóstico 4D</span><span class="module-desc">Detalhe de pesquisa com sinais observados, cobertura e frequência histórica por cenário.</span><span class="badge badge-detail">detalhe</span></button></li></ul></section><section class="nav-group" data-group="posicoes" aria-labelledby="group-posicoes"><div class="nav-group-head"><h2 class="nav-group-title" id="group-posicoes">Posições</h2><span class="nav-count">5</span></div><ul class="module-list"><li><button type="button" class="module-link" data-file="bova11_chain_oi_changes.html" data-destination="Posições" onclick="loadPage(this.dataset.file)" title="Variação diária de OI por contrato e vencimento, separando séries comuns, novas e ausentes."><span class="module-title">Chain OI Changes</span><span class="module-desc">Variação diária de OI por contrato e vencimento, separando séries comuns, novas e ausentes.</span><span class="badge badge-detail">detalhe</span></button></li><li><button type="button" class="module-link" data-file="bova11_trade_score_15dez_vs_16dez.html" data-destination="Posições" onclick="loadPage(this.dataset.file)" title="Pontuação heurística de liquidez, variação e qualidade do preço, com comparação de contratos idênticos."><span class="module-title">Trade Score &amp; Bias</span><span class="module-desc">Pontuação heurística de liquidez, variação e qualidade do preço, com comparação de contratos idênticos.</span><span class="badge badge-shortcut">atalho</span></button></li><li><button type="button" class="module-link" data-file="bova11_oi_stats_light.html" data-destination="Posições" onclick="loadPage(this.dataset.file)" title="Distribuição de OI e concentração por vencimento e por strike."><span class="module-title">OI Stats</span><span class="module-desc">Distribuição de OI e concentração por vencimento e por strike.</span><span class="badge badge-detail">detalhe</span></button></li><li><button type="button" class="module-link" data-file="bova11_max_pain.html" data-destination="Posições" onclick="loadPage(this.dataset.file)" title="Preço de menor desembolso, distância e prazo por vencimento, em pontos sem aparência de probabilidade."><span class="module-title">Max Pain Relevance</span><span class="module-desc">Preço de menor desembolso, distância e prazo por vencimento, em pontos sem aparência de probabilidade.</span><span class="badge badge-detail">detalhe</span></button></li><li><button type="button" class="module-link" data-file="bova11_gravity_map.html" data-destination="Posições" onclick="loadPage(this.dataset.file)" title="Centros de massa de OI, GEX e DEX na mesma escala de strikes."><span class="module-title">Mapa Gravitacional</span><span class="module-desc">Centros de massa de OI, GEX e DEX na mesma escala de strikes.</span><span class="badge badge-detail">detalhe</span></button></li></ul></section><section class="nav-group" data-group="exposicoes" aria-labelledby="group-exposicoes"><div class="nav-group-head"><h2 class="nav-group-title" id="group-exposicoes">Exposições</h2><span class="nav-count">3</span></div><ul class="module-list"><li><button type="button" class="module-link" data-file="bova11_gex_pro_15dez_vs_16dez.html" data-destination="Exposições" onclick="loadPage(this.dataset.file)" title="Saldo estático, extremos e participação bruta por vencimento."><span class="module-title">GEX &amp; MaxPain</span><span class="module-desc">Saldo estático, extremos e participação bruta por vencimento.</span><span class="badge badge-shortcut">atalho</span></button></li><li><button type="button" class="module-link" data-file="bova11_market_gamma.html" data-destination="Exposições" onclick="loadPage(this.dataset.file)" title="Curva gamma líquida agregada e por vencimento, com distribuição por strike e simulação por spot."><span class="module-title">Market Gamma</span><span class="module-desc">Curva gamma líquida agregada e por vencimento, com distribuição por strike e simulação por spot.</span><span class="badge badge-detail">detalhe</span></button></li><li><button type="button" class="module-link" data-file="bova11_tex_dex_vex_15dez_vs_16dez.html" data-destination="Exposições" onclick="loadPage(this.dataset.file)" title="Uma grega por vez, com unidade explícita e perfis observados e modelados separados."><span class="module-title">GEX DEX VEX TEX CEX</span><span class="module-desc">Uma grega por vez, com unidade explícita e perfis observados e modelados separados.</span><span class="badge badge-detail">detalhe</span></button></li></ul></section><section class="nav-group" data-group="volatilidade" aria-labelledby="group-volatilidade"><div class="nav-group-head"><h2 class="nav-group-title" id="group-volatilidade">Volatilidade</h2><span class="nav-count">2</span></div><ul class="module-list"><li><button type="button" class="module-link" data-file="bova11_skew_history.html" data-destination="Volatilidade" onclick="loadPage(this.dataset.file)" title="Evolução histórica de skew e IV média por data ISO, faixa e método."><span class="module-title">Skew &amp; IV History</span><span class="module-desc">Evolução histórica de skew e IV média por data ISO, faixa e método.</span><span class="badge badge-shortcut">atalho</span></button></li><li><button type="button" class="module-link" data-file="bova11_quant_institucional.html" data-destination="Volatilidade" onclick="loadPage(this.dataset.file)" title="IV confrontada com volatilidade realizada e tendência, com fonte e último pregão comum."><span class="module-title">Quant Institucional</span><span class="module-desc">IV confrontada com volatilidade realizada e tendência, com fonte e último pregão comum.</span><span class="badge badge-detail">detalhe</span></button></li></ul></section><section class="nav-group" data-group="placar" aria-labelledby="group-placar"><div class="nav-group-head"><h2 class="nav-group-title" id="group-placar">Placar</h2><span class="nav-count">1</span></div><ul class="module-list"><li><button type="button" class="module-link" data-file="bova11_scoreboard.html" data-destination="Placar" onclick="loadPage(this.dataset.file)" title="Resultados realizados, erro, faixa e histórico filtrável, separando reconstruções de emissões."><span class="module-title">Placar</span><span class="module-desc">Resultados realizados, erro, faixa e histórico filtrável, separando reconstruções de emissões.</span><span class="badge badge-shortcut">atalho</span></button></li></ul></section></section></nav>
+            <div class="overlay" id="overlay" onclick="closeSidebar()" aria-hidden="true"></div>
+            <main class="main-content" id="main-content" tabindex="-1">
+                <section class="frame-shell" id="frame-shell" aria-label="Conteúdo do módulo">
+                    <iframe id="main-frame" class="module-frame" title="Rankings &amp; Overview" src="bova11_rankings_pro_15dez_vs_16dez.html?v=17/12/2026%2015%3A19%3A28" data-module-file="bova11_rankings_pro_15dez_vs_16dez.html" onload="checkIframe()"></iframe>
+                    <div class="fallback" id="fallback" role="alert" aria-live="assertive" hidden>
+                        <h2 id="fallback-title">Módulo indisponível</h2>
+                        <p id="fallback-message">Este módulo não pôde ser carregado. Escolha outro módulo pelos atalhos ou detalhes.</p>
+                        <button type="button" class="fallback-action" id="fallback-action" onclick="openFirstAvailable()" hidden>Abrir módulo disponível</button>
+                    </div>
+                </section>
+            </main>
         </div>
-    </main>
-
+    </div>
     <script>
-        const MODULES = [{"title": "Rankings & Overview", "file": "bova11_rankings_pro_15dez_vs_16dez.html", "group": "Hoje", "priority": 1, "description": "Panorama agregado de OI, IV e volume por vencimento.", "quick": true}, {"title": "GEX & MaxPain", "file": "bova11_gex_pro_15dez_vs_16dez.html", "group": "Hoje", "priority": 2, "description": "Regime gamma, flip e strikes dominantes do dia.", "quick": true}, {"title": "Insights Analíticos", "file": "bova11_insights_15Dez_vs_16Dez.html", "group": "Hoje", "priority": 3, "description": "Leitura operacional por vencimento com foco no que mudou.", "quick": true}, {"title": "Trade Score & Bias", "file": "bova11_trade_score_15dez_vs_16dez.html", "group": "Hoje", "priority": 4, "description": "Score por strike e viés institucional estimado.", "quick": false}, {"title": "OI Stats", "file": "bova11_oi_stats_light.html", "group": "Estrutura", "priority": 1, "description": "Distribuição estatística do OI e concentração por vencimento.", "quick": false}, {"title": "GEX DEX VEX TEX CEX", "file": "bova11_tex_dex_vex_15dez_vs_16dez.html", "group": "Estrutura", "priority": 2, "description": "Perfis por spot para GEX, DEX, VEX, TEX e CEX com Merton + forward implícito via put-call parity.", "quick": false}, {"title": "Max Pain Relevance", "file": "bova11_max_pain.html", "group": "Estrutura", "priority": 3, "description": "Força relativa do pinning considerando prazo e OI.", "quick": false}, {"title": "Mapa Gravitacional", "file": "bova11_gravity_map.html", "group": "Estrutura", "priority": 4, "description": "Centros de massa de OI, GEX e DEX no mesmo painel.", "quick": false}, {"title": "Market Gamma", "file": "bova11_market_gamma.html", "group": "Estrutura", "priority": 5, "description": "Curva gamma líquida agregada e por vencimento.", "quick": false}, {"title": "Skew & IV History", "file": "bova11_skew_history.html", "group": "Histórico", "priority": 1, "description": "Evolução histórica de skew e IV média.", "quick": false}, {"title": "Quant Institucional", "file": "bova11_quant_institucional.html", "group": "Histórico", "priority": 2, "description": "Força relativa, momentum e leitura institucional.", "quick": false}, {"title": "Diagnóstico 4D", "file": "bova11_diagnostico_4d.html", "group": "Laboratório", "priority": 1, "description": "Leitura cruzada entre GEX, DEX, VEX e TEX.", "quick": false}, {"title": "Chain OI Changes", "file": "bova11_chain_oi_changes.html", "group": "Variações", "priority": 1, "description": "Variação diária de OI por contrato e vencimento.", "quick": false}];
-        const DASHBOARD_VERSION = "17/12/2026 13:26:02";
+
+        const MODULES = [{"title": "Rankings & Overview", "file": "bova11_rankings_pro_15dez_vs_16dez.html", "group": "Hoje", "priority": 1, "description": "Panorama agregado de OI, IV e volume por vencimento.", "quick": true}, {"title": "Insights Analíticos", "file": "bova11_insights_15Dez_vs_16Dez.html", "group": "Hoje", "priority": 2, "description": "Leitura por vencimento com os dados e a cobertura que sustentam cada conclusão.", "quick": true}, {"title": "Próximo pregão", "file": "bova11_next.html", "group": "Próximo pregão", "priority": 1, "description": "Cenários condicionais, frequência histórica e critérios de abstenção para o próximo pregão.", "quick": true}, {"title": "Diagnóstico 4D", "file": "bova11_diagnostico_4d.html", "group": "Próximo pregão", "priority": 2, "description": "Detalhe de pesquisa com sinais observados, cobertura e frequência histórica por cenário.", "quick": false}, {"title": "Chain OI Changes", "file": "bova11_chain_oi_changes.html", "group": "Posições", "priority": 1, "description": "Variação diária de OI por contrato e vencimento, separando séries comuns, novas e ausentes.", "quick": false}, {"title": "Trade Score & Bias", "file": "bova11_trade_score_15dez_vs_16dez.html", "group": "Posições", "priority": 2, "description": "Pontuação heurística de liquidez, variação e qualidade do preço, com comparação de contratos idênticos.", "quick": true}, {"title": "OI Stats", "file": "bova11_oi_stats_light.html", "group": "Posições", "priority": 3, "description": "Distribuição de OI e concentração por vencimento e por strike.", "quick": false}, {"title": "Max Pain Relevance", "file": "bova11_max_pain.html", "group": "Posições", "priority": 4, "description": "Preço de menor desembolso, distância e prazo por vencimento, em pontos sem aparência de probabilidade.", "quick": false}, {"title": "Mapa Gravitacional", "file": "bova11_gravity_map.html", "group": "Posições", "priority": 5, "description": "Centros de massa de OI, GEX e DEX na mesma escala de strikes.", "quick": false}, {"title": "GEX & MaxPain", "file": "bova11_gex_pro_15dez_vs_16dez.html", "group": "Exposições", "priority": 1, "description": "Saldo estático, extremos e participação bruta por vencimento.", "quick": true}, {"title": "Market Gamma", "file": "bova11_market_gamma.html", "group": "Exposições", "priority": 2, "description": "Curva gamma líquida agregada e por vencimento, com distribuição por strike e simulação por spot.", "quick": false}, {"title": "GEX DEX VEX TEX CEX", "file": "bova11_tex_dex_vex_15dez_vs_16dez.html", "group": "Exposições", "priority": 3, "description": "Uma grega por vez, com unidade explícita e perfis observados e modelados separados.", "quick": false}, {"title": "Skew & IV History", "file": "bova11_skew_history.html", "group": "Volatilidade", "priority": 1, "description": "Evolução histórica de skew e IV média por data ISO, faixa e método.", "quick": true}, {"title": "Quant Institucional", "file": "bova11_quant_institucional.html", "group": "Volatilidade", "priority": 2, "description": "IV confrontada com volatilidade realizada e tendência, com fonte e último pregão comum.", "quick": false}, {"title": "Placar", "file": "bova11_scoreboard.html", "group": "Placar", "priority": 1, "description": "Resultados realizados, erro, faixa e histórico filtrável, separando reconstruções de emissões.", "quick": true}];
         const MODULE_MAP = Object.fromEntries(MODULES.map(module => [module.file, module]));
+        const DASHBOARD_VERSION = "17/12/2026 15:19:28";
+        const UNAVAILABLE = [];
+        const UNAVAILABLE_SET = new Set(UNAVAILABLE);
+        const INITIAL_FILE = "bova11_rankings_pro_15dez_vs_16dez.html";
 
-        function setActiveModule(url) {
-            document.querySelectorAll('.menu-item, .quick-link').forEach(el => {
-                el.classList.toggle('active', el.dataset.file === url);
-            });
+        function currentDark() {
+            return document.documentElement.getAttribute('data-theme') === 'dark';
         }
 
-        function updateContext(url) {
-            const module = MODULE_MAP[url];
-            if (!module) return;
-            document.title = `BOVA11 - ${module.title}`;
-            document.getElementById('context-group').textContent = module.group;
-            document.getElementById('context-title').textContent = module.title;
-            document.getElementById('context-desc').textContent = module.description;
-            document.getElementById('topbar-title').textContent = module.title;
-            document.getElementById('topbar-desc').textContent = module.description;
+        function updateThemeButton() {
+            const button = document.getElementById('theme-toggle');
+            if (!button) return;
+            const dark = currentDark();
+            button.setAttribute('aria-pressed', dark ? 'true' : 'false');
+            const label = dark ? 'Alternar para tema claro' : 'Alternar para tema escuro';
+            button.setAttribute('aria-label', label);
+            button.setAttribute('title', label);
         }
 
-        function loadPage(url) {
-            const frame = document.getElementById('main-frame');
-            document.body.classList.remove('mobile-header-hidden');
-            document.getElementById('error-msg').style.display = 'none';
-            frame.style.display = 'block';
-            frame.src = `${url}?v=${encodeURIComponent(DASHBOARD_VERSION)}`;
-            setActiveModule(url);
-            updateContext(url);
-            closeSidebar();
-        }
-
-        function toggleGroup(groupId) {
-            const toggle = document.querySelector(`.group-toggle[data-group="${groupId}"]`);
-            const group = document.getElementById(`group-${groupId}`);
-            if (!toggle || !group) return;
-            const expanded = group.classList.toggle('expanded');
-            toggle.classList.toggle('expanded', expanded);
-            toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-        }
-
-        function toggleSidebar() {
-            const sidebar = document.getElementById('sidebar');
-            const open = sidebar.classList.toggle('open');
-            document.getElementById('overlay').classList.toggle('open', open);
-        }
-
-        function closeSidebar() {
-            document.getElementById('sidebar').classList.remove('open');
-            document.getElementById('overlay').classList.remove('open');
-        }
-
-        function toggleDesktopSidebar() {
-            const collapsed = document.body.classList.toggle('sidebar-collapsed');
-            const button = document.getElementById('sidebar-toggle');
-            button.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-            button.setAttribute('aria-label', collapsed ? 'Mostrar menu' : 'Ocultar menu');
-            button.title = collapsed ? 'Mostrar menu' : 'Ocultar menu';
-        }
-
-        function watchMobileHeaderScroll(doc) {
-            const view = doc.defaultView;
-            let previousY = view.scrollY;
-            view.addEventListener('scroll', () => {
-                if (!window.matchMedia('(max-width: 980px)').matches) {
-                    document.body.classList.remove('mobile-header-hidden');
-                    return;
-                }
-                const currentY = view.scrollY;
-                if (currentY <= 0) document.body.classList.remove('mobile-header-hidden');
-                else if (currentY > previousY + 4) document.body.classList.add('mobile-header-hidden');
-                else if (currentY < previousY - 4) document.body.classList.remove('mobile-header-hidden');
-                if (Math.abs(currentY - previousY) > 4) previousY = currentY;
-            }, { passive: true });
-        }
-
-        function checkIframe() {
-            const iframe = document.getElementById('main-frame');
-            try {
-                const doc = iframe.contentDocument || iframe.contentWindow.document;
-                if (!doc || !doc.body || doc.body.innerHTML.trim() === '') {
-                    iframe.style.display = 'none';
-                    document.getElementById('error-msg').style.display = 'flex';
-                    return;
-                }
-                doc.querySelectorAll('#theme-toggle, #theme-btn, button.theme-toggle, button.theme-btn').forEach(btn => {
-                    btn.style.display = 'none';
-                });
-                watchMobileHeaderScroll(doc);
-                syncThemeToIframe();
-                requestAnimationFrame(syncThemeToIframe);
-            } catch(e) {
-                // Ignorar quando o contexto não permitir inspeção do iframe.
+        function applyTheme(dark, persist) {
+            const root = document.documentElement;
+            if (dark) root.setAttribute('data-theme', 'dark');
+            else root.removeAttribute('data-theme');
+            if (persist) {
+                try { localStorage.setItem('bova11-theme', dark ? 'dark' : 'light'); } catch (e) {}
             }
+            updateThemeButton();
+            syncThemeToIframe();
         }
 
-        function refreshCurrentFrame() {
-            const iframe = document.getElementById('main-frame');
-            if (!iframe || iframe.style.display === 'none') return;
-            const currentSrc = iframe.getAttribute('src');
-            if (!currentSrc) return;
-            iframe.setAttribute('src', currentSrc);
+        function toggleTheme() {
+            applyTheme(!currentDark(), true);
         }
 
         function syncThemeToIframe() {
             try {
                 const iframe = document.getElementById('main-frame');
                 if (!iframe || !iframe.contentWindow) return;
-                const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+                const isDark = currentDark();
                 iframe.contentWindow.postMessage({ type: 'bova11-theme', dark: isDark }, '*');
-            } catch(e) {}
+            } catch (e) {}
         }
 
-        (function applySavedTheme() {
-            try {
-                const saved = localStorage.getItem('bova11-theme');
-                if (saved === 'dark') {
-                    document.documentElement.setAttribute('data-theme', 'dark');
+        function setActiveModule(url) {
+            const module = MODULE_MAP[url];
+            const activeGroup = module ? module.group : null;
+            document.querySelectorAll('.module-link').forEach(link => {
+                const active = link.dataset.file === url;
+                link.classList.toggle('active', active);
+                if (active) link.setAttribute('aria-current', 'page');
+                else link.removeAttribute('aria-current');
+            });
+            document.querySelectorAll('.shortcut-btn').forEach(button => {
+                const active = activeGroup !== null && button.dataset.destination === activeGroup;
+                button.classList.toggle('active', active);
+                if (active) button.setAttribute('aria-current', 'true');
+                else button.removeAttribute('aria-current');
+            });
+        }
+
+        function updateContext(url) {
+            const module = MODULE_MAP[url];
+            if (!module) return;
+            document.title = 'BOVA11 · ' + module.title;
+            const destination = document.getElementById('current-destination');
+            const title = document.getElementById('current-title');
+            const desc = document.getElementById('current-desc');
+            if (destination) destination.textContent = module.group;
+            if (title) {
+                title.textContent = module.title;
+                title.setAttribute('title', module.description);
+            }
+            if (desc) desc.textContent = module.description;
+            const iframe = document.getElementById('main-frame');
+            if (iframe) iframe.setAttribute('title', module.title);
+        }
+
+        function showFallback(fileName) {
+            const iframe = document.getElementById('main-frame');
+            const fallback = document.getElementById('fallback');
+            const fallbackTitle = document.getElementById('fallback-title');
+            const fallbackMessage = document.getElementById('fallback-message');
+            const fallbackAction = document.getElementById('fallback-action');
+            const module = fileName ? MODULE_MAP[fileName] : null;
+            const nextAvailable = MODULES.find(item => !UNAVAILABLE_SET.has(item.file));
+            if (iframe) {
+                iframe.hidden = true;
+                iframe.style.display = 'none';
+                iframe.removeAttribute('data-module-file');
+                iframe.removeAttribute('src');
+            }
+            if (fallback) {
+                fallback.hidden = false;
+                fallback.style.display = 'flex';
+            }
+            if (fallbackTitle) {
+                fallbackTitle.textContent = module ? 'Módulo indisponível' : 'Nenhum módulo disponível';
+            }
+            if (fallbackMessage) {
+                if (module) {
+                    fallbackMessage.textContent = 'O arquivo ' + module.file +
+                        ' não pode ser aberto nesta execução. Escolha outro módulo pelos atalhos ou detalhes.';
                 } else {
-                    document.documentElement.removeAttribute('data-theme');
+                    fallbackMessage.textContent =
+                        'Não há arquivo de módulo disponível para carregar. Verifique os arquivos gerados ou os nomes informados como indisponíveis.';
                 }
-            } catch(e) {}
+            }
+            if (fallbackAction) {
+                if (nextAvailable) {
+                    fallbackAction.hidden = false;
+                    fallbackAction.textContent = 'Abrir módulo disponível';
+                } else {
+                    fallbackAction.hidden = true;
+                }
+            }
+        }
+
+        function hideEmbeddedChrome(doc) {
+            if (!doc) return;
+            doc.querySelectorAll('#theme-toggle, #theme-btn, button.theme-toggle, button.theme-btn, .theme-toggle').forEach(button => {
+                button.style.display = 'none';
+                button.setAttribute('aria-hidden', 'true');
+            });
+            if (!doc.getElementById('bova11-embedded-shell-style')) {
+                const style = doc.createElement('style');
+                style.id = 'bova11-embedded-shell-style';
+                style.textContent =
+                    '#theme-toggle, #theme-btn, button.theme-toggle, button.theme-btn, .theme-toggle { display: none !important; }' +
+                    ' .page-header { display: none !important; }';
+                const head = doc.head || doc.querySelector('head');
+                if (head) head.appendChild(style);
+            }
+        }
+
+        function checkIframe() {
+            const iframe = document.getElementById('main-frame');
+            if (!iframe) return;
+            const current = iframe.dataset.moduleFile || '';
+            if (!current) return;
+            try {
+                const doc = iframe.contentDocument || iframe.contentWindow.document;
+                if (!doc || !doc.body || doc.body.innerHTML.trim() === '') {
+                    showFallback(current);
+                    return;
+                }
+                hideEmbeddedChrome(doc);
+                syncThemeToIframe();
+                requestAnimationFrame(syncThemeToIframe);
+            } catch (e) {
+                syncThemeToIframe();
+            }
+        }
+
+        function refreshCurrentFrame() {
+            const iframe = document.getElementById('main-frame');
+            if (!iframe) return;
+            const current = iframe.dataset.moduleFile || '';
+            if (!current || UNAVAILABLE_SET.has(current)) return;
+            iframe.hidden = false;
+            iframe.style.display = 'block';
+            iframe.src = current + '?v=' + encodeURIComponent(DASHBOARD_VERSION);
+        }
+
+        function loadPage(url) {
+            const iframe = document.getElementById('main-frame');
+            const fallback = document.getElementById('fallback');
+            if (!MODULE_MAP[url] || UNAVAILABLE_SET.has(url)) {
+                updateContext(url);
+                setActiveModule(url);
+                showFallback(MODULE_MAP[url] ? url : '');
+                closeSidebar();
+                return;
+            }
+            updateContext(url);
+            setActiveModule(url);
+            if (fallback) {
+                fallback.hidden = true;
+                fallback.style.display = 'none';
+            }
+            if (iframe) {
+                iframe.hidden = false;
+                iframe.style.display = 'block';
+                iframe.dataset.moduleFile = url;
+                iframe.setAttribute('title', MODULE_MAP[url].title);
+                iframe.src = url + '?v=' + encodeURIComponent(DASHBOARD_VERSION);
+            }
+            closeSidebar();
+        }
+
+        function openDestination(destination) {
+            const modules = MODULES.filter(module => module.group === destination);
+            if (!modules.length) return;
+            const available = modules.find(module => !UNAVAILABLE_SET.has(module.file));
+            loadPage(available ? available.file : modules[0].file);
+        }
+
+        function openFirstAvailable() {
+            const available = MODULES.find(module => !UNAVAILABLE_SET.has(module.file));
+            if (available) loadPage(available.file);
+            else showFallback('');
+        }
+
+        function toggleSidebar(open = true) {
+            const sidebar = document.getElementById('sidebar');
+            const button = document.getElementById('menu-toggle');
+            if (open === sidebar.classList.contains('open')) return;
+            sidebar.inert = !open;
+            sidebar.classList.toggle('open', open);
+            document.getElementById('overlay').classList.toggle('open', open);
+            button.setAttribute('aria-expanded', String(open));
+            document.querySelectorAll('.app-header, .skip-link, .main-content').forEach(el => {
+                el.inert = open;
+            });
+            if (open) document.getElementById('sidebar-close').focus();
+            else button.focus();
+        }
+
+        function closeSidebar() {
+            toggleSidebar(false);
+        }
+
+        window.addEventListener('storage', function(event) {
+            if (event.key === 'bova11-theme') {
+                applyTheme(event.newValue === 'dark', false);
+            }
+        });
+
+        window.addEventListener('message', function(event) {
+            if (!event || !event.data || event.data.type !== 'bova11-theme') return;
+            if (typeof event.data.dark !== 'boolean') return;
+            if (event.data.dark !== currentDark()) applyTheme(event.data.dark, true);
+        });
+
+        document.addEventListener('keydown', function(event) {
+            if (event.key === 'Escape') closeSidebar();
+        });
+
+        (function initThemeState() {
+            updateThemeButton();
+            syncThemeToIframe();
         })();
 
-        function toggleTheme() {
-            const html = document.documentElement;
-            const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-            if (next === 'light') html.removeAttribute('data-theme');
-            else html.setAttribute('data-theme', 'dark');
-            try { localStorage.setItem('bova11-theme', next); } catch(e) {}
-            syncThemeToIframe();
-        }
     </script>
 </body>
 </html>

@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta name="bova11-ref-date" content="2026-12-16">
+  <title>Placar de previsões · BOVA11</title>
+  <style>
+:root {
+  --bg: #f4f6f8;
+  --panel: #ffffff;
+  --panel2: #eaeff4;
+  --text: #17202a;
+  --muted: #4f5e6d;
+  --border: #c5d0db;
+  --accent: #0a5aa8;
+  --accent-soft: #e4effb;
+  --ok: #0d653b;
+  --ok-bg: #e2f3e9;
+  --bad: #a12622;
+  --bad-bg: #fbe8e6;
+  --warn: #724600;
+  --warn-bg: #fff3d1;
+  --info: #0a4f8f;
+  --info-bg: #e4effb;
+  --code-bg: #eaeff4;
+  --focus: #0a5aa8;
+  --shadow: 0 1px 2px rgba(16, 24, 32, 0.08);
+}
+[data-theme="dark"] {
+  --bg: #0d1117;
+  --panel: #161b22;
+  --panel2: #202832;
+  --text: #e6edf3;
+  --muted: #9aa8b6;
+  --border: #30363d;
+  --accent: #6cb6ff;
+  --accent-soft: #12263f;
+  --ok: #56d364;
+  --ok-bg: #122a1c;
+  --bad: #ff7b72;
+  --bad-bg: #32191a;
+  --warn: #e3b341;
+  --warn-bg: #2d2412;
+  --info: #79c0ff;
+  --info-bg: #12263f;
+  --code-bg: #1f2630;
+  --focus: #79c0ff;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.page { width: 100%; max-width: 1200px; margin: 0 auto; padding: 18px 16px 48px; }
+.skip-link {
+  position: absolute;
+  left: 8px;
+  top: -60px;
+  z-index: 2000;
+  background: var(--panel);
+  color: var(--text);
+  border: 2px solid var(--focus);
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+.skip-link:focus { top: 8px; }
+#theme-toggle {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: 1000;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+}
+#theme-toggle:hover { border-color: var(--accent); color: var(--accent); }
+header.page-header {
+  padding-right: 56px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 14px;
+}
+h1 { font-size: 1.75rem; line-height: 1.2; margin: 0 0 6px; }
+h2 { font-size: 1.2rem; line-height: 1.3; margin: 26px 0 10px; }
+h3 { font-size: 1.02rem; line-height: 1.35; margin: 0 0 6px; }
+p { margin: 8px 0; }
+.subtitle { color: var(--muted); margin: 0; }
+.muted { color: var(--muted); }
+.small { font-size: 0.86rem; }
+.section-note { color: var(--muted); font-size: 0.9rem; margin-top: 4px; }
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.card {
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+  box-shadow: var(--shadow);
+}
+.card .label {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  margin-bottom: 4px;
+}
+.card .value { font-size: 1.28rem; font-weight: 750; line-height: 1.3; }
+.card .sub { color: var(--muted); font-size: 0.87rem; margin-top: 4px; }
+.callout {
+  border: 1px solid var(--border);
+  border-left-width: 5px;
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin: 12px 0;
+  background: var(--panel);
+}
+.callout.info { border-left-color: var(--info); background: var(--info-bg); }
+.callout.ok { border-left-color: var(--ok); background: var(--ok-bg); }
+.callout.warn { border-left-color: var(--warn); background: var(--warn-bg); }
+.callout.bad { border-left-color: var(--bad); background: var(--bad-bg); }
+.callout-title { font-weight: 750; margin: 0 0 4px; }
+.callout ul { margin: 6px 0 0; padding-left: 20px; }
+.callout li { margin: 3px 0; }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  line-height: 1.45;
+  white-space: normal;
+}
+.sig-up { color: var(--ok); background: var(--ok-bg); }
+.sig-down { color: var(--bad); background: var(--bad-bg); }
+.sig-neutral { color: var(--muted); background: var(--panel2); }
+.origin-live { color: var(--ok); background: var(--ok-bg); }
+.origin-late { color: var(--warn); background: var(--warn-bg); }
+.origin-replay { color: var(--info); background: var(--info-bg); }
+.origin-unknown { color: var(--muted); background: var(--panel2); }
+.table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  margin: 10px 0 16px;
+}
+table { border-collapse: collapse; width: 100%; }
+caption {
+  text-align: left;
+  color: var(--muted);
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.9rem;
+}
+th, td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+thead th {
+  background: var(--panel2);
+  font-size: 0.84rem;
+  white-space: nowrap;
+}
+tbody tr:last-child th, tbody tr:last-child td { border-bottom: 0; }
+tbody th[scope="row"] { font-weight: 650; color: var(--muted); width: 34%; }
+table.detail td, table.detail th { padding: 8px 10px; }
+table.scoreboard { min-width: 1180px; font-size: 0.9rem; }
+table.scoreboard td.num, table.scoreboard th.num { text-align: right; white-space: nowrap; }
+table.scoreboard td.dates, table.scoreboard td.last-error { min-width: 150px; max-width: 280px; }
+table.scoreboard td.last-error { white-space: normal; }
+tr.group-start td, tr.group-start th { border-top: 2px solid var(--border); }
+code, .hash {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.86em;
+  background: var(--code-bg);
+  border-radius: 5px;
+  padding: 1px 4px;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+.reason {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.field { display: flex; flex-direction: column; gap: 4px; min-width: min(180px, 100%); flex: 1 1 150px; }
+.field label { color: var(--muted); font-size: 0.84rem; font-weight: 700; }
+select, button {
+  min-height: 44px;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  max-width: 100%;
+}
+select { width: 100%; }
+button { cursor: pointer; }
+button:hover { border-color: var(--accent); color: var(--accent); }
+.period-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.period-group .group-label { color: var(--muted); font-size: 0.84rem; font-weight: 700; width: 100%; }
+.period-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 750;
+}
+a { color: var(--accent); }
+a:focus-visible, button:focus-visible, select:focus-visible, summary:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+details {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  padding: 10px 12px;
+  margin: 12px 0;
+}
+summary { cursor: pointer; font-weight: 700; min-height: 32px; }
+details ul { padding-left: 20px; }
+.scenario-list { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 10px; }
+.scenario {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--panel);
+}
+.scenario.observed { border-color: var(--accent); box-shadow: inset 4px 0 0 var(--accent); }
+.footer-links { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--border); }
+.legend { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+@media (max-width: 600px) {
+  .page { padding: 14px 12px 40px; }
+  h1 { font-size: 1.45rem; }
+  h2 { font-size: 1.1rem; }
+  .card .value { font-size: 1.16rem; }
+  .controls { padding: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+}
+</style>
+</head>
+<body>
+<a class="skip-link" href="#conteudo">Ir para o conteúdo</a>
+<button id="theme-toggle" type="button" onclick="toggleTheme()" aria-label="Alternar tema claro e escuro" title="Alternar tema claro e escuro" aria-pressed="false">◐</button>
+<main id="conteudo" class="page">
+
+    <header class="page-header">
+      <h1>Placar de previsões — BOVA11</h1>
+      <p class="subtitle">Leitura por modelo, versão, origem e regime, com janelas de 20, 60 e todos os pregões encerrados. Sem indicação operacional.</p>
+    </header>
+
+    <p class="callout info" role="note">Cada linha combina apenas registros do mesmo modelo, versão, origem e regime. Reconstruções retrospectivas e emissões atrasadas ficam separadas das emissões ao vivo e não são somadas entre si. Abstenções permanecem no denominador da cobertura de sinal; pendências não entram nas taxas enquanto não houver desfecho.</p>
+    <p class="callout info" role="note">O arquivo contém 2 origem(ns) e 5 versão(ões). Cada combinação de modelo, versão, origem e regime aparece em linha própria e não é somada às demais.</p>
+    
+    <div class="legend"><span class="pill origin-late">Emissão atrasada</span><span class="pill origin-replay">Reconstrução retrospectiva</span></div>
+    <p class="section-note">Arquivo com 221 registro(s) em 13 grupo(s) independente(s); 5 pendente(s) sem desfecho.</p>
+    <section class="controls" aria-label="Filtros do placar"><div class="field"><label for="filter-origin">Origem</label><select id="filter-origin" data-filter="origin"><option value="">Todas (grupos separados)</option><option value="late">Emissão atrasada</option><option value="replay">Reconstrução retrospectiva</option></select></div><div class="field"><label for="filter-model">Modelo</label><select id="filter-model" data-filter="model"><option value="">Todos os modelos</option><option value="Faixa histórica">Faixa histórica</option><option value="Logística">Logística</option><option value="Random Forest">Random Forest</option><option value="Referência">Referência</option><option value="XGBoost">XGBoost</option></select></div><div class="field"><label for="filter-version">Versão</label><select id="filter-version" data-filter="version"><option value="">Todas as versões</option><option value="1">1</option><option value="logistica-l2-c0.1-v1">logistica-l2-c0.1-v1</option><option value="referencia-freq-v1">referencia-freq-v1</option><option value="rf-120-d3-leaf8-s42-v1">rf-120-d3-leaf8-s42-v1</option><option value="xgb-60-d2-lr0.04-s42-v1">xgb-60-d2-lr0.04-s42-v1</option></select></div><div class="field"><label for="filter-regime">Regime</label><select id="filter-regime" data-filter="regime"><option value="">Todos os regimes</option><option value="GEX negativo">GEX negativo</option><option value="GEX positivo">GEX positivo</option></select></div><div class="field"><span class="group-label" id="period-label">Janela (pregões encerrados)</span><div class="period-group" role="group" aria-labelledby="period-label"><button type="button" class="period-btn" data-period-btn="20" aria-pressed="false">20 pregões</button><button type="button" class="period-btn" data-period-btn="60" aria-pressed="false">60 pregões</button><button type="button" class="period-btn" data-period-btn="all" aria-pressed="true">Todos</button></div></div></section><p id="filter-status" class="section-note" role="status" aria-live="polite"></p><p id="empty-filter" class="callout info" role="note" hidden>Nenhum grupo corresponde aos filtros selecionados.</p>
+    <div class="table-wrap"><table class="scoreboard"><caption>Comparação por grupo independente (modelo, versão, origem e regime) e janela de pregões encerrados. Use os filtros para restringir; linhas de grupos diferentes não são somadas.</caption><thead><tr><th scope="col">Modelo</th><th scope="col">Versão</th><th scope="col">Origem</th><th scope="col">Regime</th><th scope="col">Janela</th><th scope="col">Datas (D)</th><th scope="col" class="num">Encerrados</th><th scope="col" class="num">Pendentes</th><th scope="col" class="num">Abstenções</th><th scope="col" class="num">Cobertura de sinal</th><th scope="col" class="num">Acerto direcional</th><th scope="col" class="num">Acertos prev. alta</th><th scope="col" class="num">Erros prev. alta</th><th scope="col" class="num">Acertos prev. queda</th><th scope="col" class="num">Erros prev. queda</th><th scope="col" class="num">Faixa dentro</th><th scope="col" class="num">Cobertura de faixa</th><th scope="col" class="num">Erro médio |retorno| (p.p.)</th><th scope="col">Último erro</th></tr></thead><tbody><tr class="group-row group-start" data-period="20" data-group="g0" data-origin="late" data-model="Faixa histórica" data-version="1" data-regime="GEX negativo" hidden><td data-label="Modelo">Faixa histórica</td><td data-label="Versão">1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">20 pregões</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row" data-period="60" data-group="g0" data-origin="late" data-model="Faixa histórica" data-version="1" data-regime="GEX negativo" hidden><td data-label="Modelo">Faixa histórica</td><td data-label="Versão">1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">60 pregões</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row" data-period="all" data-group="g0" data-origin="late" data-model="Faixa histórica" data-version="1" data-regime="GEX negativo"><td data-label="Modelo">Faixa histórica</td><td data-label="Versão">1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">Todos</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row group-start" data-period="20" data-group="g1" data-origin="late" data-model="Logística" data-version="logistica-l2-c0.1-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">Logística</td><td data-label="Versão">logistica-l2-c0.1-v1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">20 pregões</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row" data-period="60" data-group="g1" data-origin="late" data-model="Logística" data-version="logistica-l2-c0.1-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">Logística</td><td data-label="Versão">logistica-l2-c0.1-v1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">60 pregões</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row" data-period="all" data-group="g1" data-origin="late" data-model="Logística" data-version="logistica-l2-c0.1-v1" data-regime="GEX negativo"><td data-label="Modelo">Logística</td><td data-label="Versão">logistica-l2-c0.1-v1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">Todos</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row group-start" data-period="20" data-group="g2" data-origin="late" data-model="Random Forest" data-version="rf-120-d3-leaf8-s42-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">Random Forest</td><td data-label="Versão">rf-120-d3-leaf8-s42-v1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">20 pregões</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row" data-period="60" data-group="g2" data-origin="late" data-model="Random Forest" data-version="rf-120-d3-leaf8-s42-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">Random Forest</td><td data-label="Versão">rf-120-d3-leaf8-s42-v1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">60 pregões</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row" data-period="all" data-group="g2" data-origin="late" data-model="Random Forest" data-version="rf-120-d3-leaf8-s42-v1" data-regime="GEX negativo"><td data-label="Modelo">Random Forest</td><td data-label="Versão">rf-120-d3-leaf8-s42-v1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">Todos</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row group-start" data-period="20" data-group="g3" data-origin="late" data-model="Referência" data-version="referencia-freq-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">Referência</td><td data-label="Versão">referencia-freq-v1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">20 pregões</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row" data-period="60" data-group="g3" data-origin="late" data-model="Referência" data-version="referencia-freq-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">Referência</td><td data-label="Versão">referencia-freq-v1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">60 pregões</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row" data-period="all" data-group="g3" data-origin="late" data-model="Referência" data-version="referencia-freq-v1" data-regime="GEX negativo"><td data-label="Modelo">Referência</td><td data-label="Versão">referencia-freq-v1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">Todos</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row group-start" data-period="20" data-group="g4" data-origin="late" data-model="XGBoost" data-version="xgb-60-d2-lr0.04-s42-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">XGBoost</td><td data-label="Versão">xgb-60-d2-lr0.04-s42-v1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">20 pregões</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row" data-period="60" data-group="g4" data-origin="late" data-model="XGBoost" data-version="xgb-60-d2-lr0.04-s42-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">XGBoost</td><td data-label="Versão">xgb-60-d2-lr0.04-s42-v1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">60 pregões</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row" data-period="all" data-group="g4" data-origin="late" data-model="XGBoost" data-version="xgb-60-d2-lr0.04-s42-v1" data-regime="GEX negativo"><td data-label="Modelo">XGBoost</td><td data-label="Versão">xgb-60-d2-lr0.04-s42-v1</td><td data-label="Origem"><span class="pill origin-late">Emissão atrasada</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">Todos</td><td class="dates" data-label="Datas">Sem pregões encerrados</td><td class="num" data-label="Encerrados" data-metric="resolved">0</td><td class="num" data-label="Pendentes" data-metric="pending">1</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">—</td><td class="num" data-metric="direction_accuracy">—</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">—</td><td class="num" data-metric="errors_down">—</td><td class="num" data-metric="range_inside">—</td><td class="num" data-metric="range_coverage">—</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">—</td><td class="last-error" data-label="Último erro">Nenhum erro registrado no recorte.</td></tr><tr class="group-row group-start" data-period="20" data-group="g5" data-origin="replay" data-model="Logística" data-version="logistica-l2-c0.1-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">Logística</td><td data-label="Versão">logistica-l2-c0.1-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">20 pregões</td><td class="dates" data-label="Datas">28/09/2026 → 15/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">20</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">20/20 (100,0%)</td><td class="num" data-metric="direction_accuracy">8/20 (40,0%)</td><td class="num" data-metric="correct_up">1/6 (16,7%)</td><td class="num" data-metric="errors_up">5/6 (83,3%)</td><td class="num" data-metric="correct_down">7/14 (50,0%)</td><td class="num" data-metric="errors_down">7/14 (50,0%)</td><td class="num" data-metric="range_inside">16/20 (80,0%)</td><td class="num" data-metric="range_coverage">20/20 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">0,85</td><td class="last-error" data-label="Último erro">15/12/2026 → 16/12/2026: erro de direção (sinal queda; retorno +0,47%; dentro da faixa).</td></tr><tr class="group-row" data-period="60" data-group="g5" data-origin="replay" data-model="Logística" data-version="logistica-l2-c0.1-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">Logística</td><td data-label="Versão">logistica-l2-c0.1-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">60 pregões</td><td class="dates" data-label="Datas">06/08/2026 → 15/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">25</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">25/25 (100,0%)</td><td class="num" data-metric="direction_accuracy">12/25 (48,0%)</td><td class="num" data-metric="correct_up">1/6 (16,7%)</td><td class="num" data-metric="errors_up">5/6 (83,3%)</td><td class="num" data-metric="correct_down">11/19 (57,9%)</td><td class="num" data-metric="errors_down">8/19 (42,1%)</td><td class="num" data-metric="range_inside">20/25 (80,0%)</td><td class="num" data-metric="range_coverage">25/25 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">0,80</td><td class="last-error" data-label="Último erro">15/12/2026 → 16/12/2026: erro de direção (sinal queda; retorno +0,47%; dentro da faixa).</td></tr><tr class="group-row" data-period="all" data-group="g5" data-origin="replay" data-model="Logística" data-version="logistica-l2-c0.1-v1" data-regime="GEX negativo"><td data-label="Modelo">Logística</td><td data-label="Versão">logistica-l2-c0.1-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">Todos</td><td class="dates" data-label="Datas">06/08/2026 → 15/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">25</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">25/25 (100,0%)</td><td class="num" data-metric="direction_accuracy">12/25 (48,0%)</td><td class="num" data-metric="correct_up">1/6 (16,7%)</td><td class="num" data-metric="errors_up">5/6 (83,3%)</td><td class="num" data-metric="correct_down">11/19 (57,9%)</td><td class="num" data-metric="errors_down">8/19 (42,1%)</td><td class="num" data-metric="range_inside">20/25 (80,0%)</td><td class="num" data-metric="range_coverage">25/25 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">0,80</td><td class="last-error" data-label="Último erro">15/12/2026 → 16/12/2026: erro de direção (sinal queda; retorno +0,47%; dentro da faixa).</td></tr><tr class="group-row group-start" data-period="20" data-group="g6" data-origin="replay" data-model="Logística" data-version="logistica-l2-c0.1-v1" data-regime="GEX positivo" hidden><td data-label="Modelo">Logística</td><td data-label="Versão">logistica-l2-c0.1-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX positivo</td><td data-label="Janela">20 pregões</td><td class="dates" data-label="Datas">10/09/2026 → 04/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">20</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">20/20 (100,0%)</td><td class="num" data-metric="direction_accuracy">13/20 (65,0%)</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">13/20 (65,0%)</td><td class="num" data-metric="errors_down">7/20 (35,0%)</td><td class="num" data-metric="range_inside">17/20 (85,0%)</td><td class="num" data-metric="range_coverage">20/20 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">1,12</td><td class="last-error" data-label="Último erro">30/11/2026 → 01/12/2026: erro de faixa (retorno -2,33%; fora da faixa).</td></tr><tr class="group-row" data-period="60" data-group="g6" data-origin="replay" data-model="Logística" data-version="logistica-l2-c0.1-v1" data-regime="GEX positivo" hidden><td data-label="Modelo">Logística</td><td data-label="Versão">logistica-l2-c0.1-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX positivo</td><td data-label="Janela">60 pregões</td><td class="dates" data-label="Datas">05/08/2026 → 04/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">29</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">29/29 (100,0%)</td><td class="num" data-metric="direction_accuracy">16/29 (55,2%)</td><td class="num" data-metric="correct_up">0/1 (0,0%)</td><td class="num" data-metric="errors_up">1/1 (100,0%)</td><td class="num" data-metric="correct_down">16/28 (57,1%)</td><td class="num" data-metric="errors_down">12/28 (42,9%)</td><td class="num" data-metric="range_inside">22/29 (75,9%)</td><td class="num" data-metric="range_coverage">29/29 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">1,18</td><td class="last-error" data-label="Último erro">30/11/2026 → 01/12/2026: erro de faixa (retorno -2,33%; fora da faixa).</td></tr><tr class="group-row" data-period="all" data-group="g6" data-origin="replay" data-model="Logística" data-version="logistica-l2-c0.1-v1" data-regime="GEX positivo"><td data-label="Modelo">Logística</td><td data-label="Versão">logistica-l2-c0.1-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX positivo</td><td data-label="Janela">Todos</td><td class="dates" data-label="Datas">05/08/2026 → 04/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">29</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">29/29 (100,0%)</td><td class="num" data-metric="direction_accuracy">16/29 (55,2%)</td><td class="num" data-metric="correct_up">0/1 (0,0%)</td><td class="num" data-metric="errors_up">1/1 (100,0%)</td><td class="num" data-metric="correct_down">16/28 (57,1%)</td><td class="num" data-metric="errors_down">12/28 (42,9%)</td><td class="num" data-metric="range_inside">22/29 (75,9%)</td><td class="num" data-metric="range_coverage">29/29 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">1,18</td><td class="last-error" data-label="Último erro">30/11/2026 → 01/12/2026: erro de faixa (retorno -2,33%; fora da faixa).</td></tr><tr class="group-row group-start" data-period="20" data-group="g7" data-origin="replay" data-model="Random Forest" data-version="rf-120-d3-leaf8-s42-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">Random Forest</td><td data-label="Versão">rf-120-d3-leaf8-s42-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">20 pregões</td><td class="dates" data-label="Datas">28/09/2026 → 15/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">20</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">20/20 (100,0%)</td><td class="num" data-metric="direction_accuracy">12/20 (60,0%)</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">12/20 (60,0%)</td><td class="num" data-metric="errors_down">8/20 (40,0%)</td><td class="num" data-metric="range_inside">16/20 (80,0%)</td><td class="num" data-metric="range_coverage">20/20 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">0,85</td><td class="last-error" data-label="Último erro">15/12/2026 → 16/12/2026: erro de direção (sinal queda; retorno +0,47%; dentro da faixa).</td></tr><tr class="group-row" data-period="60" data-group="g7" data-origin="replay" data-model="Random Forest" data-version="rf-120-d3-leaf8-s42-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">Random Forest</td><td data-label="Versão">rf-120-d3-leaf8-s42-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">60 pregões</td><td class="dates" data-label="Datas">06/08/2026 → 15/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">25</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">25/25 (100,0%)</td><td class="num" data-metric="direction_accuracy">16/25 (64,0%)</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">16/25 (64,0%)</td><td class="num" data-metric="errors_down">9/25 (36,0%)</td><td class="num" data-metric="range_inside">20/25 (80,0%)</td><td class="num" data-metric="range_coverage">25/25 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">0,80</td><td class="last-error" data-label="Último erro">15/12/2026 → 16/12/2026: erro de direção (sinal queda; retorno +0,47%; dentro da faixa).</td></tr><tr class="group-row" data-period="all" data-group="g7" data-origin="replay" data-model="Random Forest" data-version="rf-120-d3-leaf8-s42-v1" data-regime="GEX negativo"><td data-label="Modelo">Random Forest</td><td data-label="Versão">rf-120-d3-leaf8-s42-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">Todos</td><td class="dates" data-label="Datas">06/08/2026 → 15/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">25</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">25/25 (100,0%)</td><td class="num" data-metric="direction_accuracy">16/25 (64,0%)</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">16/25 (64,0%)</td><td class="num" data-metric="errors_down">9/25 (36,0%)</td><td class="num" data-metric="range_inside">20/25 (80,0%)</td><td class="num" data-metric="range_coverage">25/25 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">0,80</td><td class="last-error" data-label="Último erro">15/12/2026 → 16/12/2026: erro de direção (sinal queda; retorno +0,47%; dentro da faixa).</td></tr><tr class="group-row group-start" data-period="20" data-group="g8" data-origin="replay" data-model="Random Forest" data-version="rf-120-d3-leaf8-s42-v1" data-regime="GEX positivo" hidden><td data-label="Modelo">Random Forest</td><td data-label="Versão">rf-120-d3-leaf8-s42-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX positivo</td><td data-label="Janela">20 pregões</td><td class="dates" data-label="Datas">10/09/2026 → 04/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">20</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">20/20 (100,0%)</td><td class="num" data-metric="direction_accuracy">12/20 (60,0%)</td><td class="num" data-metric="correct_up">0/1 (0,0%)</td><td class="num" data-metric="errors_up">1/1 (100,0%)</td><td class="num" data-metric="correct_down">12/19 (63,2%)</td><td class="num" data-metric="errors_down">7/19 (36,8%)</td><td class="num" data-metric="range_inside">17/20 (85,0%)</td><td class="num" data-metric="range_coverage">20/20 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">1,12</td><td class="last-error" data-label="Último erro">30/11/2026 → 01/12/2026: erro de faixa (retorno -2,33%; fora da faixa).</td></tr><tr class="group-row" data-period="60" data-group="g8" data-origin="replay" data-model="Random Forest" data-version="rf-120-d3-leaf8-s42-v1" data-regime="GEX positivo" hidden><td data-label="Modelo">Random Forest</td><td data-label="Versão">rf-120-d3-leaf8-s42-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX positivo</td><td data-label="Janela">60 pregões</td><td class="dates" data-label="Datas">05/08/2026 → 04/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">29</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">29/29 (100,0%)</td><td class="num" data-metric="direction_accuracy">16/29 (55,2%)</td><td class="num" data-metric="correct_up">0/1 (0,0%)</td><td class="num" data-metric="errors_up">1/1 (100,0%)</td><td class="num" data-metric="correct_down">16/28 (57,1%)</td><td class="num" data-metric="errors_down">12/28 (42,9%)</td><td class="num" data-metric="range_inside">22/29 (75,9%)</td><td class="num" data-metric="range_coverage">29/29 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">1,18</td><td class="last-error" data-label="Último erro">30/11/2026 → 01/12/2026: erro de faixa (retorno -2,33%; fora da faixa).</td></tr><tr class="group-row" data-period="all" data-group="g8" data-origin="replay" data-model="Random Forest" data-version="rf-120-d3-leaf8-s42-v1" data-regime="GEX positivo"><td data-label="Modelo">Random Forest</td><td data-label="Versão">rf-120-d3-leaf8-s42-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX positivo</td><td data-label="Janela">Todos</td><td class="dates" data-label="Datas">05/08/2026 → 04/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">29</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">29/29 (100,0%)</td><td class="num" data-metric="direction_accuracy">16/29 (55,2%)</td><td class="num" data-metric="correct_up">0/1 (0,0%)</td><td class="num" data-metric="errors_up">1/1 (100,0%)</td><td class="num" data-metric="correct_down">16/28 (57,1%)</td><td class="num" data-metric="errors_down">12/28 (42,9%)</td><td class="num" data-metric="range_inside">22/29 (75,9%)</td><td class="num" data-metric="range_coverage">29/29 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">1,18</td><td class="last-error" data-label="Último erro">30/11/2026 → 01/12/2026: erro de faixa (retorno -2,33%; fora da faixa).</td></tr><tr class="group-row group-start" data-period="20" data-group="g9" data-origin="replay" data-model="Referência" data-version="referencia-freq-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">Referência</td><td data-label="Versão">referencia-freq-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">20 pregões</td><td class="dates" data-label="Datas">28/09/2026 → 15/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">20</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">20/20 (100,0%)</td><td class="num" data-metric="direction_accuracy">12/20 (60,0%)</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">12/20 (60,0%)</td><td class="num" data-metric="errors_down">8/20 (40,0%)</td><td class="num" data-metric="range_inside">16/20 (80,0%)</td><td class="num" data-metric="range_coverage">20/20 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">0,85</td><td class="last-error" data-label="Último erro">15/12/2026 → 16/12/2026: erro de direção (sinal queda; retorno +0,47%; dentro da faixa).</td></tr><tr class="group-row" data-period="60" data-group="g9" data-origin="replay" data-model="Referência" data-version="referencia-freq-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">Referência</td><td data-label="Versão">referencia-freq-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">60 pregões</td><td class="dates" data-label="Datas">06/08/2026 → 15/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">25</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">25/25 (100,0%)</td><td class="num" data-metric="direction_accuracy">16/25 (64,0%)</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">16/25 (64,0%)</td><td class="num" data-metric="errors_down">9/25 (36,0%)</td><td class="num" data-metric="range_inside">20/25 (80,0%)</td><td class="num" data-metric="range_coverage">25/25 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">0,80</td><td class="last-error" data-label="Último erro">15/12/2026 → 16/12/2026: erro de direção (sinal queda; retorno +0,47%; dentro da faixa).</td></tr><tr class="group-row" data-period="all" data-group="g9" data-origin="replay" data-model="Referência" data-version="referencia-freq-v1" data-regime="GEX negativo"><td data-label="Modelo">Referência</td><td data-label="Versão">referencia-freq-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">Todos</td><td class="dates" data-label="Datas">06/08/2026 → 15/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">25</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">25/25 (100,0%)</td><td class="num" data-metric="direction_accuracy">16/25 (64,0%)</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">16/25 (64,0%)</td><td class="num" data-metric="errors_down">9/25 (36,0%)</td><td class="num" data-metric="range_inside">20/25 (80,0%)</td><td class="num" data-metric="range_coverage">25/25 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">0,80</td><td class="last-error" data-label="Último erro">15/12/2026 → 16/12/2026: erro de direção (sinal queda; retorno +0,47%; dentro da faixa).</td></tr><tr class="group-row group-start" data-period="20" data-group="g10" data-origin="replay" data-model="Referência" data-version="referencia-freq-v1" data-regime="GEX positivo" hidden><td data-label="Modelo">Referência</td><td data-label="Versão">referencia-freq-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX positivo</td><td data-label="Janela">20 pregões</td><td class="dates" data-label="Datas">10/09/2026 → 04/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">20</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">20/20 (100,0%)</td><td class="num" data-metric="direction_accuracy">13/20 (65,0%)</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">13/20 (65,0%)</td><td class="num" data-metric="errors_down">7/20 (35,0%)</td><td class="num" data-metric="range_inside">17/20 (85,0%)</td><td class="num" data-metric="range_coverage">20/20 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">1,12</td><td class="last-error" data-label="Último erro">30/11/2026 → 01/12/2026: erro de faixa (retorno -2,33%; fora da faixa).</td></tr><tr class="group-row" data-period="60" data-group="g10" data-origin="replay" data-model="Referência" data-version="referencia-freq-v1" data-regime="GEX positivo" hidden><td data-label="Modelo">Referência</td><td data-label="Versão">referencia-freq-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX positivo</td><td data-label="Janela">60 pregões</td><td class="dates" data-label="Datas">05/08/2026 → 04/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">29</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">29/29 (100,0%)</td><td class="num" data-metric="direction_accuracy">17/29 (58,6%)</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">17/29 (58,6%)</td><td class="num" data-metric="errors_down">12/29 (41,4%)</td><td class="num" data-metric="range_inside">22/29 (75,9%)</td><td class="num" data-metric="range_coverage">29/29 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">1,18</td><td class="last-error" data-label="Último erro">30/11/2026 → 01/12/2026: erro de faixa (retorno -2,33%; fora da faixa).</td></tr><tr class="group-row" data-period="all" data-group="g10" data-origin="replay" data-model="Referência" data-version="referencia-freq-v1" data-regime="GEX positivo"><td data-label="Modelo">Referência</td><td data-label="Versão">referencia-freq-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX positivo</td><td data-label="Janela">Todos</td><td class="dates" data-label="Datas">05/08/2026 → 04/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">29</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">29/29 (100,0%)</td><td class="num" data-metric="direction_accuracy">17/29 (58,6%)</td><td class="num" data-metric="correct_up">—</td><td class="num" data-metric="errors_up">—</td><td class="num" data-metric="correct_down">17/29 (58,6%)</td><td class="num" data-metric="errors_down">12/29 (41,4%)</td><td class="num" data-metric="range_inside">22/29 (75,9%)</td><td class="num" data-metric="range_coverage">29/29 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">1,18</td><td class="last-error" data-label="Último erro">30/11/2026 → 01/12/2026: erro de faixa (retorno -2,33%; fora da faixa).</td></tr><tr class="group-row group-start" data-period="20" data-group="g11" data-origin="replay" data-model="XGBoost" data-version="xgb-60-d2-lr0.04-s42-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">XGBoost</td><td data-label="Versão">xgb-60-d2-lr0.04-s42-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">20 pregões</td><td class="dates" data-label="Datas">28/09/2026 → 15/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">20</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">20/20 (100,0%)</td><td class="num" data-metric="direction_accuracy">13/20 (65,0%)</td><td class="num" data-metric="correct_up">2/3 (66,7%)</td><td class="num" data-metric="errors_up">1/3 (33,3%)</td><td class="num" data-metric="correct_down">11/17 (64,7%)</td><td class="num" data-metric="errors_down">6/17 (35,3%)</td><td class="num" data-metric="range_inside">16/20 (80,0%)</td><td class="num" data-metric="range_coverage">20/20 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">0,85</td><td class="last-error" data-label="Último erro">15/12/2026 → 16/12/2026: erro de direção (sinal queda; retorno +0,47%; dentro da faixa).</td></tr><tr class="group-row" data-period="60" data-group="g11" data-origin="replay" data-model="XGBoost" data-version="xgb-60-d2-lr0.04-s42-v1" data-regime="GEX negativo" hidden><td data-label="Modelo">XGBoost</td><td data-label="Versão">xgb-60-d2-lr0.04-s42-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">60 pregões</td><td class="dates" data-label="Datas">06/08/2026 → 15/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">25</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">25/25 (100,0%)</td><td class="num" data-metric="direction_accuracy">17/25 (68,0%)</td><td class="num" data-metric="correct_up">2/3 (66,7%)</td><td class="num" data-metric="errors_up">1/3 (33,3%)</td><td class="num" data-metric="correct_down">15/22 (68,2%)</td><td class="num" data-metric="errors_down">7/22 (31,8%)</td><td class="num" data-metric="range_inside">20/25 (80,0%)</td><td class="num" data-metric="range_coverage">25/25 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">0,80</td><td class="last-error" data-label="Último erro">15/12/2026 → 16/12/2026: erro de direção (sinal queda; retorno +0,47%; dentro da faixa).</td></tr><tr class="group-row" data-period="all" data-group="g11" data-origin="replay" data-model="XGBoost" data-version="xgb-60-d2-lr0.04-s42-v1" data-regime="GEX negativo"><td data-label="Modelo">XGBoost</td><td data-label="Versão">xgb-60-d2-lr0.04-s42-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX negativo</td><td data-label="Janela">Todos</td><td class="dates" data-label="Datas">06/08/2026 → 15/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">25</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">25/25 (100,0%)</td><td class="num" data-metric="direction_accuracy">17/25 (68,0%)</td><td class="num" data-metric="correct_up">2/3 (66,7%)</td><td class="num" data-metric="errors_up">1/3 (33,3%)</td><td class="num" data-metric="correct_down">15/22 (68,2%)</td><td class="num" data-metric="errors_down">7/22 (31,8%)</td><td class="num" data-metric="range_inside">20/25 (80,0%)</td><td class="num" data-metric="range_coverage">25/25 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">0,80</td><td class="last-error" data-label="Último erro">15/12/2026 → 16/12/2026: erro de direção (sinal queda; retorno +0,47%; dentro da faixa).</td></tr><tr class="group-row group-start" data-period="20" data-group="g12" data-origin="replay" data-model="XGBoost" data-version="xgb-60-d2-lr0.04-s42-v1" data-regime="GEX positivo" hidden><td data-label="Modelo">XGBoost</td><td data-label="Versão">xgb-60-d2-lr0.04-s42-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX positivo</td><td data-label="Janela">20 pregões</td><td class="dates" data-label="Datas">10/09/2026 → 04/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">20</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">20/20 (100,0%)</td><td class="num" data-metric="direction_accuracy">11/20 (55,0%)</td><td class="num" data-metric="correct_up">0/2 (0,0%)</td><td class="num" data-metric="errors_up">2/2 (100,0%)</td><td class="num" data-metric="correct_down">11/18 (61,1%)</td><td class="num" data-metric="errors_down">7/18 (38,9%)</td><td class="num" data-metric="range_inside">17/20 (85,0%)</td><td class="num" data-metric="range_coverage">20/20 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">1,12</td><td class="last-error" data-label="Último erro">30/11/2026 → 01/12/2026: erro de faixa (retorno -2,33%; fora da faixa).</td></tr><tr class="group-row" data-period="60" data-group="g12" data-origin="replay" data-model="XGBoost" data-version="xgb-60-d2-lr0.04-s42-v1" data-regime="GEX positivo" hidden><td data-label="Modelo">XGBoost</td><td data-label="Versão">xgb-60-d2-lr0.04-s42-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX positivo</td><td data-label="Janela">60 pregões</td><td class="dates" data-label="Datas">05/08/2026 → 04/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">29</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">29/29 (100,0%)</td><td class="num" data-metric="direction_accuracy">15/29 (51,7%)</td><td class="num" data-metric="correct_up">0/2 (0,0%)</td><td class="num" data-metric="errors_up">2/2 (100,0%)</td><td class="num" data-metric="correct_down">15/27 (55,6%)</td><td class="num" data-metric="errors_down">12/27 (44,4%)</td><td class="num" data-metric="range_inside">22/29 (75,9%)</td><td class="num" data-metric="range_coverage">29/29 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">1,18</td><td class="last-error" data-label="Último erro">30/11/2026 → 01/12/2026: erro de faixa (retorno -2,33%; fora da faixa).</td></tr><tr class="group-row" data-period="all" data-group="g12" data-origin="replay" data-model="XGBoost" data-version="xgb-60-d2-lr0.04-s42-v1" data-regime="GEX positivo"><td data-label="Modelo">XGBoost</td><td data-label="Versão">xgb-60-d2-lr0.04-s42-v1</td><td data-label="Origem"><span class="pill origin-replay">Reconstrução retrospectiva</span></td><td data-label="Regime">GEX positivo</td><td data-label="Janela">Todos</td><td class="dates" data-label="Datas">05/08/2026 → 04/12/2026</td><td class="num" data-label="Encerrados" data-metric="resolved">29</td><td class="num" data-label="Pendentes" data-metric="pending">0</td><td class="num" data-label="Abstenções" data-metric="abstentions">0</td><td class="num" data-metric="signal_coverage">29/29 (100,0%)</td><td class="num" data-metric="direction_accuracy">15/29 (51,7%)</td><td class="num" data-metric="correct_up">0/2 (0,0%)</td><td class="num" data-metric="errors_up">2/2 (100,0%)</td><td class="num" data-metric="correct_down">15/27 (55,6%)</td><td class="num" data-metric="errors_down">12/27 (44,4%)</td><td class="num" data-metric="range_inside">22/29 (75,9%)</td><td class="num" data-metric="range_coverage">29/29 (100,0%)</td><td class="num" data-label="Erro médio |retorno| (p.p.)" data-metric="mae_pp">1,18</td><td class="last-error" data-label="Último erro">30/11/2026 → 01/12/2026: erro de faixa (retorno -2,33%; fora da faixa).</td></tr></tbody></table></div>
+
+    <details>
+      <summary>Como ler as métricas e os grupos</summary>
+      <ul>
+        <li><strong>Grupos:</strong> modelo, versão, origem e regime nunca são combinados em uma mesma linha. O placar não promove modelos automaticamente.</li>
+        <li><strong>Janela:</strong> 20 e 60 usam os últimos pregões encerrados do grupo, ordenados por data-alvo (ou data-base quando a data-alvo falta); “Todos” usa todo o histórico encerrado do grupo. Sem JavaScript, a página mostra a janela “Todos”.</li>
+        <li><strong>Encerrados:</strong> registros com ao menos um campo de realização informado (fechamento, retorno, hit ou faixa).</li>
+        <li><strong>Pendentes:</strong> registros sem realização; ficam fora das taxas e aparecem separados.</li>
+        <li><strong>Cobertura de sinal:</strong> sinais direcionais (alta ou queda) divididos por registros encerrados; abstenções e sinais ausentes permanecem no denominador.</li>
+        <li><strong>Acerto direcional:</strong> acertos divididos por acertos mais erros entre sinais direcionais; hit ausente não conta como acerto nem como erro.</li>
+        <li><strong>Erros por lado:</strong> erros de direção separados entre previsões de alta e de queda, com o total de cada lado no denominador.</li>
+        <li><strong>Faixa dentro:</strong> in_range verdadeiro dividido pelos registros com in_range avaliado. <strong>Cobertura de faixa:</strong> registros com in_range avaliado divididos pelos encerrados.</li>
+        <li><strong>Erro médio |retorno|:</strong> média do valor absoluto de actual_return em pontos percentuais, apenas onde o retorno foi informado.</li>
+        <li><strong>Regime:</strong> usa o campo regime informado ou o sinal numérico de gex; sem essa informação, permanece em “Regime não informado” sem mistura.</li>
+        <li><strong>Datas:</strong> a coluna “Datas (D)” mostra o intervalo de datas-base encerradas do recorte; grupos diferentes podem cobrir intervalos diferentes e não são pareados entre si. O último erro usa a data-base e a data-alvo do registro.</li>
+        <li><strong>Último erro:</strong> ocorrência mais recente de erro direcional ou de faixa no recorte, com data e valores informados.</li>
+      </ul>
+    </details>
+
+    <details>
+      <summary>Significado das origens</summary>
+      <ul><li><span class="pill origin-late">Emissão atrasada</span> Emissão fora da janela declarada. Fica separada e não entra no placar prospectivo das emissões ao vivo.</li><li><span class="pill origin-replay">Reconstrução retrospectiva</span> Simulação retrospectiva: não é previsão publicada antes da abertura e não deve ser contada como emissão ao vivo.</li></ul>
+    </details>
+
+    <p class="section-note">Resultados históricos não garantem desempenho futuro. Acertos ou erros isolados não estabelecem causalidade nem validam uma relação preditiva.</p>
+
+    <footer class="footer-links">
+      <p><a href="bova11_next.html">Abrir leitura do próximo pregão</a></p>
+    </footer>
+    
+</main>
+<script>
+function setBova11Theme(dark, persist) {
+  if (dark) {
+    document.documentElement.setAttribute('data-theme', 'dark');
+  } else {
+    document.documentElement.removeAttribute('data-theme');
+  }
+  var button = document.getElementById('theme-toggle');
+  if (button) {
+    button.setAttribute('aria-pressed', dark ? 'true' : 'false');
+    button.title = dark ? 'Alternar para tema claro' : 'Alternar para tema escuro';
+  }
+  if (persist) {
+    try { localStorage.setItem('bova11-theme', dark ? 'dark' : 'light'); } catch (e) {}
+  }
+}
+function toggleTheme() {
+  var dark = document.documentElement.getAttribute('data-theme') !== 'dark';
+  setBova11Theme(dark, true);
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: 'bova11-theme', dark: dark }, '*');
+    }
+  } catch (e) {}
+}
+(function () {
+  var saved = null;
+  try { saved = localStorage.getItem('bova11-theme'); } catch (e) {}
+  setBova11Theme(saved === 'dark', false);
+  window.addEventListener('message', function (event) {
+    if (event && event.data && event.data.type === 'bova11-theme') {
+      setBova11Theme(!!event.data.dark, false);
+    }
+  });
+})();
+</script>
+<script>
+
+(function () {
+  var rows = Array.prototype.slice.call(document.querySelectorAll('tr[data-period]'));
+  var periodButtons = Array.prototype.slice.call(document.querySelectorAll('[data-period-btn]'));
+  var selects = Array.prototype.slice.call(document.querySelectorAll('select[data-filter]'));
+  var status = document.getElementById('filter-status');
+  var empty = document.getElementById('empty-filter');
+  if (!rows.length) { return; }
+  var activePeriod = 'all';
+  function applyFilters() {
+    var values = {};
+    selects.forEach(function (select) {
+      values[select.getAttribute('data-filter')] = select.value;
+    });
+    var groups = {};
+    var visible = 0;
+    rows.forEach(function (row) {
+      var show = row.getAttribute('data-period') === activePeriod;
+      if (show) {
+        selects.forEach(function (select) {
+          var key = select.getAttribute('data-filter');
+          if (values[key] && row.getAttribute('data-' + key) !== values[key]) {
+            show = false;
+          }
+        });
+      }
+      if (show) {
+        row.hidden = false;
+        visible += 1;
+        groups[row.getAttribute('data-group')] = true;
+      } else {
+        row.hidden = true;
+      }
+    });
+    var count = Object.keys(groups).length;
+    if (status) {
+      var periodText = activePeriod === 'all' ? 'todos os pregões encerrados' : activePeriod + ' pregões encerrados';
+      status.textContent = count + (count === 1 ? ' grupo exibido' : ' grupos exibidos') + ' · janela: ' + periodText;
+    }
+    if (empty) { empty.hidden = visible > 0; }
+  }
+  periodButtons.forEach(function (button) {
+    button.addEventListener('click', function () {
+      activePeriod = button.getAttribute('data-period-btn');
+      periodButtons.forEach(function (other) {
+        other.setAttribute('aria-pressed', other === button ? 'true' : 'false');
+      });
+      applyFilters();
+    });
+  });
+  selects.forEach(function (select) {
+    select.addEventListener('change', applyFilters);
+  });
+  applyFilters();
+})();
+
+</script>
+</body>
+</html>

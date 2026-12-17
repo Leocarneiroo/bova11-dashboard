@@ -1,18 +1,18 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
-<head>
+<head><meta name="bova11-ref-date" content="2026-12-16">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>BOVA11 Skew History — Todos os Vencimentos</title>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-<script src="shared.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" onerror="window.__chartJsFailed=true"></script>
+    <script src="shared.js"></script>
     <style>
         :root {
             --bg: #ffffff;
             --bg2: #f6f8fa;
             --bg3: #eaeef2;
             --text: #1f2328;
-            --text2: #636c76;
+            --text2: #57606a;
             --border: #d0d7de;
             --red: #cf222e;
             --grn: #1a7f37;
@@ -33,724 +33,918 @@
             --yel: #d29922;
             --pur: #bc8cff;
         }
-        * { margin: 0; padding: 0; box-sizing: border-box; }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        html, body {
+            max-width: 100%;
+            overflow-x: hidden;
+        }
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             background: var(--bg);
             color: var(--text);
-            padding: 20px;
+            padding: 12px;
+            line-height: 1.4;
         }
-        .header {
+        body > * { max-width: 100%; min-width: 0; }
+        button, summary { touch-action: manipulation; }
+        .page-header {
             background: linear-gradient(135deg, var(--bg2), var(--bg3));
             border: 1px solid var(--border);
             border-radius: 12px;
-            padding: 24px;
-            margin-bottom: 24px;
+            padding: 16px 64px 16px 16px;
+            margin-bottom: 12px;
+            min-width: 0;
         }
-        .header h1 { font-size: 1.8em; margin-bottom: 8px; }
-        .header .meta { color: var(--text2); font-size: 0.95em; }
-        .header .filter { color: var(--blu); font-weight: bold; }
-        .header .range { color: var(--grn); }
-        
-        .controls {
+        .page-header h1 { font-size: clamp(1.25rem, 4vw, 1.8rem); margin-bottom: 8px; }
+        .page-header .meta {
+            color: var(--text2);
+            font-size: 0.9rem;
+            margin-top: 4px;
+            overflow-wrap: anywhere;
+        }
+        .page-header .filter { color: var(--blu); font-weight: 700; }
+        .page-header .range { color: var(--grn); font-weight: 600; }
+        #theme-toggle {
+            position: fixed;
+            top: 8px;
+            right: 8px;
+            width: 44px;
+            height: 44px;
+            z-index: 9999;
+            background: var(--bg2);
+            border: 1px solid var(--border);
+            color: var(--text);
+            border-radius: 10px;
+            cursor: pointer;
+            font-size: 1.1rem;
+            line-height: 1;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .quick-controls {
             background: var(--bg2);
             border: 1px solid var(--border);
             border-radius: 12px;
-            padding: 20px;
-            margin-bottom: 24px;
+            padding: 12px;
+            margin-bottom: 12px;
         }
-        .controls-header {
+        .quick-row {
             display: flex;
-            align-items: center;
-            justify-content: space-between;
-            margin-bottom: 16px;
             flex-wrap: wrap;
+            align-items: center;
             gap: 8px;
         }
-        .controls-header h3 { color: var(--text); font-size: 1em; margin: 0; }
-        .controls-info { color: var(--text2); font-size: 0.85em; }
-
-        /* ── Calendar ── */
-        .cal-wrap {
+        .quick-label { color: var(--text2); font-size: 0.85rem; font-weight: 600; }
+        .btn {
+            min-height: 44px;
+            min-width: 44px;
+            background: var(--blu);
+            color: #ffffff;
+            border: 1px solid var(--blu);
+            border-radius: 8px;
+            padding: 10px 14px;
+            font-weight: 600;
+            cursor: pointer;
+            font-size: 0.88rem;
+            line-height: 1.2;
+        }
+        [data-theme="dark"] .btn { color: #0d1117; }
+        .btn:hover { opacity: 0.9; }
+        .btn.secondary { background: var(--bg3); color: var(--text); border-color: var(--border); }
+        .btn.danger { background: transparent; color: var(--red); border-color: var(--border); }
+        .btn:focus-visible, .cal-day:focus-visible, summary:focus-visible, #theme-toggle:focus-visible {
+            outline: 3px solid var(--blu);
+            outline-offset: 2px;
+        }
+        .chart-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+            gap: 12px;
+            margin-bottom: 12px;
+        }
+        .chart-card {
+            background: var(--bg2);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 12px;
+            min-width: 0;
+        }
+        .chart-title {
+            font-size: 0.98rem;
+            margin-bottom: 10px;
+            color: var(--text2);
+            overflow-wrap: anywhere;
+        }
+        .chart-box {
+            position: relative;
+            width: 100%;
+            min-width: 0;
+            height: 300px;
+        }
+        .chart-box canvas {
+            display: block;
+            width: 100% !important;
+            height: 100% !important;
+            max-width: 100%;
+        }
+        .chart-fallback {
+            width: 100%;
+            height: 100%;
+            overflow: auto;
+            padding: 12px;
+            background: var(--bg);
+            border: 1px dashed var(--border);
+            border-radius: 8px;
+            color: var(--text2);
+            font-size: 0.88rem;
+            white-space: pre-line;
+        }
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 10px;
+            margin-bottom: 12px;
+        }
+        .stat-card {
+            background: var(--bg2);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 12px;
+            text-align: center;
+            min-width: 0;
+        }
+        .stat-card .label { color: var(--text2); font-size: 0.8rem; margin-bottom: 6px; }
+        .stat-card .value { font-size: 1.35rem; font-weight: 700; overflow-wrap: anywhere; }
+        .stat-card .sub { font-size: 0.78rem; color: var(--text2); margin-top: 4px; }
+        .positive { color: var(--grn); }
+        .negative { color: var(--red); }
+        .calendar-panel,
+        .data-table {
+            background: var(--bg2);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 12px;
+            margin-bottom: 12px;
+            min-width: 0;
+        }
+        .calendar-panel summary {
+            min-height: 44px;
             display: flex;
-            gap: 16px;
-            overflow-x: auto;
-            padding-bottom: 8px;
-            scrollbar-width: thin;
-            scrollbar-color: var(--border) transparent;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+            font-weight: 700;
+            color: var(--text);
+            list-style: none;
         }
-        .cal-month {
-            flex: 0 0 auto;
-            min-width: 200px;
+        .calendar-panel summary::-webkit-details-marker { display: none; }
+        .summary-hint { color: var(--text2); font-weight: 400; font-size: 0.82rem; }
+        .calendar-body { padding-top: 10px; }
+        .cal-wrap {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+            gap: 12px;
+            max-width: 100%;
         }
+        .cal-month { min-width: 0; width: 100%; }
         .cal-month-title {
             text-align: center;
             font-weight: 700;
-            font-size: 0.9em;
+            font-size: 0.85rem;
             color: var(--blu);
             letter-spacing: 0.05em;
             text-transform: uppercase;
-            margin-bottom: 8px;
+            margin-bottom: 6px;
             padding: 6px;
             background: rgba(88,166,255,0.08);
             border-radius: 6px;
         }
         .cal-grid {
             display: grid;
-            grid-template-columns: repeat(7, 1fr);
-            gap: 3px;
+            grid-template-columns: repeat(7, minmax(0, 1fr));
+            gap: 2px;
         }
         .cal-dow {
             text-align: center;
-            font-size: 0.7em;
+            font-size: 0.68rem;
             color: var(--text2);
-            padding: 4px 2px;
+            padding: 2px 0;
             font-weight: 600;
         }
         .cal-day {
-            aspect-ratio: 1;
+            min-height: 44px;
             display: flex;
             align-items: center;
             justify-content: center;
-            font-size: 0.82em;
+            font-size: 0.82rem;
             border-radius: 6px;
-            cursor: pointer;
-            transition: all 0.15s;
-            user-select: none;
-            position: relative;
-        }
-        .cal-day.has-data {
-            background: var(--bg3);
-            border: 1px solid var(--border);
+            border: 1px solid transparent;
+            background: transparent;
             color: var(--text);
         }
-        .cal-day.has-data:hover { background: rgba(88,166,255,0.15); border-color: var(--blu); }
+        button.cal-day { cursor: pointer; }
+        .cal-day.has-data {
+            background: var(--bg3);
+            border-color: var(--border);
+        }
+        .cal-day.has-data:hover { border-color: var(--blu); }
         .cal-day.selected {
             background: var(--blu) !important;
-            color: #000 !important;
+            color: #ffffff !important;
             border-color: var(--blu) !important;
             font-weight: 700;
         }
-        .cal-day.empty { cursor: default; }
-        .cal-day.in-range {
-            background: rgba(88,166,255,0.18);
-            border-radius: 2px;
-        }
-        .cal-day.range-start { border-radius: 6px 2px 2px 6px; }
-        .cal-day.range-end   { border-radius: 2px 6px 6px 2px; }
-
-        .cal-actions {
-            display: flex;
-            gap: 8px;
-            margin-top: 14px;
-            flex-wrap: wrap;
-        }
-        .btn {
-            background: var(--blu);
-            color: #000;
-            border: none;
-            border-radius: 6px;
-            padding: 8px 16px;
-            font-weight: 600;
-            cursor: pointer;
-            font-size: 0.85em;
-            transition: opacity 0.15s;
-        }
-        .btn:hover { opacity: 0.85; }
-        .btn.secondary { background: var(--bg3); color: var(--text); border: 1px solid var(--border); }
-        .btn.danger    { background: rgba(248,81,73,0.15); color: var(--red); border: 1px solid rgba(248,81,73,0.3); }
-        .range-hint { font-size: 0.78em; color: var(--text2); margin-top: 8px; }
-        
-        .stats-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-            gap: 16px;
-            margin-bottom: 24px;
-        }
-        .stat-card {
+        [data-theme="dark"] .cal-day.selected { color: #0d1117 !important; }
+        .cal-day.empty { cursor: default; opacity: 0.25; }
+        .range-hint { font-size: 0.78rem; color: var(--text2); margin: 8px 0; }
+        .cal-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+        .empty-state {
             background: var(--bg2);
             border: 1px solid var(--border);
-            border-radius: 8px;
+            border-radius: 12px;
             padding: 16px;
-            text-align: center;
-        }
-        .stat-card .label { color: var(--text2); font-size: 0.85em; margin-bottom: 8px; }
-        .stat-card .value { font-size: 1.6em; font-weight: bold; }
-        .stat-card .sub { font-size: 0.8em; color: var(--text2); margin-top: 4px; }
-        
-        .chart-container {
-            background: var(--bg2);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 20px;
-            margin-bottom: 24px;
-            height: 380px;
-        }
-        .chart-title {
-            font-size: 1.1em;
-            margin-bottom: 16px;
+            margin-bottom: 12px;
             color: var(--text2);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
         }
-        .chart-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(450px, 1fr));
-            gap: 24px;
-        }
-        
-        .data-table {
-            background: var(--bg2);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 20px;
-            overflow-x: auto;
-        }
+        .table-wrap { width: 100%; overflow-x: auto; }
         table {
             width: 100%;
+            min-width: 560px;
             border-collapse: collapse;
-            font-size: 0.9em;
+            font-size: 0.88rem;
         }
         th, td {
-            padding: 10px;
+            padding: 8px;
             text-align: center;
             border-bottom: 1px solid var(--border);
+            white-space: nowrap;
         }
         th { color: var(--text2); font-weight: 600; }
-        tr:hover { background: var(--bg3); }
-        .positive { color: var(--grn); }
-        .negative { color: var(--red); }
-        
-        @media (max-width: 768px) {
-            .chart-grid { grid-template-columns: 1fr; }
-            .date-filters { max-height: 200px; overflow-y: auto; }
+        .table-actions { text-align: center; margin-top: 10px; }
+        .source-note { font-size: 0.78rem; color: var(--text2); margin-top: 6px; overflow-wrap: anywhere; }
+        @media (min-width: 720px) {
+            .stats-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+        }
+        @media (max-width: 480px) {
+            body { padding: 8px; }
+            .page-header { padding: 12px 56px 12px 12px; }
+            .chart-box { height: 240px; }
+            .cal-day { min-height: 44px; }
+            .stat-card .value { font-size: 1.12rem; }
         }
     </style>
 </head>
 <body>
-    <button id="theme-toggle" onclick="toggleTheme()" title="Alternar tema" style="position:fixed;top:12px;right:16px;z-index:9999;background:var(--bg2);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:6px 12px;cursor:pointer;font-size:1rem;line-height:1;transition:all 0.2s;">◐</button>
-    <div class="header">
+    <button id="theme-toggle" type="button" onclick="toggleTheme()" title="Alternar tema" aria-label="Alternar tema claro/escuro">◐</button>
+    <header class="page-header">
         <h1>📊 BOVA11 Skew History</h1>
-        <div class="meta">
-            Filtro: <span class="filter">Todos os Vencimentos</span> | 
-            Strikes: <span class="range">142 - 181</span> | 
-            Total de datas: <span id="total-dates">156</span> | 
-            Selecionadas: <span id="selected-count">156</span>
+        <p class="meta">
+            Filtro: <span class="filter">Todos os Vencimentos</span> |
+            Strikes: <span class="range">142 - 181</span> |
+            Método: <span class="filter">paired_iv_quality_v1</span>
+        </p>
+        <p class="meta">
+            Pregões selecionados: <strong id="selected-count">152</strong>
+            de <strong id="total-dates">152</strong>
+        </p>
+        <p class="source-note">IV pareada (call e put no mesmo strike) com limite de spread relativo de 100% e idade máxima de 0 dia(s); sem par confiável, o sinal fica indisponível.</p>
+        <p class="source-note">Última coleta registrada: 2026-12-17T15:19:10</p>
+    </header>
+
+    <section class="quick-controls" aria-label="Filtros rápidos">
+        <div class="quick-row">
+            <span class="quick-label">Janela:</span>
+            <button class="btn" type="button" onclick="selectLast(5)">Últimos 5 pregões</button>
+            <button class="btn" type="button" onclick="selectLast(20)">Últimos 20 pregões</button>
+            <button class="btn" type="button" onclick="selectLast(60)">Últimos 60 pregões</button>
+            <button class="btn secondary" type="button" onclick="selectAll()">Selecionar todas</button>
+            <button class="btn danger" type="button" onclick="deselectAll()">Limpar seleção</button>
+            <button class="btn secondary" type="button" onclick="applyFilter()">▶ Aplicar</button>
         </div>
-    </div>
-    
-    <div class="controls">
-        <div class="controls-header">
-            <h3>📅 Filtrar por Data</h3>
-            <span class="controls-info"><span id="selected-count">0</span> de <span id="total-dates">156</span> datas selecionadas</span>
-        </div>
-        <div class="cal-wrap" id="calWrap"></div>
-        <div class="cal-actions">
-            <button class="btn" onclick="selectAll()">✓ Selecionar Todas</button>
-            <button class="btn secondary" onclick="selectLast30()">Últimos 30 dias</button>
-            <button class="btn secondary" onclick="selectLast7()">Últimos 7 dias</button>
-            <button class="btn danger" onclick="deselectAll()">✕ Limpar</button>
-            <button class="btn" onclick="applyFilter()">▶ Aplicar</button>
-        </div>
-        <div class="range-hint">Dica: clique em uma data para selecioná-la · arraste ou clique + Shift para selecionar um intervalo</div>
-    </div>
-    
-    <div class="stats-grid" id="statsGrid">
-        <div class="stat-card">
-            <div class="label">IV Média Calls (último)</div>
-            <div class="value" id="statCallIv" style="color: var(--grn)">-</div>
-            <div class="sub" id="statCallChange"></div>
-        </div>
-        <div class="stat-card">
-            <div class="label">IV Média Puts (último)</div>
-            <div class="value" id="statPutIv" style="color: var(--red)">-</div>
-            <div class="sub" id="statPutChange"></div>
-        </div>
-        <div class="stat-card">
-            <div class="label">Skew (Put - Call)</div>
-            <div class="value" id="statSkew" style="color: var(--yel)">-</div>
-            <div class="sub" id="statSkewChange"></div>
-        </div>
-        <div class="stat-card">
-            <div class="label">Variação Skew (1d)</div>
-            <div class="value" id="statSkewDelta">-</div>
-        </div>
-    </div>
-    
-    <div class="chart-grid">
-        <div class="chart-container">
-            <div class="chart-title">
-                <span>📈 CALL — Evolução da Volatilidade Implícita</span>
-                <span style="font-size: 0.8em; color: var(--grn)">▼ Média filtrada</span>
+    </section>
+
+    <div id="emptyState" class="empty-state" hidden>Nenhum pregão selecionado. Escolha uma janela acima ou abra o calendário para selecionar datas.</div>
+
+    <main id="main-content">
+        <section aria-label="Gráficos de volatilidade implícita">
+            <div class="chart-grid">
+                <article class="chart-card">
+                    <h2 class="chart-title">📈 CALL — Evolução da Volatilidade Implícita</h2>
+                    <div class="chart-box">
+                        <canvas id="callChart" role="img" aria-label="Gráfico da IV média de calls"></canvas>
+                        <div id="fallbackCall" class="chart-fallback" hidden></div>
+                    </div>
+                </article>
+                <article class="chart-card">
+                    <h2 class="chart-title">📉 PUT — Evolução da Volatilidade Implícita</h2>
+                    <div class="chart-box">
+                        <canvas id="putChart" role="img" aria-label="Gráfico da IV média de puts"></canvas>
+                        <div id="fallbackPut" class="chart-fallback" hidden></div>
+                    </div>
+                </article>
             </div>
-            <canvas id="callChart"></canvas>
-        </div>
-        <div class="chart-container">
-            <div class="chart-title">
-                <span>📉 PUT — Evolução da Volatilidade Implícita</span>
-                <span style="font-size: 0.8em; color: var(--red)">▼ Média filtrada</span>
+            <div class="chart-card" style="margin-bottom:12px;">
+                <h2 class="chart-title">📊 SKEW — Diferença Put vs Call</h2>
+                <div class="chart-box" style="height:260px;">
+                    <canvas id="skewChart" role="img" aria-label="Gráfico do skew entre puts e calls"></canvas>
+                    <div id="fallbackSkew" class="chart-fallback" hidden></div>
+                </div>
             </div>
-            <canvas id="putChart"></canvas>
-        </div>
-    </div>
-    
-    <div class="chart-container" style="height: 320px;">
-        <div class="chart-title">📊 SKEW — Diferença Put vs Call</div>
-        <canvas id="skewChart"></canvas>
-    </div>
-    
-    <div class="data-table">
-        <h3 style="margin-bottom: 16px; color: var(--text2)">📋 Dados Detalhados</h3>
-        <table id="dataTable">
-            <thead>
-                <tr>
-                    <th>Data</th>
-                    <th>IV Call (%)</th>
-                    <th>IV Put (%)</th>
-                    <th>Skew (%)</th>
-                    <th>Δ Call</th>
-                    <th>Δ Put</th>
-                    <th>Δ Skew</th>
-                </tr>
-            </thead>
-            <tbody id="tableBody"></tbody>
-        </table>
-        <div style="text-align:center; margin-top:16px;">
-            <button id="btnExpandTable" onclick="toggleTableExpand()"
-                style="background:var(--bg3); border:1px solid var(--border); color:var(--text2);
-                       padding:8px 20px; border-radius:8px; cursor:pointer; font-size:0.85rem;
-                       transition: all 0.2s; display:none;">
-            </button>
-        </div>
-    </div>
-    
+        </section>
+
+        <section class="stats-grid" aria-label="Resumo do último pregão selecionado">
+            <div class="stat-card">
+                <div class="label">IV Média Calls (último)</div>
+                <div class="value" id="statCallIv" style="color: var(--grn)">-</div>
+                <div class="sub" id="statCallChange"></div>
+            </div>
+            <div class="stat-card">
+                <div class="label">IV Média Puts (último)</div>
+                <div class="value" id="statPutIv" style="color: var(--red)">-</div>
+                <div class="sub" id="statPutChange"></div>
+            </div>
+            <div class="stat-card">
+                <div class="label">Skew (Put - Call)</div>
+                <div class="value" id="statSkew" style="color: var(--yel)">-</div>
+                <div class="sub" id="statSkewChange"></div>
+            </div>
+            <div class="stat-card">
+                <div class="label">Variação Skew (1 pregão)</div>
+                <div class="value" id="statSkewDelta">-</div>
+                <div class="sub" id="statNote"></div>
+            </div>
+        </section>
+
+        <details class="calendar-panel">
+            <summary>📅 Calendário de pregões <span class="summary-hint">recolhido — toque para abrir</span></summary>
+            <div class="calendar-body">
+                <div class="cal-wrap" id="calWrap"></div>
+                <div class="range-hint">Clique em uma data para alternar · Shift + clique seleciona um intervalo.</div>
+                <div class="cal-actions">
+                    <button class="btn" type="button" onclick="applyFilter()">▶ Aplicar seleção</button>
+                </div>
+            </div>
+        </details>
+
+        <section class="data-table" aria-label="Dados detalhados">
+            <h2 class="chart-title">📋 Dados Detalhados</h2>
+            <div class="table-wrap">
+                <table id="dataTable">
+                    <thead>
+                        <tr>
+                            <th>Data</th>
+                            <th>IV Call (%)</th>
+                            <th>IV Put (%)</th>
+                            <th>Skew (%)</th>
+                            <th>Δ Call</th>
+                            <th>Δ Put</th>
+                            <th>Δ Skew</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tableBody"></tbody>
+                </table>
+            </div>
+            <div class="table-actions">
+                <button id="btnExpandTable" class="btn secondary" type="button" onclick="toggleTableExpand()" style="display:none;"></button>
+            </div>
+        </section>
+    </main>
+
     <script>
-        // Dados completos do servidor
-        const allData = [{"label": "3/Mar", "date_key": "03/mar", "call_iv": 30.27, "put_iv": 26.46, "skew": -3.81}, {"label": "4/Mar", "date_key": "04/mar", "call_iv": 25.01, "put_iv": 26.0, "skew": 1.0}, {"label": "5/Mar", "date_key": "05/mar", "call_iv": 30.41, "put_iv": 30.19, "skew": -0.22}, {"label": "6/Mar", "date_key": "06/mar", "call_iv": 27.84, "put_iv": 28.06, "skew": 0.22}, {"label": "9/Mar", "date_key": "09/mar", "call_iv": 26.61, "put_iv": 27.26, "skew": 0.65}, {"label": "10/Mar", "date_key": "10/mar", "call_iv": 24.4, "put_iv": 26.9, "skew": 2.5}, {"label": "11/Mar", "date_key": "11/mar", "call_iv": 23.48, "put_iv": 30.13, "skew": 6.65}, {"label": "12/Mar", "date_key": "12/mar", "call_iv": 32.35, "put_iv": 29.61, "skew": -2.74}, {"label": "13/Mar", "date_key": "13/mar", "call_iv": 30.91, "put_iv": 28.35, "skew": -2.56}, {"label": "16/Mar", "date_key": "16/mar", "call_iv": 26.29, "put_iv": 26.84, "skew": 0.55}, {"label": "17/Mar", "date_key": "17/mar", "call_iv": 26.59, "put_iv": 27.22, "skew": 0.63}, {"label": "18/Mar", "date_key": "18/mar", "call_iv": 28.5, "put_iv": 28.74, "skew": 0.24}, {"label": "19/Mar", "date_key": "19/mar", "call_iv": 27.88, "put_iv": 29.71, "skew": 1.83}, {"label": "20/Mar", "date_key": "20/mar", "call_iv": 30.7, "put_iv": 29.41, "skew": -1.29}, {"label": "23/Mar", "date_key": "23/mar", "call_iv": 26.94, "put_iv": 28.38, "skew": 1.45}, {"label": "24/Mar", "date_key": "24/mar", "call_iv": 27.27, "put_iv": 28.52, "skew": 1.25}, {"label": "25/Mar", "date_key": "25/mar", "call_iv": 27.24, "put_iv": 28.42, "skew": 1.17}, {"label": "26/Mar", "date_key": "26/mar", "call_iv": 27.89, "put_iv": 31.33, "skew": 3.44}, {"label": "27/Mar", "date_key": "27/mar", "call_iv": 30.83, "put_iv": 30.97, "skew": 0.14}, {"label": "30/Mar", "date_key": "30/mar", "call_iv": 28.96, "put_iv": 30.01, "skew": 1.05}, {"label": "31/Mar", "date_key": "31/mar", "call_iv": 22.85, "put_iv": 30.42, "skew": 7.57}, {"label": "1/Abr", "date_key": "01/abr", "call_iv": 27.12, "put_iv": 28.45, "skew": 1.33}, {"label": "2/Abr", "date_key": "02/abr", "call_iv": 23.24, "put_iv": 26.88, "skew": 3.65}, {"label": "6/Abr", "date_key": "06/abr", "call_iv": 23.34, "put_iv": 27.89, "skew": 4.55}, {"label": "7/Abr", "date_key": "07/abr", "call_iv": 28.93, "put_iv": 29.94, "skew": 1.01}, {"label": "8/Abr", "date_key": "08/abr", "call_iv": 18.55, "put_iv": 26.94, "skew": 8.89}, {"label": "9/Abr", "date_key": "09/abr", "call_iv": 20.34, "put_iv": 29.48, "skew": 9.14}, {"label": "10/Abr", "date_key": "10/abr", "call_iv": 19.5, "put_iv": 26.11, "skew": 6.61}, {"label": "13/Abr", "date_key": "13/abr", "call_iv": 19.69, "put_iv": 26.71, "skew": 7.02}, {"label": "14/Abr", "date_key": "14/abr", "call_iv": 19.77, "put_iv": 26.24, "skew": 6.46}, {"label": "15/Abr", "date_key": "15/abr", "call_iv": 26.37, "put_iv": 23.62, "skew": -2.75}, {"label": "16/Abr", "date_key": "16/abr", "call_iv": 22.83, "put_iv": 26.16, "skew": 2.48}, {"label": "17/Abr", "date_key": "17/abr", "call_iv": 24.18, "put_iv": 22.7, "skew": -1.48}, {"label": "20/Abr", "date_key": "20/abr", "call_iv": 20.05, "put_iv": 21.83, "skew": 1.78}, {"label": "22/Abr", "date_key": "22/abr", "call_iv": 22.94, "put_iv": 21.53, "skew": -1.4}, {"label": "23/Abr", "date_key": "23/abr", "call_iv": 21.23, "put_iv": 25.01, "skew": 3.78}, {"label": "24/Abr", "date_key": "24/abr", "call_iv": 21.95, "put_iv": 20.7, "skew": -1.25}, {"label": "27/Abr", "date_key": "27/abr", "call_iv": 24.3, "put_iv": 19.61, "skew": -4.69}, {"label": "28/Abr", "date_key": "28/abr", "call_iv": 22.67, "put_iv": 21.65, "skew": -1.02}, {"label": "29/Abr", "date_key": "29/abr", "call_iv": 25.6, "put_iv": 21.75, "skew": -3.85}, {"label": "30/Abr", "date_key": "30/abr", "call_iv": 17.42, "put_iv": 20.17, "skew": 2.75}, {"label": "4/Mai", "date_key": "04/mai", "call_iv": 21.27, "put_iv": 20.31, "skew": -0.96}, {"label": "5/Mai", "date_key": "05/mai", "call_iv": 18.46, "put_iv": 19.93, "skew": 1.47}, {"label": "6/Mai", "date_key": "06/mai", "call_iv": 18.77, "put_iv": 19.89, "skew": 1.12}, {"label": "14/Mai", "date_key": "14/mai", "call_iv": 21.59, "put_iv": 24.6, "skew": 3.0}, {"label": "18/Mai", "date_key": "18/mai", "call_iv": 14.93, "put_iv": 20.96, "skew": 6.02}, {"label": "20/Mai", "date_key": "20/mai", "call_iv": 16.71, "put_iv": 23.24, "skew": 6.53}, {"label": "21/Mai", "date_key": "21/mai", "call_iv": 25.0, "put_iv": 25.67, "skew": 0.67}, {"label": "25/Mai", "date_key": "25/mai", "call_iv": 12.72, "put_iv": 22.94, "skew": 10.22}, {"label": "26/Mai", "date_key": "26/mai", "call_iv": 14.49, "put_iv": 23.94, "skew": 9.45}, {"label": "27/Mai", "date_key": "27/mai", "call_iv": 26.78, "put_iv": 23.56, "skew": -3.22}, {"label": "28/Mai", "date_key": "28/mai", "call_iv": 33.47, "put_iv": 24.71, "skew": -8.76}, {"label": "29/Mai", "date_key": "29/mai", "call_iv": 21.16, "put_iv": 22.65, "skew": 1.49}, {"label": "1/Jun", "date_key": "01/jun", "call_iv": 18.52, "put_iv": 20.86, "skew": 2.34}, {"label": "2/Jun", "date_key": "02/jun", "call_iv": 16.15, "put_iv": 24.07, "skew": 7.92}, {"label": "3/Jun", "date_key": "03/jun", "call_iv": 21.73, "put_iv": 25.34, "skew": 3.62}, {"label": "5/Jun", "date_key": "05/jun", "call_iv": 25.15, "put_iv": 22.14, "skew": -3.01}, {"label": "8/Jun", "date_key": "08/jun", "call_iv": 20.01, "put_iv": 22.38, "skew": 2.37}, {"label": "9/Jun", "date_key": "09/jun", "call_iv": 21.99, "put_iv": 24.23, "skew": 2.24}, {"label": "10/Jun", "date_key": "10/jun", "call_iv": 20.88, "put_iv": 23.49, "skew": 2.61}, {"label": "11/Jun", "date_key": "11/jun", "call_iv": 19.66, "put_iv": 28.97, "skew": 9.31}, {"label": "12/Jun", "date_key": "12/jun", "call_iv": 19.22, "put_iv": 23.72, "skew": 4.5}, {"label": "15/Jun", "date_key": "15/jun", "call_iv": 18.47, "put_iv": 22.39, "skew": 3.92}, {"label": "16/Jun", "date_key": "16/jun", "call_iv": 24.65, "put_iv": 21.95, "skew": -2.7}, {"label": "17/Jun", "date_key": "17/jun", "call_iv": 41.03, "put_iv": 21.03, "skew": -20.0}, {"label": "19/Jun", "date_key": "19/jun", "call_iv": 20.65, "put_iv": 20.69, "skew": 0.04}, {"label": "22/Jun", "date_key": "22/jun", "call_iv": 19.4, "put_iv": 20.68, "skew": 1.29}, {"label": "23/Jun", "date_key": "23/jun", "call_iv": 17.48, "put_iv": 21.94, "skew": 4.45}, {"label": "24/Jun", "date_key": "24/jun", "call_iv": 15.16, "put_iv": 23.22, "skew": 8.06}, {"label": "26/Jun", "date_key": "26/jun", "call_iv": 18.93, "put_iv": 23.14, "skew": 4.21}, {"label": "29/Jun", "date_key": "29/jun", "call_iv": 15.48, "put_iv": 23.3, "skew": 7.82}, {"label": "30/Jun", "date_key": "30/jun", "call_iv": 22.83, "put_iv": 23.38, "skew": 0.55}, {"label": "1/Jul", "date_key": "01/jul", "call_iv": 20.15, "put_iv": 24.71, "skew": 4.56}, {"label": "2/Jul", "date_key": "02/jul", "call_iv": 15.68, "put_iv": 27.83, "skew": 12.15}, {"label": "6/Jul", "date_key": "06/jul", "call_iv": 19.18, "put_iv": 22.84, "skew": 3.66}, {"label": "7/Jul", "date_key": "07/jul", "call_iv": 19.01, "put_iv": 23.67, "skew": 4.66}, {"label": "8/Jul", "date_key": "08/jul", "call_iv": 40.21, "put_iv": 24.99, "skew": -15.22}, {"label": "13/Jul", "date_key": "13/jul", "call_iv": 27.07, "put_iv": 23.86, "skew": -3.22}, {"label": "14/Jul", "date_key": "14/jul", "call_iv": 13.66, "put_iv": 26.74, "skew": 13.08}, {"label": "15/Jul", "date_key": "15/jul", "call_iv": 27.56, "put_iv": 26.36, "skew": -1.2}, {"label": "16/Jul", "date_key": "16/jul", "call_iv": 23.0, "put_iv": 33.08, "skew": 10.08}, {"label": "17/Jul", "date_key": "17/jul", "call_iv": 21.69, "put_iv": 22.73, "skew": 1.05}, {"label": "21/Jul", "date_key": "21/jul", "call_iv": 20.43, "put_iv": 23.0, "skew": 2.56}, {"label": "23/Jul", "date_key": "23/jul", "call_iv": null, "put_iv": null, "skew": null}, {"label": "28/Jul", "date_key": "28/jul", "call_iv": 13.67, "put_iv": 25.23, "skew": 11.56}, {"label": "29/Jul", "date_key": "29/jul", "call_iv": 35.2, "put_iv": 25.29, "skew": -9.91}, {"label": "30/Jul", "date_key": "30/jul", "call_iv": 11.35, "put_iv": 30.7, "skew": 19.35}, {"label": "3/Ago", "date_key": "03/ago", "call_iv": 11.75, "put_iv": 23.24, "skew": 11.48}, {"label": "4/Ago", "date_key": "04/ago", "call_iv": 24.64, "put_iv": 25.02, "skew": 0.38}, {"label": "5/Ago", "date_key": "05/ago", "call_iv": 27.7, "put_iv": 25.38, "skew": -2.32}, {"label": "6/Ago", "date_key": "06/ago", "call_iv": 40.46, "put_iv": 25.53, "skew": -14.93}, {"label": "11/Ago", "date_key": "11/ago", "call_iv": 23.32, "put_iv": 24.42, "skew": 1.1}, {"label": "12/Ago", "date_key": "12/ago", "call_iv": 23.32, "put_iv": 23.24, "skew": -0.07}, {"label": "13/Ago", "date_key": "13/ago", "call_iv": 27.57, "put_iv": 25.31, "skew": -2.25}, {"label": "18/Ago", "date_key": "18/ago", "call_iv": 21.43, "put_iv": 22.56, "skew": 1.13}, {"label": "20/Ago", "date_key": "20/ago", "call_iv": 23.49, "put_iv": 27.45, "skew": 3.96}, {"label": "24/Ago", "date_key": "24/ago", "call_iv": 21.68, "put_iv": 26.4, "skew": 4.72}, {"label": "25/Ago", "date_key": "25/ago", "call_iv": 15.01, "put_iv": 25.53, "skew": 10.52}, {"label": "31/Ago", "date_key": "31/ago", "call_iv": 20.8, "put_iv": 29.35, "skew": 8.55}, {"label": "1/Set", "date_key": "01/set", "call_iv": 21.46, "put_iv": 30.27, "skew": 8.81}, {"label": "2/Set", "date_key": "02/set", "call_iv": 22.49, "put_iv": 36.07, "skew": 13.58}, {"label": "3/Set", "date_key": "03/set", "call_iv": 32.3, "put_iv": 38.84, "skew": 6.54}, {"label": "4/Set", "date_key": "04/set", "call_iv": 29.2, "put_iv": 29.68, "skew": 0.48}, {"label": "8/Set", "date_key": "08/set", "call_iv": 22.93, "put_iv": 32.67, "skew": 9.74}, {"label": "9/Set", "date_key": "09/set", "call_iv": 17.75, "put_iv": 32.29, "skew": 14.54}, {"label": "10/Set", "date_key": "10/set", "call_iv": 26.24, "put_iv": 37.76, "skew": 11.51}, {"label": "17/Set", "date_key": "17/set", "call_iv": 44.12, "put_iv": 39.03, "skew": -5.09}, {"label": "21/Set", "date_key": "21/set", "call_iv": 23.92, "put_iv": 33.46, "skew": 9.54}, {"label": "22/Set", "date_key": "22/set", "call_iv": 29.27, "put_iv": 34.85, "skew": 5.58}, {"label": "23/Set", "date_key": "23/set", "call_iv": 39.04, "put_iv": 35.38, "skew": -3.66}, {"label": "24/Set", "date_key": "24/set", "call_iv": 40.94, "put_iv": 33.16, "skew": -7.78}, {"label": "28/Set", "date_key": "28/set", "call_iv": 34.16, "put_iv": 33.1, "skew": -1.05}, {"label": "30/Set", "date_key": "30/set", "call_iv": 26.41, "put_iv": 39.88, "skew": 13.47}, {"label": "1/Out", "date_key": "01/out", "call_iv": 23.63, "put_iv": 28.05, "skew": 4.42}, {"label": "5/Out", "date_key": "05/out", "call_iv": null, "put_iv": null, "skew": null}, {"label": "6/Out", "date_key": "06/out", "call_iv": 38.88, "put_iv": 24.01, "skew": -15.71}, {"label": "7/Out", "date_key": "07/out", "call_iv": 61.31, "put_iv": 27.21, "skew": -34.1}, {"label": "8/Out", "date_key": "08/out", "call_iv": null, "put_iv": null, "skew": null}, {"label": "9/Out", "date_key": "09/out", "call_iv": null, "put_iv": null, "skew": null}, {"label": "13/Out", "date_key": "13/out", "call_iv": 58.16, "put_iv": 53.72, "skew": -1.32}, {"label": "14/Out", "date_key": "14/out", "call_iv": 46.13, "put_iv": 57.76, "skew": 11.63}, {"label": "20/Out", "date_key": "20/out", "call_iv": 49.83, "put_iv": 63.36, "skew": 15.86}, {"label": "21/Out", "date_key": "21/out", "call_iv": 73.06, "put_iv": 68.63, "skew": -0.82}, {"label": "22/Out", "date_key": "22/out", "call_iv": 96.42, "put_iv": 73.02, "skew": -18.72}, {"label": "23/Out", "date_key": "23/out", "call_iv": 64.06, "put_iv": 66.53, "skew": 9.56}, {"label": "26/Out", "date_key": "26/out", "call_iv": 30.18, "put_iv": 32.13, "skew": 1.94}, {"label": "27/Out", "date_key": "27/out", "call_iv": 32.34, "put_iv": 35.14, "skew": 2.8}, {"label": "28/Out", "date_key": "28/out", "call_iv": 33.46, "put_iv": 31.18, "skew": -2.28}, {"label": "29/Out", "date_key": "29/out", "call_iv": 35.44, "put_iv": 29.14, "skew": -6.3}, {"label": "30/Out", "date_key": "30/out", "call_iv": 26.76, "put_iv": 27.74, "skew": 0.97}, {"label": "3/Nov", "date_key": "03/nov", "call_iv": 23.21, "put_iv": 29.19, "skew": 5.98}, {"label": "4/Nov", "date_key": "04/nov", "call_iv": 19.05, "put_iv": 33.47, "skew": 14.43}, {"label": "5/Nov", "date_key": "05/nov", "call_iv": 32.57, "put_iv": 27.02, "skew": -5.56}, {"label": "9/Nov", "date_key": "09/nov", "call_iv": 10.99, "put_iv": 26.83, "skew": 15.84}, {"label": "10/Nov", "date_key": "10/nov", "call_iv": 16.28, "put_iv": 23.38, "skew": 7.11}, {"label": "11/Nov", "date_key": "11/nov", "call_iv": 25.16, "put_iv": 23.55, "skew": -1.61}, {"label": "12/Nov", "date_key": "12/nov", "call_iv": 17.73, "put_iv": 22.54, "skew": 4.81}, {"label": "13/Nov", "date_key": "13/nov", "call_iv": 20.42, "put_iv": 22.96, "skew": 2.54}, {"label": "16/Nov", "date_key": "16/nov", "call_iv": 22.07, "put_iv": 24.57, "skew": 2.5}, {"label": "17/Nov", "date_key": "17/nov", "call_iv": 21.01, "put_iv": 27.83, "skew": 6.82}, {"label": "18/Nov", "date_key": "18/nov", "call_iv": 35.04, "put_iv": 25.75, "skew": -9.3}, {"label": "19/Nov", "date_key": "19/nov", "call_iv": 25.17, "put_iv": 23.67, "skew": -1.5}, {"label": "23/Nov", "date_key": "23/nov", "call_iv": 22.31, "put_iv": 23.28, "skew": 0.97}, {"label": "25/Nov", "date_key": "25/nov", "call_iv": 22.36, "put_iv": 26.65, "skew": 4.29}, {"label": "26/Nov", "date_key": "26/nov", "call_iv": 17.76, "put_iv": 44.73, "skew": 26.97}, {"label": "27/Nov", "date_key": "27/nov", "call_iv": 29.63, "put_iv": 28.62, "skew": -1.01}, {"label": "30/Nov", "date_key": "30/nov", "call_iv": 19.12, "put_iv": 27.03, "skew": 7.91}, {"label": "1/Dez", "date_key": "01/dez", "call_iv": 36.58, "put_iv": 23.51, "skew": -13.07}, {"label": "2/Dez", "date_key": "02/dez", "call_iv": 32.7, "put_iv": 26.8, "skew": -5.9}, {"label": "3/Dez", "date_key": "03/dez", "call_iv": 37.77, "put_iv": 29.85, "skew": -7.92}, {"label": "4/Dez", "date_key": "04/dez", "call_iv": 27.77, "put_iv": 24.15, "skew": -3.61}, {"label": "7/Dez", "date_key": "07/dez", "call_iv": 27.37, "put_iv": 25.54, "skew": -1.83}, {"label": "8/Dez", "date_key": "08/dez", "call_iv": 25.44, "put_iv": 26.34, "skew": 0.9}, {"label": "9/Dez", "date_key": "09/dez", "call_iv": 20.99, "put_iv": 28.48, "skew": 7.49}, {"label": "15/Dez", "date_key": "15/dez", "call_iv": 26.8, "put_iv": 23.51, "skew": -3.29}, {"label": "16/Dez", "date_key": "16/dez", "call_iv": 22.54, "put_iv": 26.37, "skew": 3.83}];
-        let selectedDates = allData.map(d => d.label);
-        let charts = {};
-        
-        // ══════════════════════════════════════════
-        // CALENDAR ENGINE
-        // ══════════════════════════════════════════
+        (function () {
+            'use strict';
 
-        // Map label ("2/Fev") → {year, month (0-idx), day}
-        const MONTHS_PT = {'Jan':0,'Fev':1,'Mar':2,'Abr':3,'Mai':4,'Jun':5,'Jul':6,'Ago':7,'Set':8,'Out':9,'Nov':10,'Dez':11};
-        const MONTHS_NAME = ['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
-
-        function labelToDate(label) {
-            const [d, m] = label.split('/');
-            // pick year: if month is before current month in a year-wrap context use next year cautiously
-            const mo = MONTHS_PT[m];
-            return new Date(2025, mo, parseInt(d));  // year fixed to data year
-        }
-
-        function dateToKey(dt) {
-            return dt.getFullYear() + '-' + dt.getMonth() + '-' + dt.getDate();
-        }
-
-        // Build lookup: dateKey → label
-        const keyToLabel = {};
-        const labelToKey = {};
-        allData.forEach(d => {
-            const dt = labelToDate(d.label);
-            const k  = dateToKey(dt);
-            keyToLabel[k] = d.label;
-            labelToKey[d.label] = k;
-        });
-
-        // ── State ──
-        let isDragging   = false;
-        let dragStart    = null;  // dateKey
-        let lastAnchor   = null;  // for shift-click
-
-        function renderCalendar() {
-            const wrap = document.getElementById('calWrap');
-            wrap.innerHTML = '';
-
-            // Group available dates by year+month
-            const months = {};
-            allData.forEach(d => {
-                const dt  = labelToDate(d.label);
-                const key = dt.getFullYear() + '-' + dt.getMonth();
-                if (!months[key]) months[key] = { year: dt.getFullYear(), month: dt.getMonth(), days: [] };
-                months[key].days.push({ day: dt.getDate(), label: d.label, k: dateToKey(dt) });
-            });
-
+            const allData = [{"date": "2026-03-03", "label": "03/03/2026", "short_label": "03/03", "call_iv": 28.0, "put_iv": 27.88, "skew": -0.11, "available": true, "available_expiries": 4, "coverage": 0.8}, {"date": "2026-03-04", "label": "04/03/2026", "short_label": "04/03", "call_iv": 21.12, "put_iv": 24.59, "skew": 3.46, "available": true, "available_expiries": 2, "coverage": 0.1778}, {"date": "2026-03-05", "label": "05/03/2026", "short_label": "05/03", "call_iv": 31.84, "put_iv": 29.97, "skew": -1.87, "available": true, "available_expiries": 5, "coverage": 0.7846}, {"date": "2026-03-06", "label": "06/03/2026", "short_label": "06/03", "call_iv": 27.92, "put_iv": 29.02, "skew": 1.09, "available": true, "available_expiries": 3, "coverage": 0.6}, {"date": "2026-03-09", "label": "09/03/2026", "short_label": "09/03", "call_iv": 26.72, "put_iv": 27.83, "skew": 1.11, "available": true, "available_expiries": 4, "coverage": 0.75}, {"date": "2026-03-10", "label": "10/03/2026", "short_label": "10/03", "call_iv": 24.52, "put_iv": 27.15, "skew": 2.64, "available": true, "available_expiries": 4, "coverage": 0.95}, {"date": "2026-03-11", "label": "11/03/2026", "short_label": "11/03", "call_iv": 19.98, "put_iv": 26.88, "skew": 6.9, "available": true, "available_expiries": 1, "coverage": 0.1}, {"date": "2026-03-12", "label": "12/03/2026", "short_label": "12/03", "call_iv": 30.25, "put_iv": 30.06, "skew": -0.19, "available": true, "available_expiries": 4, "coverage": 0.7714}, {"date": "2026-03-13", "label": "13/03/2026", "short_label": "13/03", "call_iv": 28.66, "put_iv": 29.01, "skew": 0.34, "available": true, "available_expiries": 4, "coverage": 0.5111}, {"date": "2026-03-16", "label": "16/03/2026", "short_label": "16/03", "call_iv": 26.74, "put_iv": 27.23, "skew": 0.5, "available": true, "available_expiries": 4, "coverage": 0.7286}, {"date": "2026-03-17", "label": "17/03/2026", "short_label": "17/03", "call_iv": 26.7, "put_iv": 27.21, "skew": 0.52, "available": true, "available_expiries": 4, "coverage": 0.7857}, {"date": "2026-03-18", "label": "18/03/2026", "short_label": "18/03", "call_iv": 28.26, "put_iv": 28.48, "skew": 0.22, "available": true, "available_expiries": 4, "coverage": 0.8}, {"date": "2026-03-19", "label": "19/03/2026", "short_label": "19/03", "call_iv": 28.83, "put_iv": 29.07, "skew": 0.24, "available": true, "available_expiries": 4, "coverage": 0.7692}, {"date": "2026-03-20", "label": "20/03/2026", "short_label": "20/03", "call_iv": 29.07, "put_iv": 30.52, "skew": 1.46, "available": true, "available_expiries": 3, "coverage": 0.6}, {"date": "2026-03-23", "label": "23/03/2026", "short_label": "23/03", "call_iv": 26.94, "put_iv": 28.38, "skew": 1.45, "available": true, "available_expiries": 5, "coverage": 1.0}, {"date": "2026-03-24", "label": "24/03/2026", "short_label": "24/03", "call_iv": 27.27, "put_iv": 28.52, "skew": 1.25, "available": true, "available_expiries": 5, "coverage": 1.0}, {"date": "2026-03-25", "label": "25/03/2026", "short_label": "25/03", "call_iv": 27.24, "put_iv": 28.42, "skew": 1.17, "available": true, "available_expiries": 5, "coverage": 1.0}, {"date": "2026-03-26", "label": "26/03/2026", "short_label": "26/03", "call_iv": 27.89, "put_iv": 31.33, "skew": 3.44, "available": true, "available_expiries": 5, "coverage": 1.0}, {"date": "2026-03-27", "label": "27/03/2026", "short_label": "27/03", "call_iv": 30.74, "put_iv": 31.94, "skew": 1.21, "available": true, "available_expiries": 4, "coverage": 0.7833}, {"date": "2026-03-30", "label": "30/03/2026", "short_label": "30/03", "call_iv": 28.86, "put_iv": 29.64, "skew": 0.79, "available": true, "available_expiries": 4, "coverage": 0.9773}, {"date": "2026-03-31", "label": "31/03/2026", "short_label": "31/03", "call_iv": 38.72, "put_iv": 32.49, "skew": -6.24, "available": true, "available_expiries": 3, "coverage": 0.4584}, {"date": "2026-04-01", "label": "01/04/2026", "short_label": "01/04", "call_iv": 27.66, "put_iv": 28.74, "skew": 1.08, "available": true, "available_expiries": 4, "coverage": 1.0}, {"date": "2026-04-02", "label": "02/04/2026", "short_label": "02/04", "call_iv": 26.53, "put_iv": 27.7, "skew": 1.16, "available": true, "available_expiries": 3, "coverage": 0.75}, {"date": "2026-04-06", "label": "06/04/2026", "short_label": "06/04", "call_iv": 27.0, "put_iv": 28.26, "skew": 1.26, "available": true, "available_expiries": 2, "coverage": 0.125}, {"date": "2026-04-07", "label": "07/04/2026", "short_label": "07/04", "call_iv": 29.47, "put_iv": 30.35, "skew": 0.87, "available": true, "available_expiries": 3, "coverage": 0.75}, {"date": "2026-04-08", "label": "08/04/2026", "short_label": "08/04", "call_iv": 16.95, "put_iv": 26.89, "skew": 9.94, "available": true, "available_expiries": 3, "coverage": 0.625}, {"date": "2026-04-10", "label": "10/04/2026", "short_label": "10/04", "call_iv": null, "put_iv": null, "skew": null, "available": false, "available_expiries": 0, "coverage": 0.0}, {"date": "2026-04-13", "label": "13/04/2026", "short_label": "13/04", "call_iv": null, "put_iv": null, "skew": null, "available": false, "available_expiries": 0, "coverage": 0.0}, {"date": "2026-04-14", "label": "14/04/2026", "short_label": "14/04", "call_iv": null, "put_iv": null, "skew": null, "available": false, "available_expiries": 0, "coverage": 0.0}, {"date": "2026-04-15", "label": "15/04/2026", "short_label": "15/04", "call_iv": null, "put_iv": null, "skew": null, "available": false, "available_expiries": 0, "coverage": 0.0}, {"date": "2026-04-16", "label": "16/04/2026", "short_label": "16/04", "call_iv": null, "put_iv": null, "skew": null, "available": false, "available_expiries": 0, "coverage": 0.0}, {"date": "2026-04-17", "label": "17/04/2026", "short_label": "17/04", "call_iv": null, "put_iv": null, "skew": null, "available": false, "available_expiries": 0, "coverage": 0.0}, {"date": "2026-04-20", "label": "20/04/2026", "short_label": "20/04", "call_iv": 23.58, "put_iv": 23.75, "skew": 0.17, "available": true, "available_expiries": 1, "coverage": 0.6667}, {"date": "2026-04-22", "label": "22/04/2026", "short_label": "22/04", "call_iv": 22.49, "put_iv": 21.4, "skew": -1.1, "available": true, "available_expiries": 4, "coverage": 1.0}, {"date": "2026-04-23", "label": "23/04/2026", "short_label": "23/04", "call_iv": 28.26, "put_iv": 20.41, "skew": -7.84, "available": true, "available_expiries": 2, "coverage": 0.25}, {"date": "2026-04-24", "label": "24/04/2026", "short_label": "24/04", "call_iv": 19.69, "put_iv": 21.15, "skew": 1.46, "available": true, "available_expiries": 4, "coverage": 0.8}, {"date": "2026-04-27", "label": "27/04/2026", "short_label": "27/04", "call_iv": 18.71, "put_iv": 20.46, "skew": 1.74, "available": true, "available_expiries": 3, "coverage": 0.6}, {"date": "2026-04-28", "label": "28/04/2026", "short_label": "28/04", "call_iv": 19.46, "put_iv": 21.15, "skew": 1.69, "available": true, "available_expiries": 4, "coverage": 0.8}, {"date": "2026-04-29", "label": "29/04/2026", "short_label": "29/04", "call_iv": 19.37, "put_iv": 22.5, "skew": 3.13, "available": true, "available_expiries": 4, "coverage": 0.8}, {"date": "2026-04-30", "label": "30/04/2026", "short_label": "30/04", "call_iv": 14.37, "put_iv": 20.14, "skew": 5.77, "available": true, "available_expiries": 4, "coverage": 0.6333}, {"date": "2026-05-04", "label": "04/05/2026", "short_label": "04/05", "call_iv": 18.98, "put_iv": 19.86, "skew": 0.88, "available": true, "available_expiries": 4, "coverage": 0.7}, {"date": "2026-05-05", "label": "05/05/2026", "short_label": "05/05", "call_iv": 18.0, "put_iv": 19.27, "skew": 1.27, "available": true, "available_expiries": 4, "coverage": 0.7429}, {"date": "2026-05-06", "label": "06/05/2026", "short_label": "06/05", "call_iv": 19.03, "put_iv": 19.84, "skew": 0.81, "available": true, "available_expiries": 4, "coverage": 0.8}, {"date": "2026-05-14", "label": "14/05/2026", "short_label": "14/05", "call_iv": 20.39, "put_iv": 20.51, "skew": 0.11, "available": true, "available_expiries": 2, "coverage": 0.1333}, {"date": "2026-05-18", "label": "18/05/2026", "short_label": "18/05", "call_iv": 14.82, "put_iv": 20.75, "skew": 5.92, "available": true, "available_expiries": 5, "coverage": 0.9}, {"date": "2026-05-20", "label": "20/05/2026", "short_label": "20/05", "call_iv": 49.63, "put_iv": 23.29, "skew": -26.35, "available": true, "available_expiries": 2, "coverage": 0.075}, {"date": "2026-05-21", "label": "21/05/2026", "short_label": "21/05", "call_iv": 20.56, "put_iv": 19.73, "skew": -0.82, "available": true, "available_expiries": 4, "coverage": 0.0695}, {"date": "2026-05-25", "label": "25/05/2026", "short_label": "25/05", "call_iv": 19.16, "put_iv": 19.45, "skew": 0.3, "available": true, "available_expiries": 2, "coverage": 0.0898}, {"date": "2026-05-26", "label": "26/05/2026", "short_label": "26/05", "call_iv": 14.41, "put_iv": 23.58, "skew": 9.17, "available": true, "available_expiries": 5, "coverage": 0.833}, {"date": "2026-05-27", "label": "27/05/2026", "short_label": "27/05", "call_iv": 28.5, "put_iv": 23.47, "skew": -5.02, "available": true, "available_expiries": 5, "coverage": 0.8381}, {"date": "2026-05-28", "label": "28/05/2026", "short_label": "28/05", "call_iv": 37.48, "put_iv": 24.23, "skew": -13.24, "available": true, "available_expiries": 5, "coverage": 0.7973}, {"date": "2026-05-29", "label": "29/05/2026", "short_label": "29/05", "call_iv": 17.32, "put_iv": 22.03, "skew": 4.71, "available": true, "available_expiries": 5, "coverage": 0.6546}, {"date": "2026-06-01", "label": "01/06/2026", "short_label": "01/06", "call_iv": 19.4, "put_iv": 20.34, "skew": 0.94, "available": true, "available_expiries": 5, "coverage": 0.5831}, {"date": "2026-06-02", "label": "02/06/2026", "short_label": "02/06", "call_iv": 16.53, "put_iv": 23.88, "skew": 7.35, "available": true, "available_expiries": 4, "coverage": 0.317}, {"date": "2026-06-03", "label": "03/06/2026", "short_label": "03/06", "call_iv": 21.87, "put_iv": 26.28, "skew": 4.42, "available": true, "available_expiries": 5, "coverage": 0.6358}, {"date": "2026-06-05", "label": "05/06/2026", "short_label": "05/06", "call_iv": 29.94, "put_iv": 22.11, "skew": -7.82, "available": true, "available_expiries": 5, "coverage": 0.4614}, {"date": "2026-06-08", "label": "08/06/2026", "short_label": "08/06", "call_iv": 22.66, "put_iv": 22.09, "skew": -0.57, "available": true, "available_expiries": 5, "coverage": 0.5038}, {"date": "2026-06-09", "label": "09/06/2026", "short_label": "09/06", "call_iv": 17.75, "put_iv": 18.68, "skew": 0.93, "available": true, "available_expiries": 1, "coverage": 0.025}, {"date": "2026-06-10", "label": "10/06/2026", "short_label": "10/06", "call_iv": 27.29, "put_iv": 20.89, "skew": -6.4, "available": true, "available_expiries": 3, "coverage": 0.1143}, {"date": "2026-06-11", "label": "11/06/2026", "short_label": "11/06", "call_iv": 19.47, "put_iv": 25.09, "skew": 5.62, "available": true, "available_expiries": 3, "coverage": 0.1121}, {"date": "2026-06-12", "label": "12/06/2026", "short_label": "12/06", "call_iv": 19.88, "put_iv": 22.45, "skew": 2.57, "available": true, "available_expiries": 4, "coverage": 0.4812}, {"date": "2026-06-15", "label": "15/06/2026", "short_label": "15/06", "call_iv": 17.94, "put_iv": 21.43, "skew": 3.49, "available": true, "available_expiries": 5, "coverage": 0.5038}, {"date": "2026-06-16", "label": "16/06/2026", "short_label": "16/06", "call_iv": 27.77, "put_iv": 21.38, "skew": -6.39, "available": true, "available_expiries": 5, "coverage": 0.5208}, {"date": "2026-06-17", "label": "17/06/2026", "short_label": "17/06", "call_iv": 53.57, "put_iv": 18.13, "skew": -35.44, "available": true, "available_expiries": 4, "coverage": 0.356}, {"date": "2026-06-19", "label": "19/06/2026", "short_label": "19/06", "call_iv": 21.05, "put_iv": 20.26, "skew": -0.79, "available": true, "available_expiries": 5, "coverage": 0.5182}, {"date": "2026-06-22", "label": "22/06/2026", "short_label": "22/06", "call_iv": 17.3, "put_iv": 15.96, "skew": -1.33, "available": true, "available_expiries": 4, "coverage": 0.1195}, {"date": "2026-06-23", "label": "23/06/2026", "short_label": "23/06", "call_iv": 18.47, "put_iv": 17.36, "skew": -1.11, "available": true, "available_expiries": 4, "coverage": 0.1265}, {"date": "2026-06-24", "label": "24/06/2026", "short_label": "24/06", "call_iv": 13.79, "put_iv": 22.04, "skew": 8.25, "available": true, "available_expiries": 5, "coverage": 0.6393}, {"date": "2026-06-26", "label": "26/06/2026", "short_label": "26/06", "call_iv": 17.41, "put_iv": 17.41, "skew": -0.01, "available": true, "available_expiries": 2, "coverage": 0.055}, {"date": "2026-06-29", "label": "29/06/2026", "short_label": "29/06", "call_iv": 15.09, "put_iv": 21.34, "skew": 6.25, "available": true, "available_expiries": 5, "coverage": 0.6078}, {"date": "2026-06-30", "label": "30/06/2026", "short_label": "30/06", "call_iv": 25.05, "put_iv": 21.43, "skew": -3.62, "available": true, "available_expiries": 5, "coverage": 0.5778}, {"date": "2026-07-01", "label": "01/07/2026", "short_label": "01/07", "call_iv": 20.67, "put_iv": 22.51, "skew": 1.84, "available": true, "available_expiries": 5, "coverage": 0.577}, {"date": "2026-07-02", "label": "02/07/2026", "short_label": "02/07", "call_iv": 11.24, "put_iv": 26.84, "skew": 15.61, "available": true, "available_expiries": 5, "coverage": 0.5628}, {"date": "2026-07-06", "label": "06/07/2026", "short_label": "06/07", "call_iv": 19.18, "put_iv": 18.58, "skew": -0.6, "available": true, "available_expiries": 3, "coverage": 0.12}, {"date": "2026-07-07", "label": "07/07/2026", "short_label": "07/07", "call_iv": 15.06, "put_iv": 22.03, "skew": 6.98, "available": true, "available_expiries": 4, "coverage": 0.4791}, {"date": "2026-07-08", "label": "08/07/2026", "short_label": "08/07", "call_iv": 57.49, "put_iv": 24.2, "skew": -33.29, "available": true, "available_expiries": 4, "coverage": 0.2462}, {"date": "2026-07-13", "label": "13/07/2026", "short_label": "13/07", "call_iv": 25.56, "put_iv": 22.22, "skew": -3.34, "available": true, "available_expiries": 5, "coverage": 0.5561}, {"date": "2026-07-14", "label": "14/07/2026", "short_label": "14/07", "call_iv": 16.68, "put_iv": 21.59, "skew": 4.91, "available": true, "available_expiries": 3, "coverage": 0.1362}, {"date": "2026-07-15", "label": "15/07/2026", "short_label": "15/07", "call_iv": 29.87, "put_iv": 25.66, "skew": -4.21, "available": true, "available_expiries": 5, "coverage": 0.586}, {"date": "2026-07-16", "label": "16/07/2026", "short_label": "16/07", "call_iv": 23.52, "put_iv": 31.24, "skew": 7.72, "available": true, "available_expiries": 3, "coverage": 0.3639}, {"date": "2026-07-17", "label": "17/07/2026", "short_label": "17/07", "call_iv": 17.88, "put_iv": 18.67, "skew": 0.79, "available": true, "available_expiries": 3, "coverage": 0.1024}, {"date": "2026-07-21", "label": "21/07/2026", "short_label": "21/07", "call_iv": 22.91, "put_iv": 21.55, "skew": -1.35, "available": true, "available_expiries": 4, "coverage": 0.4889}, {"date": "2026-07-23", "label": "23/07/2026", "short_label": "23/07", "call_iv": null, "put_iv": null, "skew": null, "available": false, "available_expiries": 0, "coverage": 0.0}, {"date": "2026-07-28", "label": "28/07/2026", "short_label": "28/07", "call_iv": 13.23, "put_iv": 20.16, "skew": 6.93, "available": true, "available_expiries": 4, "coverage": 0.1568}, {"date": "2026-07-29", "label": "29/07/2026", "short_label": "29/07", "call_iv": 40.45, "put_iv": 22.26, "skew": -18.19, "available": true, "available_expiries": 5, "coverage": 0.6434}, {"date": "2026-07-30", "label": "30/07/2026", "short_label": "30/07", "call_iv": 11.35, "put_iv": 24.16, "skew": 12.81, "available": true, "available_expiries": 5, "coverage": 0.6145}, {"date": "2026-08-03", "label": "03/08/2026", "short_label": "03/08", "call_iv": 11.56, "put_iv": 21.25, "skew": 9.69, "available": true, "available_expiries": 5, "coverage": 0.6706}, {"date": "2026-08-04", "label": "04/08/2026", "short_label": "04/08", "call_iv": 27.35, "put_iv": 21.4, "skew": -5.95, "available": true, "available_expiries": 4, "coverage": 0.4779}, {"date": "2026-08-05", "label": "05/08/2026", "short_label": "05/08", "call_iv": 28.24, "put_iv": 23.71, "skew": -4.54, "available": true, "available_expiries": 5, "coverage": 0.7097}, {"date": "2026-08-06", "label": "06/08/2026", "short_label": "06/08", "call_iv": 44.13, "put_iv": 24.41, "skew": -19.72, "available": true, "available_expiries": 5, "coverage": 0.5977}, {"date": "2026-08-11", "label": "11/08/2026", "short_label": "11/08", "call_iv": 18.58, "put_iv": 19.31, "skew": 0.73, "available": true, "available_expiries": 2, "coverage": 0.02}, {"date": "2026-08-12", "label": "12/08/2026", "short_label": "12/08", "call_iv": 22.82, "put_iv": 20.7, "skew": -2.11, "available": true, "available_expiries": 5, "coverage": 0.3954}, {"date": "2026-08-13", "label": "13/08/2026", "short_label": "13/08", "call_iv": 30.64, "put_iv": 22.88, "skew": -7.76, "available": true, "available_expiries": 5, "coverage": 0.4058}, {"date": "2026-08-18", "label": "18/08/2026", "short_label": "18/08", "call_iv": 20.4, "put_iv": 20.52, "skew": 0.12, "available": true, "available_expiries": 5, "coverage": 0.4015}, {"date": "2026-08-20", "label": "20/08/2026", "short_label": "20/08", "call_iv": 23.81, "put_iv": 24.25, "skew": 0.44, "available": true, "available_expiries": 5, "coverage": 0.4293}, {"date": "2026-08-24", "label": "24/08/2026", "short_label": "24/08", "call_iv": 21.93, "put_iv": 22.02, "skew": 0.08, "available": true, "available_expiries": 4, "coverage": 0.5257}, {"date": "2026-08-25", "label": "25/08/2026", "short_label": "25/08", "call_iv": 14.72, "put_iv": 23.73, "skew": 9.01, "available": true, "available_expiries": 3, "coverage": 0.7788}, {"date": "2026-08-31", "label": "31/08/2026", "short_label": "31/08", "call_iv": 23.59, "put_iv": 24.37, "skew": 0.78, "available": true, "available_expiries": 2, "coverage": 0.03}, {"date": "2026-09-01", "label": "01/09/2026", "short_label": "01/09", "call_iv": 21.95, "put_iv": 25.84, "skew": 3.88, "available": true, "available_expiries": 5, "coverage": 0.6687}, {"date": "2026-09-02", "label": "02/09/2026", "short_label": "02/09", "call_iv": 22.36, "put_iv": 32.38, "skew": 10.02, "available": true, "available_expiries": 5, "coverage": 0.7099}, {"date": "2026-09-03", "label": "03/09/2026", "short_label": "03/09", "call_iv": 32.02, "put_iv": 32.6, "skew": 0.58, "available": true, "available_expiries": 5, "coverage": 0.7047}, {"date": "2026-09-04", "label": "04/09/2026", "short_label": "04/09", "call_iv": 29.65, "put_iv": 28.22, "skew": -1.43, "available": true, "available_expiries": 5, "coverage": 0.5252}, {"date": "2026-09-08", "label": "08/09/2026", "short_label": "08/09", "call_iv": 20.78, "put_iv": 30.13, "skew": 9.35, "available": true, "available_expiries": 5, "coverage": 0.5566}, {"date": "2026-09-09", "label": "09/09/2026", "short_label": "09/09", "call_iv": 12.98, "put_iv": 26.5, "skew": 13.52, "available": true, "available_expiries": 4, "coverage": 0.2618}, {"date": "2026-09-10", "label": "10/09/2026", "short_label": "10/09", "call_iv": 26.87, "put_iv": 34.86, "skew": 7.98, "available": true, "available_expiries": 5, "coverage": 0.6019}, {"date": "2026-09-17", "label": "17/09/2026", "short_label": "17/09", "call_iv": 39.72, "put_iv": 37.34, "skew": -2.38, "available": true, "available_expiries": 5, "coverage": 0.6421}, {"date": "2026-09-21", "label": "21/09/2026", "short_label": "21/09", "call_iv": 23.15, "put_iv": 31.58, "skew": 8.43, "available": true, "available_expiries": 5, "coverage": 0.6672}, {"date": "2026-09-22", "label": "22/09/2026", "short_label": "22/09", "call_iv": 27.44, "put_iv": 30.49, "skew": 3.05, "available": true, "available_expiries": 5, "coverage": 0.6121}, {"date": "2026-09-23", "label": "23/09/2026", "short_label": "23/09", "call_iv": 34.18, "put_iv": 30.33, "skew": -3.85, "available": true, "available_expiries": 5, "coverage": 0.3441}, {"date": "2026-09-24", "label": "24/09/2026", "short_label": "24/09", "call_iv": 32.87, "put_iv": 30.82, "skew": -2.04, "available": true, "available_expiries": 2, "coverage": 0.025}, {"date": "2026-09-28", "label": "28/09/2026", "short_label": "28/09", "call_iv": 26.22, "put_iv": 28.7, "skew": 2.48, "available": true, "available_expiries": 3, "coverage": 0.1017}, {"date": "2026-09-30", "label": "30/09/2026", "short_label": "30/09", "call_iv": 26.41, "put_iv": 35.38, "skew": 8.97, "available": true, "available_expiries": 5, "coverage": 0.6306}, {"date": "2026-10-01", "label": "01/10/2026", "short_label": "01/10", "call_iv": null, "put_iv": null, "skew": null, "available": false, "available_expiries": 0, "coverage": 0.0}, {"date": "2026-10-13", "label": "13/10/2026", "short_label": "13/10", "call_iv": null, "put_iv": null, "skew": null, "available": false, "available_expiries": 0, "coverage": 0.0}, {"date": "2026-10-14", "label": "14/10/2026", "short_label": "14/10", "call_iv": 3.91, "put_iv": 45.35, "skew": 41.44, "available": true, "available_expiries": 1, "coverage": 0.005}, {"date": "2026-10-20", "label": "20/10/2026", "short_label": "20/10", "call_iv": 3.91, "put_iv": 51.75, "skew": 47.84, "available": true, "available_expiries": 1, "coverage": 0.005}, {"date": "2026-10-21", "label": "21/10/2026", "short_label": "21/10", "call_iv": 3.91, "put_iv": 59.64, "skew": 55.73, "available": true, "available_expiries": 1, "coverage": 0.005}, {"date": "2026-10-22", "label": "22/10/2026", "short_label": "22/10", "call_iv": null, "put_iv": null, "skew": null, "available": false, "available_expiries": 0, "coverage": 0.0}, {"date": "2026-10-23", "label": "23/10/2026", "short_label": "23/10", "call_iv": 80.07, "put_iv": 70.22, "skew": -9.86, "available": true, "available_expiries": 2, "coverage": 0.0214}, {"date": "2026-10-26", "label": "26/10/2026", "short_label": "26/10", "call_iv": 30.78, "put_iv": 21.98, "skew": -8.8, "available": true, "available_expiries": 1, "coverage": 0.0063}, {"date": "2026-10-27", "label": "27/10/2026", "short_label": "27/10", "call_iv": 26.95, "put_iv": 28.53, "skew": 1.58, "available": true, "available_expiries": 4, "coverage": 0.114}, {"date": "2026-10-28", "label": "28/10/2026", "short_label": "28/10", "call_iv": 28.32, "put_iv": 29.61, "skew": 1.29, "available": true, "available_expiries": 4, "coverage": 0.0799}, {"date": "2026-10-29", "label": "29/10/2026", "short_label": "29/10", "call_iv": 22.0, "put_iv": 22.54, "skew": 0.54, "available": true, "available_expiries": 2, "coverage": 0.0417}, {"date": "2026-10-30", "label": "30/10/2026", "short_label": "30/10", "call_iv": 24.62, "put_iv": 33.5, "skew": 8.88, "available": true, "available_expiries": 2, "coverage": 0.1103}, {"date": "2026-11-03", "label": "03/11/2026", "short_label": "03/11", "call_iv": 19.41, "put_iv": 27.46, "skew": 8.05, "available": true, "available_expiries": 3, "coverage": 0.0234}, {"date": "2026-11-04", "label": "04/11/2026", "short_label": "04/11", "call_iv": 17.29, "put_iv": 31.09, "skew": 13.79, "available": true, "available_expiries": 3, "coverage": 0.1014}, {"date": "2026-11-05", "label": "05/11/2026", "short_label": "05/11", "call_iv": 24.14, "put_iv": 20.29, "skew": -3.85, "available": true, "available_expiries": 2, "coverage": 0.0102}, {"date": "2026-11-09", "label": "09/11/2026", "short_label": "09/11", "call_iv": 15.13, "put_iv": 22.11, "skew": 6.97, "available": true, "available_expiries": 2, "coverage": 0.1125}, {"date": "2026-11-10", "label": "10/11/2026", "short_label": "10/11", "call_iv": 15.42, "put_iv": 19.51, "skew": 4.09, "available": true, "available_expiries": 2, "coverage": 0.0424}, {"date": "2026-11-11", "label": "11/11/2026", "short_label": "11/11", "call_iv": 19.4, "put_iv": 18.02, "skew": -1.39, "available": true, "available_expiries": 2, "coverage": 0.0364}, {"date": "2026-11-12", "label": "12/11/2026", "short_label": "12/11", "call_iv": 13.5, "put_iv": 22.98, "skew": 9.48, "available": true, "available_expiries": 2, "coverage": 0.0454}, {"date": "2026-11-13", "label": "13/11/2026", "short_label": "13/11", "call_iv": 19.7, "put_iv": 22.15, "skew": 2.45, "available": true, "available_expiries": 2, "coverage": 0.0562}, {"date": "2026-11-16", "label": "16/11/2026", "short_label": "16/11", "call_iv": 20.23, "put_iv": 20.49, "skew": 0.26, "available": true, "available_expiries": 2, "coverage": 0.0228}, {"date": "2026-11-17", "label": "17/11/2026", "short_label": "17/11", "call_iv": 18.2, "put_iv": 28.11, "skew": 9.9, "available": true, "available_expiries": 2, "coverage": 0.04}, {"date": "2026-11-18", "label": "18/11/2026", "short_label": "18/11", "call_iv": 23.95, "put_iv": 20.46, "skew": -3.49, "available": true, "available_expiries": 1, "coverage": 0.0158}, {"date": "2026-11-19", "label": "19/11/2026", "short_label": "19/11", "call_iv": 22.95, "put_iv": 23.36, "skew": 0.41, "available": true, "available_expiries": 2, "coverage": 0.0105}, {"date": "2026-11-23", "label": "23/11/2026", "short_label": "23/11", "call_iv": 19.09, "put_iv": 22.84, "skew": 3.75, "available": true, "available_expiries": 1, "coverage": 0.02}, {"date": "2026-11-25", "label": "25/11/2026", "short_label": "25/11", "call_iv": 19.29, "put_iv": 22.72, "skew": 3.43, "available": true, "available_expiries": 5, "coverage": 0.1928}, {"date": "2026-11-26", "label": "26/11/2026", "short_label": "26/11", "call_iv": 11.92, "put_iv": 31.84, "skew": 19.92, "available": true, "available_expiries": 1, "coverage": 0.0143}, {"date": "2026-11-27", "label": "27/11/2026", "short_label": "27/11", "call_iv": null, "put_iv": null, "skew": null, "available": false, "available_expiries": 0, "coverage": 0.0}, {"date": "2026-11-30", "label": "30/11/2026", "short_label": "30/11", "call_iv": 20.29, "put_iv": 23.03, "skew": 2.74, "available": true, "available_expiries": 2, "coverage": 0.0385}, {"date": "2026-12-01", "label": "01/12/2026", "short_label": "01/12", "call_iv": 35.78, "put_iv": 22.89, "skew": -12.89, "available": true, "available_expiries": 5, "coverage": 0.4673}, {"date": "2026-12-02", "label": "02/12/2026", "short_label": "02/12", "call_iv": 31.65, "put_iv": 25.92, "skew": -5.73, "available": true, "available_expiries": 5, "coverage": 0.3109}, {"date": "2026-12-03", "label": "03/12/2026", "short_label": "03/12", "call_iv": 40.49, "put_iv": 28.06, "skew": -12.43, "available": true, "available_expiries": 5, "coverage": 0.3412}, {"date": "2026-12-04", "label": "04/12/2026", "short_label": "04/12", "call_iv": 21.93, "put_iv": 21.75, "skew": -0.18, "available": true, "available_expiries": 2, "coverage": 0.0245}, {"date": "2026-12-07", "label": "07/12/2026", "short_label": "07/12", "call_iv": 21.52, "put_iv": 22.23, "skew": 0.72, "available": true, "available_expiries": 2, "coverage": 0.0333}, {"date": "2026-12-08", "label": "08/12/2026", "short_label": "08/12", "call_iv": 22.11, "put_iv": 22.01, "skew": -0.1, "available": true, "available_expiries": 3, "coverage": 0.0981}, {"date": "2026-12-09", "label": "09/12/2026", "short_label": "09/12", "call_iv": 16.18, "put_iv": 22.89, "skew": 6.71, "available": true, "available_expiries": 2, "coverage": 0.05}, {"date": "2026-12-10", "label": "10/12/2026", "short_label": "10/12", "call_iv": null, "put_iv": null, "skew": null, "available": false, "available_expiries": 0, "coverage": 0.0}, {"date": "2026-12-11", "label": "11/12/2026", "short_label": "11/12", "call_iv": null, "put_iv": null, "skew": null, "available": false, "available_expiries": 0, "coverage": 0.0}, {"date": "2026-12-15", "label": "15/12/2026", "short_label": "15/12", "call_iv": 37.07, "put_iv": 26.91, "skew": -10.15, "available": true, "available_expiries": 2, "coverage": 0.0615}, {"date": "2026-12-16", "label": "16/12/2026", "short_label": "16/12", "call_iv": 27.62, "put_iv": 23.9, "skew": -3.72, "available": true, "available_expiries": 3, "coverage": 0.1045}];
+            const MONTHS_NAME = ['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
             const DOW = ['D','S','T','Q','Q','S','S'];
+            const TABLE_DEFAULT_ROWS = 7;
 
-            Object.values(months).sort((a,b) => a.year - b.year || a.month - b.month).forEach(m => {
-                const col = document.createElement('div');
-                col.className = 'cal-month';
+            let selectedDates = new Set(allData.map(d => d.date));
+            let lastAnchor = null;
+            let tableShowAll = false;
+            let lastTableData = [];
+            let charts = {};
+            let isDragging = false;
+            let dragMode = null;
 
-                const title = document.createElement('div');
-                title.className = 'cal-month-title';
-                title.textContent = MONTHS_NAME[m.month] + ' ' + m.year;
-                col.appendChild(title);
+            // Fallback mínimo de tema quando shared.js não estiver disponível.
+            if (typeof window.toggleTheme !== 'function') {
+                try {
+                    if (localStorage.getItem('bova11-theme') === 'dark') {
+                        document.documentElement.setAttribute('data-theme', 'dark');
+                    } else {
+                        document.documentElement.removeAttribute('data-theme');
+                    }
+                } catch (e) {}
+                window.toggleTheme = function () {
+                    const root = document.documentElement;
+                    const isDark = root.getAttribute('data-theme') === 'dark';
+                    if (isDark) {
+                        root.removeAttribute('data-theme');
+                        try { localStorage.setItem('bova11-theme', 'light'); } catch (e) {}
+                    } else {
+                        root.setAttribute('data-theme', 'dark');
+                        try { localStorage.setItem('bova11-theme', 'dark'); } catch (e) {}
+                    }
+                    window.dispatchEvent(new CustomEvent('bova11:themechange', { detail: { dark: !isDark } }));
+                };
+            }
 
-                const grid = document.createElement('div');
-                grid.className = 'cal-grid';
+            function parseIso(iso) {
+                const parts = String(iso).split('-').map(Number);
+                return new Date(parts[0], parts[1] - 1, parts[2]);
+            }
 
-                // Day-of-week headers
-                DOW.forEach(h => {
-                    const dh = document.createElement('div');
-                    dh.className = 'cal-dow';
-                    dh.textContent = h;
-                    grid.appendChild(dh);
+            function fmtPct(value) {
+                if (value === null || value === undefined || Number.isNaN(Number(value))) {
+                    return 'Indisponível';
+                }
+                return Number(value).toLocaleString('pt-BR', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2
+                }) + '%';
+            }
+
+            function fmtDelta(value) {
+                if (value === null || value === undefined || Number.isNaN(Number(value))) {
+                    return '—';
+                }
+                const n = Number(value);
+                const text = Math.abs(n).toLocaleString('pt-BR', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2
+                }) + '%';
+                if (n > 0) return '+' + text;
+                if (n < 0) return '-' + text;
+                return text;
+            }
+
+            function updateCount() {
+                const selected = document.getElementById('selected-count');
+                const total = document.getElementById('total-dates');
+                if (selected) selected.textContent = String(selectedDates.size);
+                if (total) total.textContent = String(allData.length);
+            }
+
+            function toggleDate(iso) {
+                if (selectedDates.has(iso)) selectedDates.delete(iso);
+                else selectedDates.add(iso);
+            }
+
+            function rangeSelect(fromIso, toIso) {
+                const from = parseIso(fromIso);
+                const to = parseIso(toIso);
+                const [lo, hi] = from <= to ? [from, to] : [to, from];
+                allData.forEach(d => {
+                    const dt = parseIso(d.date);
+                    if (dt >= lo && dt <= hi) selectedDates.add(d.date);
+                });
+            }
+
+            function renderCalendar() {
+                const wrap = document.getElementById('calWrap');
+                if (!wrap) return;
+                wrap.innerHTML = '';
+                const months = new Map();
+                allData.forEach(d => {
+                    const dt = parseIso(d.date);
+                    const key = dt.getFullYear() + '-' + dt.getMonth();
+                    if (!months.has(key)) {
+                        months.set(key, { year: dt.getFullYear(), month: dt.getMonth(), days: new Map() });
+                    }
+                    months.get(key).days.set(dt.getDate(), d);
                 });
 
-                // Offset: first day of month
-                const firstDow = new Date(m.year, m.month, 1).getDay();
-                for (let i = 0; i < firstDow; i++) {
-                    const empty = document.createElement('div');
-                    empty.className = 'cal-day empty';
-                    grid.appendChild(empty);
-                }
+                Array.from(months.values())
+                    .sort((a, b) => a.year - b.year || a.month - b.month)
+                    .forEach(m => {
+                        const col = document.createElement('div');
+                        col.className = 'cal-month';
+                        const title = document.createElement('div');
+                        title.className = 'cal-month-title';
+                        title.textContent = MONTHS_NAME[m.month] + ' ' + m.year;
+                        col.appendChild(title);
 
-                // Days of month
-                const daysInMonth = new Date(m.year, m.month + 1, 0).getDate();
-                const dayMap = {};
-                m.days.forEach(d => { dayMap[d.day] = d; });
-
-                for (let d = 1; d <= daysInMonth; d++) {
-                    const cell = document.createElement('div');
-                    const info = dayMap[d];
-                    if (info) {
-                        cell.className = 'cal-day has-data' + (selectedDates.includes(info.label) ? ' selected' : '');
-                        cell.textContent = d;
-                        cell.dataset.k = info.k;
-                        cell.dataset.label = info.label;
-
-                        // Mouse events for drag-select
-                        cell.addEventListener('mousedown', e => {
-                            if (e.shiftKey && lastAnchor) {
-                                rangeSelect(lastAnchor, info.k);
-                            } else {
-                                isDragging = true;
-                                dragStart  = info.k;
-                                lastAnchor = info.k;
-                                toggleLabel(info.label);
-                                cell.classList.toggle('selected', selectedDates.includes(info.label));
-                            }
-                            updateCount();
-                            e.preventDefault();
+                        const grid = document.createElement('div');
+                        grid.className = 'cal-grid';
+                        DOW.forEach(h => {
+                            const dh = document.createElement('div');
+                            dh.className = 'cal-dow';
+                            dh.textContent = h;
+                            grid.appendChild(dh);
                         });
-                        cell.addEventListener('mouseenter', e => {
-                            if (isDragging) {
-                                const sel = !selectedDates.includes(dragStart ? keyToLabel[dragStart] : info.label);
-                                if (sel && !selectedDates.includes(info.label)) {
-                                    selectedDates.push(info.label);
-                                } else if (!sel && selectedDates.includes(info.label)) {
-                                    selectedDates = selectedDates.filter(l => l !== info.label);
-                                }
-                                cell.classList.toggle('selected', selectedDates.includes(info.label));
-                                updateCount();
-                            }
-                        });
-                    } else {
-                        cell.className = 'cal-day empty';
-                        cell.textContent = d;
-                        cell.style.color = 'var(--text2)';
-                        cell.style.opacity = '0.25';
-                    }
-                    grid.appendChild(cell);
-                }
-                col.appendChild(grid);
-                wrap.appendChild(col);
-            });
 
-            document.addEventListener('mouseup', () => { isDragging = false; }, { once: false });
-        }
-
-        function toggleLabel(label) {
-            if (selectedDates.includes(label))
-                selectedDates = selectedDates.filter(l => l !== label);
-            else
-                selectedDates.push(label);
-        }
-
-        function rangeSelect(fromKey, toKey) {
-            // Collect all available sorted dates in range
-            const sorted = allData.map(d => ({ label: d.label, dt: labelToDate(d.label) })).sort((a,b) => a.dt - b.dt);
-            const fromDt = new Date(...fromKey.split('-').map((v,i)=>i===1?+v:+v));
-            const toDt   = new Date(...toKey.split('-').map((v,i)=>i===1?+v:+v));
-            const [lo, hi] = fromDt <= toDt ? [fromDt, toDt] : [toDt, fromDt];
-            sorted.forEach(item => {
-                if (item.dt >= lo && item.dt <= hi && !selectedDates.includes(item.label))
-                    selectedDates.push(item.label);
-            });
-            renderCalendar();
-        }
-
-        function updateCount() {
-            document.getElementById('selected-count').textContent = selectedDates.length;
-        }
-
-        function selectAll() {
-            selectedDates = allData.map(d => d.label);
-            renderCalendar();
-            updateCount();
-        }
-
-        function deselectAll() {
-            selectedDates = [];
-            renderCalendar();
-            updateCount();
-        }
-
-        function selectLast(n) {
-            const sorted = allData.map(d => ({ label: d.label, dt: labelToDate(d.label) })).sort((a,b) => b.dt - a.dt);
-            selectedDates = sorted.slice(0, n).map(d => d.label);
-            renderCalendar();
-            updateCount();
-        }
-        function selectLast7()  { selectLast(7);  }
-        function selectLast30() { selectLast(30); }
-
-        function applyFilter() {
-            updateDashboard();
-        }
-
-        // Obter dados filtrados
-        function getFilteredData() {
-            // Return in chronological order
-            return allData.filter(d => selectedDates.includes(d.label));
-        }
-        
-        // Atualizar dashboard
-        function updateDashboard() {
-            const data = getFilteredData();
-            
-            if (data.length === 0) return;
-            
-            // Atualizar estatísticas
-            const last = data[data.length - 1];
-            const prev = data.length > 1 ? data[data.length - 2] : null;
-            
-            document.getElementById('statCallIv').textContent = last.call_iv != null ? last.call_iv.toFixed(2) + '%' : 'N/A';
-            document.getElementById('statPutIv').textContent = last.put_iv != null ? last.put_iv.toFixed(2) + '%' : 'N/A';
-            document.getElementById('statSkew').textContent = last.skew != null ? last.skew.toFixed(2) + '%' : 'N/A';
-            
-            // Variações
-            if (prev && last.call_iv != null && prev.call_iv != null) {
-                const change = last.call_iv - prev.call_iv;
-                const el = document.getElementById('statCallChange');
-                el.textContent = (change >= 0 ? '+' : '') + change.toFixed(2) + '%';
-                el.className = 'sub ' + (change >= 0 ? 'positive' : 'negative');
-            }
-            
-            if (prev && last.put_iv != null && prev.put_iv != null) {
-                const change = last.put_iv - prev.put_iv;
-                const el = document.getElementById('statPutChange');
-                el.textContent = (change >= 0 ? '+' : '') + change.toFixed(2) + '%';
-                el.className = 'sub ' + (change >= 0 ? 'positive' : 'negative');
-            }
-            
-            if (prev && last.skew != null && prev.skew != null) {
-                const change = last.skew - prev.skew;
-                const el = document.getElementById('statSkewChange');
-                el.textContent = (change >= 0 ? '+' : '') + change.toFixed(2) + '%';
-                el.className = 'sub ' + (change >= 0 ? 'positive' : 'negative');
-            }
-            
-            if (prev && last.skew != null && prev.skew != null) {
-                const delta = last.skew - prev.skew;
-                const el = document.getElementById('statSkewDelta');
-                el.textContent = (delta >= 0 ? '+' : '') + delta.toFixed(2) + '%';
-                el.style.color = delta >= 0 ? 'var(--red)' : 'var(--grn)';
-            }
-            
-            // Atualizar gráficos
-            updateCharts(data);
-            
-            // Atualizar tabela
-            updateTable(data);
-        }
-        
-        // Atualizar gráficos
-        function updateCharts(data) {
-            const labels = data.map(d => d.label);
-            const callData = data.map(d => d.call_iv);
-            const putData = data.map(d => d.put_iv);
-            const skewData = data.map(d => d.skew);
-            
-            // Destruir gráficos anteriores
-            Object.values(charts).forEach(c => c.destroy());
-            
-            // CALL Chart
-            charts.call = new Chart(document.getElementById('callChart'), {
-                type: 'line',
-                data: {
-                    labels: labels,
-                    datasets: [{
-                        label: 'IV Call (%)',
-                        data: callData,
-                        borderColor: '#3fb950',
-                        backgroundColor: 'rgba(63, 185, 80, 0.1)',
-                        tension: 0.3,
-                        fill: true,
-                        pointRadius: 4,
-                        pointHoverRadius: 7
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: {
-                        legend: { display: false }
-                    },
-                    scales: {
-                        x: { ticks: { color: '#8b949e', maxRotation: 45 }, grid: { color: '#30363d' } },
-                        y: { ticks: { color: '#8b949e' }, grid: { color: '#30363d' }, title: { display: true, text: 'IV (%)', color: '#8b949e' } }
-                    }
-                }
-            });
-            
-            // PUT Chart
-            charts.put = new Chart(document.getElementById('putChart'), {
-                type: 'line',
-                data: {
-                    labels: labels,
-                    datasets: [{
-                        label: 'IV Put (%)',
-                        data: putData,
-                        borderColor: '#f85149',
-                        backgroundColor: 'rgba(248, 81, 73, 0.1)',
-                        tension: 0.3,
-                        fill: true,
-                        pointRadius: 4,
-                        pointHoverRadius: 7
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: {
-                        legend: { display: false }
-                    },
-                    scales: {
-                        x: { ticks: { color: '#8b949e', maxRotation: 45 }, grid: { color: '#30363d' } },
-                        y: { ticks: { color: '#8b949e' }, grid: { color: '#30363d' }, title: { display: true, text: 'IV (%)', color: '#8b949e' } }
-                    }
-                }
-            });
-            
-            // SKEW Chart
-            charts.skew = new Chart(document.getElementById('skewChart'), {
-                type: 'line',
-                data: {
-                    labels: labels,
-                    datasets: [{
-                        label: 'Skew (Put - Call) %',
-                        data: skewData,
-                        borderColor: '#d29922',
-                        backgroundColor: 'rgba(210, 153, 34, 0.15)',
-                        tension: 0.3,
-                        fill: true,
-                        pointRadius: 5,
-                        pointHoverRadius: 8
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: {
-                        legend: { display: false }
-                    },
-                    scales: {
-                        x: { ticks: { color: '#8b949e', maxRotation: 45 }, grid: { color: '#30363d' } },
-                        y: { 
-                            ticks: { color: '#8b949e' }, 
-                            grid: { color: '#30363d' }, 
-                            title: { display: true, text: 'Skew (%)', color: '#8b949e' },
-                            suggestedMin: -2,
-                            suggestedMax: 5
+                        const firstDow = new Date(m.year, m.month, 1).getDay();
+                        for (let i = 0; i < firstDow; i++) {
+                            const empty = document.createElement('div');
+                            empty.className = 'cal-day empty';
+                            grid.appendChild(empty);
                         }
-                    }
-                }
-            });
-        }
-        
-        // Atualizar tabela
-        const TABLE_DEFAULT_ROWS = 7;
-        let tableShowAll = false;
-        let lastTableData = [];
-
-        function toggleTableExpand() {
-            tableShowAll = !tableShowAll;
-            renderTable(lastTableData);
-        }
-
-        function renderTable(data) {
-            lastTableData = data;
-            const tbody = document.getElementById('tableBody');
-            tbody.innerHTML = '';
-
-            // Mais recente primeiro
-            const reversed = [...data].reverse();
-            const visible = tableShowAll ? reversed : reversed.slice(0, TABLE_DEFAULT_ROWS);
-
-            visible.forEach((row, i) => {
-                const origIdx = data.indexOf(row);
-                const prev = origIdx > 0 ? data[origIdx - 1] : null;
-
-                const tr = document.createElement('tr');
-
-                let dCall = '-', dPut = '-', dSkew = '-';
-                let cCall = '', cPut = '', cSkew = '';
-
-                if (prev) {
-                    if (row.call_iv != null && prev.call_iv != null) {
-                        const d = row.call_iv - prev.call_iv;
-                        dCall = (d >= 0 ? '+' : '') + d.toFixed(2) + '%';
-                        cCall = d >= 0 ? 'positive' : 'negative';
-                    }
-                    if (row.put_iv != null && prev.put_iv != null) {
-                        const d = row.put_iv - prev.put_iv;
-                        dPut = (d >= 0 ? '+' : '') + d.toFixed(2) + '%';
-                        cPut = d >= 0 ? 'positive' : 'negative';
-                    }
-                    if (row.skew != null && prev.skew != null) {
-                        const d = row.skew - prev.skew;
-                        dSkew = (d >= 0 ? '+' : '') + d.toFixed(2) + '%';
-                        cSkew = d >= 0 ? 'positive' : 'negative';
-                    }
-                }
-
-                tr.innerHTML = `
-                    <td><strong>${row.label}</strong></td>
-                    <td>${row.call_iv != null ? row.call_iv.toFixed(2) : '-'}</td>
-                    <td>${row.put_iv != null ? row.put_iv.toFixed(2) : '-'}</td>
-                    <td>${row.skew != null ? row.skew.toFixed(2) : '-'}</td>
-                    <td class="${cCall}">${dCall}</td>
-                    <td class="${cPut}">${dPut}</td>
-                    <td class="${cSkew}">${dSkew}</td>
-                `;
-                tbody.appendChild(tr);
-            });
-
-            // Botão expandir
-            const btn = document.getElementById('btnExpandTable');
-            if (data.length <= TABLE_DEFAULT_ROWS) {
-                btn.style.display = 'none';
-            } else {
-                btn.style.display = 'inline-block';
-                btn.textContent = tableShowAll
-                    ? '▲ Mostrar menos'
-                    : `▼ Ver todos os ${data.length} dias`;
+                        const daysInMonth = new Date(m.year, m.month + 1, 0).getDate();
+                        for (let day = 1; day <= daysInMonth; day++) {
+                            const info = m.days.get(day);
+                            if (!info) {
+                                const empty = document.createElement('div');
+                                empty.className = 'cal-day empty';
+                                empty.textContent = String(day);
+                                grid.appendChild(empty);
+                                continue;
+                            }
+                            const cell = document.createElement('button');
+                            cell.type = 'button';
+                            cell.className = 'cal-day has-data' + (selectedDates.has(info.date) ? ' selected' : '');
+                            cell.textContent = String(day);
+                            cell.dataset.date = info.date;
+                            cell.setAttribute('aria-label', 'Pregão ' + info.label);
+                            cell.setAttribute('aria-pressed', selectedDates.has(info.date) ? 'true' : 'false');
+                            cell.addEventListener('click', function (event) {
+                                if (event.shiftKey && lastAnchor) {
+                                    rangeSelect(lastAnchor, info.date);
+                                } else {
+                                    toggleDate(info.date);
+                                    lastAnchor = info.date;
+                                }
+                                updateCount();
+                                renderCalendar();
+                                updateDashboard();
+                            });
+                            cell.addEventListener('mousedown', function (event) {
+                                if (event.shiftKey) return;
+                                isDragging = true;
+                                dragMode = !selectedDates.has(info.date);
+                                lastAnchor = info.date;
+                            });
+                            cell.addEventListener('mouseenter', function () {
+                                if (!isDragging) return;
+                                if (dragMode) selectedDates.add(info.date);
+                                else selectedDates.delete(info.date);
+                                cell.classList.toggle('selected', selectedDates.has(info.date));
+                                updateCount();
+                            });
+                            grid.appendChild(cell);
+                        }
+                        col.appendChild(grid);
+                        wrap.appendChild(col);
+                    });
             }
-        }
 
-        function updateTable(data) {
-            tableShowAll = false;
-            renderTable(data);
-        }
-        
-        // Iniciar
-        renderCalendar();
-        updateCount();
-        updateDashboard();
+            document.addEventListener('mouseup', function () {
+                if (isDragging) {
+                    isDragging = false;
+                    updateCount();
+                    renderCalendar();
+                    updateDashboard();
+                }
+            });
+
+            function selectAll() {
+                selectedDates = new Set(allData.map(d => d.date));
+                lastAnchor = null;
+                renderCalendar();
+                updateCount();
+                updateDashboard();
+            }
+
+            function deselectAll() {
+                selectedDates = new Set();
+                lastAnchor = null;
+                renderCalendar();
+                updateCount();
+                updateDashboard();
+            }
+
+            function selectLast(n) {
+                const sorted = allData.slice().sort((a, b) => a.date.localeCompare(b.date));
+                selectedDates = new Set(sorted.slice(Math.max(0, sorted.length - n)).map(d => d.date));
+                lastAnchor = null;
+                renderCalendar();
+                updateCount();
+                updateDashboard();
+            }
+
+            function applyFilter() {
+                renderCalendar();
+                updateCount();
+                updateDashboard();
+            }
+
+            function getFilteredData() {
+                return allData
+                    .filter(d => selectedDates.has(d.date))
+                    .slice()
+                    .sort((a, b) => a.date.localeCompare(b.date));
+            }
+
+            function themeColors() {
+                const styles = getComputedStyle(document.documentElement);
+                return {
+                    text: (styles.getPropertyValue('--text2') || '').trim() || '#57606a',
+                    grid: (styles.getPropertyValue('--border') || '').trim() || '#d0d7de'
+                };
+            }
+
+            function destroyCharts() {
+                Object.values(charts).forEach(chart => {
+                    try { chart.destroy(); } catch (e) {}
+                });
+                charts = {};
+            }
+
+            function fallbackSummary(data, key, label) {
+                const valid = data.filter(d => d[key] !== null && d[key] !== undefined);
+                if (!valid.length) {
+                    return label + ': indisponível no período selecionado (sem par confiável).';
+                }
+                const values = valid.map(d => Number(d[key]));
+                const latest = valid[valid.length - 1];
+                const min = Math.min.apply(null, values);
+                const max = Math.max.apply(null, values);
+                return label + ': último ' + fmtPct(latest[key]) + ' em ' + latest.label +
+                    ' · mínimo ' + fmtPct(min) + ' · máximo ' + fmtPct(max) +
+                    ' · ' + valid.length + ' de ' + data.length + ' pregões com dado.';
+            }
+
+            function renderTextFallbacks(data) {
+                const config = [
+                    ['callChart', 'fallbackCall', 'call_iv', 'IV Call'],
+                    ['putChart', 'fallbackPut', 'put_iv', 'IV Put'],
+                    ['skewChart', 'fallbackSkew', 'skew', 'Skew']
+                ];
+                config.forEach(([canvasId, fallbackId, key, label]) => {
+                    const canvas = document.getElementById(canvasId);
+                    const fallback = document.getElementById(fallbackId);
+                    if (canvas) canvas.hidden = true;
+                    if (fallback) {
+                        fallback.hidden = false;
+                        fallback.textContent = fallbackSummary(data, key, label);
+                    }
+                });
+            }
+
+            function hideFallbacks() {
+                ['fallbackCall', 'fallbackPut', 'fallbackSkew'].forEach(id => {
+                    const el = document.getElementById(id);
+                    if (el) el.hidden = true;
+                });
+                ['callChart', 'putChart', 'skewChart'].forEach(id => {
+                    const el = document.getElementById(id);
+                    if (el) el.hidden = false;
+                });
+            }
+
+            function updateCharts(data) {
+                if (typeof window.Chart === 'undefined' || window.__chartJsFailed) {
+                    destroyCharts();
+                    renderTextFallbacks(data);
+                    return;
+                }
+                hideFallbacks();
+                const labels = data.map(d => d.short_label);
+                const callData = data.map(d => d.call_iv);
+                const putData = data.map(d => d.put_iv);
+                const skewData = data.map(d => d.skew);
+                const colors = themeColors();
+                destroyCharts();
+                try {
+                    charts.call = new Chart(document.getElementById('callChart'), {
+                        type: 'line',
+                        data: {
+                            labels: labels,
+                            datasets: [{
+                                label: 'IV Call (%)',
+                                data: callData,
+                                borderColor: '#3fb950',
+                                backgroundColor: 'rgba(63, 185, 80, 0.12)',
+                                tension: 0.3,
+                                fill: true,
+                                pointRadius: 3,
+                                spanGaps: false
+                            }]
+                        },
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: false,
+                            animation: false,
+                            plugins: { legend: { display: false } },
+                            scales: {
+                                x: { ticks: { color: colors.text, maxRotation: 45 }, grid: { color: colors.grid } },
+                                y: { ticks: { color: colors.text }, grid: { color: colors.grid }, title: { display: true, text: 'IV (%)', color: colors.text } }
+                            }
+                        }
+                    });
+                    charts.put = new Chart(document.getElementById('putChart'), {
+                        type: 'line',
+                        data: {
+                            labels: labels,
+                            datasets: [{
+                                label: 'IV Put (%)',
+                                data: putData,
+                                borderColor: '#f85149',
+                                backgroundColor: 'rgba(248, 81, 73, 0.12)',
+                                tension: 0.3,
+                                fill: true,
+                                pointRadius: 3,
+                                spanGaps: false
+                            }]
+                        },
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: false,
+                            animation: false,
+                            plugins: { legend: { display: false } },
+                            scales: {
+                                x: { ticks: { color: colors.text, maxRotation: 45 }, grid: { color: colors.grid } },
+                                y: { ticks: { color: colors.text }, grid: { color: colors.grid }, title: { display: true, text: 'IV (%)', color: colors.text } }
+                            }
+                        }
+                    });
+                    charts.skew = new Chart(document.getElementById('skewChart'), {
+                        type: 'line',
+                        data: {
+                            labels: labels,
+                            datasets: [{
+                                label: 'Skew (Put - Call) %',
+                                data: skewData,
+                                borderColor: '#d29922',
+                                backgroundColor: 'rgba(210, 153, 34, 0.16)',
+                                tension: 0.3,
+                                fill: true,
+                                pointRadius: 3,
+                                spanGaps: false
+                            }]
+                        },
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: false,
+                            animation: false,
+                            plugins: { legend: { display: false } },
+                            scales: {
+                                x: { ticks: { color: colors.text, maxRotation: 45 }, grid: { color: colors.grid } },
+                                y: { ticks: { color: colors.text }, grid: { color: colors.grid }, title: { display: true, text: 'Skew (%)', color: colors.text } }
+                            }
+                        }
+                    });
+                } catch (error) {
+                    destroyCharts();
+                    renderTextFallbacks(data);
+                }
+            }
+
+            function setText(id, text) {
+                const el = document.getElementById(id);
+                if (el) el.textContent = text;
+            }
+
+            function clearDashboard() {
+                setText('statCallIv', '—');
+                setText('statPutIv', '—');
+                setText('statSkew', '—');
+                setText('statSkewDelta', '—');
+                ['statCallChange', 'statPutChange', 'statSkewChange'].forEach(id => {
+                    const el = document.getElementById(id);
+                    if (el) { el.textContent = ''; el.className = 'sub'; }
+                });
+                const delta = document.getElementById('statSkewDelta');
+                if (delta) { delta.textContent = '—'; delta.style.color = ''; }
+                const body = document.getElementById('tableBody');
+                if (body) body.innerHTML = '';
+                const expand = document.getElementById('btnExpandTable');
+                if (expand) expand.style.display = 'none';
+                destroyCharts();
+                renderTextFallbacks([]);
+                const empty = document.getElementById('emptyState');
+                if (empty) empty.hidden = false;
+            }
+
+            function updateDashboard() {
+                const data = getFilteredData();
+                const empty = document.getElementById('emptyState');
+                if (!data.length) {
+                    clearDashboard();
+                    return;
+                }
+                if (empty) empty.hidden = true;
+
+                const last = data[data.length - 1];
+                const prev = data.length > 1 ? data[data.length - 2] : null;
+                setText('statCallIv', fmtPct(last.call_iv));
+                setText('statPutIv', fmtPct(last.put_iv));
+                setText('statSkew', fmtPct(last.skew));
+                setText('statNote', last.date + (last.coverage !== null && last.coverage !== undefined
+                    ? ' · cobertura de pares confiáveis: ' + (last.coverage * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + '%'
+                    : ''));
+
+                function setChange(id, current, previous, colorBySign) {
+                    const el = document.getElementById(id);
+                    if (!el) return;
+                    if (previous === null || previous === undefined || current === null || current === undefined) {
+                        el.textContent = previous === null || previous === undefined ? 'Sem pregão anterior' : 'Sem dado';
+                        return;
+                    }
+                    const change = Number(current) - Number(previous);
+                    el.textContent = fmtDelta(change);
+                    el.className = 'sub ' + (change >= 0 ? 'positive' : 'negative');
+                }
+                setChange('statCallChange', last.call_iv, prev ? prev.call_iv : null);
+                setChange('statPutChange', last.put_iv, prev ? prev.put_iv : null);
+                setChange('statSkewChange', last.skew, prev ? prev.skew : null);
+
+                const deltaEl = document.getElementById('statSkewDelta');
+                if (deltaEl) {
+                    if (prev && last.skew !== null && prev.skew !== null) {
+                        const delta = Number(last.skew) - Number(prev.skew);
+                        deltaEl.textContent = fmtDelta(delta);
+                        deltaEl.className = 'value ' + (delta >= 0 ? 'positive' : 'negative');
+                        deltaEl.style.color = '';
+                    } else {
+                        deltaEl.textContent = last.skew === null ? 'Indisponível' : '—';
+                        deltaEl.className = 'value';
+                        deltaEl.style.color = 'var(--text2)';
+                    }
+                }
+                updateCharts(data);
+                updateTable(data);
+            }
+
+            function renderTable(data) {
+                lastTableData = data;
+                const tbody = document.getElementById('tableBody');
+                if (!tbody) return;
+                tbody.innerHTML = '';
+                const reversed = data.slice().reverse();
+                const visible = tableShowAll ? reversed : reversed.slice(0, TABLE_DEFAULT_ROWS);
+                visible.forEach(row => {
+                    const origIdx = data.findIndex(item => item.date === row.date);
+                    const prev = origIdx > 0 ? data[origIdx - 1] : null;
+                    const tr = document.createElement('tr');
+                    function cell(text, cls) {
+                        const td = document.createElement('td');
+                        td.textContent = text;
+                        if (cls) td.className = cls;
+                        return td;
+                    }
+                    function deltaCell(key) {
+                        if (!prev || row[key] === null || row[key] === undefined || prev[key] === null || prev[key] === undefined) {
+                            return cell('—');
+                        }
+                        const delta = Number(row[key]) - Number(prev[key]);
+                        return cell(fmtDelta(delta), delta >= 0 ? 'positive' : 'negative');
+                    }
+                    const dateTd = document.createElement('td');
+                    const strong = document.createElement('strong');
+                    strong.textContent = row.label;
+                    dateTd.appendChild(strong);
+                    tr.appendChild(dateTd);
+                    tr.appendChild(cell(fmtPct(row.call_iv)));
+                    tr.appendChild(cell(fmtPct(row.put_iv)));
+                    tr.appendChild(cell(fmtPct(row.skew)));
+                    tr.appendChild(deltaCell('call_iv'));
+                    tr.appendChild(deltaCell('put_iv'));
+                    tr.appendChild(deltaCell('skew'));
+                    tbody.appendChild(tr);
+                });
+
+                const btn = document.getElementById('btnExpandTable');
+                if (!btn) return;
+                if (data.length <= TABLE_DEFAULT_ROWS) {
+                    btn.style.display = 'none';
+                } else {
+                    btn.style.display = 'inline-block';
+                    btn.textContent = tableShowAll
+                        ? '▲ Mostrar menos'
+                        : '▼ Ver todos os ' + data.length + ' pregões';
+                }
+            }
+
+            function updateTable(data) {
+                tableShowAll = false;
+                renderTable(data);
+            }
+
+            function toggleTableExpand() {
+                tableShowAll = !tableShowAll;
+                renderTable(lastTableData);
+            }
+
+            window.selectAll = selectAll;
+            window.deselectAll = deselectAll;
+            window.selectLast = selectLast;
+            window.applyFilter = applyFilter;
+            window.toggleTableExpand = toggleTableExpand;
+
+            window.addEventListener('bova11:themechange', function () {
+                renderCalendar();
+                updateDashboard();
+            });
+            window.addEventListener('resize', function () {
+                updateCount();
+            });
+
+            renderCalendar();
+            updateCount();
+            updateDashboard();
+        })();
     </script>
 </body>
 </html>

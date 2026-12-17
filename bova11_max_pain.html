@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
-<head>
+<head><meta name="bova11-ref-date" content="2026-12-16">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>BOVA11 — Max Pain Relevance Indicator</title>
@@ -8,6 +8,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="shared.js"></script>
+<script>document.documentElement.classList.add('js');</script>
 <style>
 :root {
   --bg: #FAFAF8;
@@ -36,286 +37,382 @@
   --border2: rgba(255,255,255,0.10);
   --t1: #E4E2DB;
   --t2: #8A877F;
-  --t3: #4E4C47;
+  --t3: #6E6B64;
 }
 *,*::before,*::after { box-sizing:border-box; margin:0; padding:0; }
-html { scroll-behavior: smooth; }
-body { background:var(--bg); color:var(--t1); font-family:var(--font); -webkit-font-smoothing:antialiased; }
+html { scroll-behavior: smooth; max-width:100%; overflow-x:hidden; }
+body { background:var(--bg); color:var(--t1); font-family:var(--font); -webkit-font-smoothing:antialiased; max-width:100%; overflow-x:hidden; }
+img, canvas { max-width:100%; }
+button, select { font:inherit; }
+button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visible {
+  outline:2px solid var(--blue); outline-offset:2px;
+}
 
-/* ── Layout ── */
-.shell { max-width:1200px; margin:0 auto; padding:48px 28px 80px; }
+.shell { width:min(1200px, 100%); margin:0 auto; padding:clamp(18px,4vw,48px) clamp(12px,4vw,28px) 72px; }
 .top-bar {
   display:flex; justify-content:space-between; align-items:flex-end;
-  margin-bottom:40px; flex-wrap:wrap; gap:16px;
-  border-bottom:1px solid var(--border); padding-bottom:24px;
+  margin-bottom:24px; flex-wrap:wrap; gap:16px;
+  border-bottom:1px solid var(--border); padding-bottom:20px;
 }
-.top-bar h1 { font-size:28px; font-weight:700; letter-spacing:-0.03em; line-height:1.1; }
+.top-bar h1 { font-size:clamp(22px,4vw,28px); font-weight:700; letter-spacing:-0.03em; line-height:1.1; }
 .top-bar h1 span { color:var(--t3); font-weight:400; }
-.top-bar .meta { font-size:12px; color:var(--t3); font-family:var(--mono); text-align:right; }
+.top-bar .meta { font-size:12px; color:var(--t3); font-family:var(--mono); text-align:right; line-height:1.6; }
+.top-bar .meta a { color:var(--blue); text-decoration:none; display:inline-flex; align-items:center; min-height:44px; }
 
-/* ── Summary strip ── */
-.summary {
-  display:flex; gap:6px; margin-bottom:36px; overflow-x:auto;
-  padding-bottom:4px; scrollbar-width:thin;
-}
-.summary::-webkit-scrollbar { height:3px; }
-.summary::-webkit-scrollbar-thumb { background:var(--t3); border-radius:2px; }
-.sum-chip {
-  flex:0 0 auto; padding:10px 16px; border-radius:10px;
-  background:var(--card); border:1px solid var(--border);
-  cursor:pointer; transition:all 0.2s; min-width:160px;
-  text-decoration:none; display:block;
-}
-.sum-chip:hover { border-color:var(--border2); background:var(--bg3); }
-.sum-chip .sc-label { font-size:12px; color:var(--t2); margin-bottom:4px; }
-.sum-chip .sc-row { display:flex; align-items:baseline; gap:8px; }
-.sum-chip .sc-score { font-size:22px; font-weight:700; font-family:var(--mono); }
-.sum-chip .sc-verdict { font-size:11px; font-weight:500; }
-.sum-chip .sc-mp { font-size:11px; color:var(--t3); font-family:var(--mono); margin-top:3px; }
+/* Controls and summary table */
+.summary-block { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:18px; min-width:0; }
+.summary-title { font-size:11px; font-weight:600; color:var(--t3); text-transform:uppercase; letter-spacing:0.06em; margin-bottom:10px; }
+.table-wrap { width:100%; max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+table.summary-table { width:100%; min-width:820px; border-collapse:collapse; font-size:11px; }
+table.summary-table th { text-align:left; color:var(--t3); font-weight:600; padding:8px 8px; border-bottom:1px solid var(--border); white-space:nowrap; }
+table.summary-table td { padding:8px 8px; border-bottom:1px solid var(--border); font-family:var(--mono); white-space:nowrap; }
+table.summary-table tr:last-child td { border-bottom:none; }
 
-/* ── Cards ── */
+.exp-tabs { display:flex; gap:8px; overflow-x:auto; padding-bottom:6px; scrollbar-width:thin; }
+.exp-tab {
+  flex:1 0 auto; min-width:165px; min-height:64px; text-align:left;
+  padding:9px 12px; border-radius:10px; background:var(--card);
+  border:1px solid var(--border); cursor:pointer; color:var(--t1);
+  display:flex; flex-direction:column; justify-content:center; gap:2px;
+  transition:border-color 0.15s, background 0.15s;
+}
+.exp-tab:hover { border-color:var(--border2); background:var(--bg2); }
+.exp-tab.is-active { border-color:var(--blue); box-shadow:inset 0 0 0 1px var(--blue); }
+.tab-label { font-size:12px; font-weight:600; }
+.tab-sub { font-size:10px; color:var(--t3); font-family:var(--mono); }
+.tab-score { font-size:12px; font-weight:700; font-family:var(--mono); }
+
+.warnings { margin-bottom:16px; padding:10px 12px; border:1px solid var(--amber); border-radius:8px; color:var(--t2); font-size:12px; }
+
+/* Cards */
+.exp-panel { min-width:0; }
+html.js .exp-panel { display:none; }
+html.js .exp-panel.is-active { display:block; }
 .exp-card {
   background:var(--card); border:1px solid var(--border);
-  border-radius:16px; padding:28px; margin-bottom:24px;
-  animation: fadeUp 0.5s ease both;
+  border-radius:16px; padding:clamp(14px,3vw,28px); margin-bottom:20px;
+  animation: fadeUp 0.35s ease both; min-width:0;
 }
-@keyframes fadeUp {
-  from { opacity:0; transform:translateY(16px); }
-  to   { opacity:1; transform:translateY(0); }
-}
+@keyframes fadeUp { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
 .exp-header {
   display:flex; justify-content:space-between; align-items:flex-start;
-  margin-bottom:20px; flex-wrap:wrap; gap:12px;
+  margin-bottom:18px; flex-wrap:wrap; gap:12px;
 }
-.exp-header h2 { font-size:20px; font-weight:600; letter-spacing:-0.02em; margin-bottom:6px; }
+.exp-header h2 { font-size:clamp(17px,3vw,20px); font-weight:600; letter-spacing:-0.02em; margin-bottom:6px; }
 .exp-type-badge,.dte-badge {
   display:inline-block; font-size:10px; font-weight:600; font-family:var(--mono);
   padding:3px 8px; border-radius:5px; text-transform:uppercase; letter-spacing:0.04em;
 }
 .exp-type-badge.weekly { background:rgba(59,125,216,0.12); color:var(--blue); }
 .exp-type-badge.monthly { background:rgba(29,158,117,0.12); color:var(--green); }
-.dte-badge { background:rgba(255,255,255,0.05); color:var(--t2); margin-left:4px; }
-.exp-score { display:flex; align-items:center; gap:10px; }
-.verdict-label { font-size:13px; font-weight:600; color:var(--sc-color); }
+.dte-badge { background:var(--bg3); color:var(--t2); margin-left:4px; }
+.exp-score { display:flex; flex-direction:column; align-items:flex-end; gap:2px; }
+.score-pts { font-family:var(--mono); color:var(--sc-color); display:flex; align-items:baseline; gap:4px; }
+.score-pts strong { font-size:22px; line-height:1; }
+.score-pts span { font-size:11px; color:var(--t2); }
+.verdict-label { font-size:11px; font-weight:600; color:var(--sc-color); }
 
-/* ── Key metrics ── */
 .key-metrics {
-  display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr));
-  gap:8px; margin-bottom:20px;
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));
+  gap:8px; margin-bottom:18px;
 }
-.km {
-  background:var(--bg2); border-radius:8px; padding:10px 12px;
-  display:flex; flex-direction:column; gap:2px;
-}
+.km { background:var(--bg2); border-radius:8px; padding:10px 12px; display:flex; flex-direction:column; gap:2px; min-width:0; }
 .km-l { font-size:10px; color:var(--t3); text-transform:uppercase; letter-spacing:0.05em; font-weight:600; }
 .km-v { font-size:15px; font-weight:600; font-family:var(--mono); letter-spacing:-0.02em; }
+.km-s { font-size:10px; color:var(--t3); line-height:1.35; }
 
-/* ── Criteria ── */
-.criteria-box { margin-bottom:20px; }
-.criteria-box h3 {
-  font-size:11px; font-weight:600; color:var(--t3);
-  text-transform:uppercase; letter-spacing:0.06em; margin-bottom:10px;
-}
+.criteria-box { margin-bottom:18px; min-width:0; }
+.criteria-box h3 { font-size:11px; font-weight:600; color:var(--t3); text-transform:uppercase; letter-spacing:0.06em; margin-bottom:8px; }
 .cr {
-  display:grid; grid-template-columns:1.2fr auto 80px 40px;
-  align-items:center; gap:8px; padding:8px 0;
-  border-bottom:1px solid var(--border);
+  display:grid; grid-template-columns:minmax(0,1.2fr) auto minmax(40px,80px) auto;
+  align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--border);
 }
 .cr:last-child { border-bottom:none; }
-.cr-name { font-size:12px; }
+.cr-name { font-size:12px; min-width:0; }
 .cr-det { font-size:10px; color:var(--t2); font-family:var(--mono); text-align:right; }
 .bar-track { height:4px; background:var(--bg3); border-radius:2px; overflow:hidden; }
-.bar-fill { height:100%; border-radius:2px; transition:width 0.6s ease; }
-.cr-sc { font-size:11px; font-weight:600; font-family:var(--mono); text-align:right; }
+.bar-fill { height:100%; border-radius:2px; }
+.cr-sc { font-size:11px; font-weight:600; font-family:var(--mono); text-align:right; white-space:nowrap; }
+@media (max-width:540px) {
+  .cr { grid-template-columns:minmax(0,1fr) auto; row-gap:5px; }
+  .cr .bar-track { grid-column:1 / -1; order:3; }
+  .cr-det { text-align:left; }
+}
 
-/* ── Charts ── */
-.charts-row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-@media(max-width:700px) { .charts-row { grid-template-columns:1fr; } }
-.mini-chart {
-  background:var(--bg2); border-radius:10px; padding:14px;
-  position:relative; height:220px;
-}
-.mini-chart h4 {
-  font-size:10px; color:var(--t3); text-transform:uppercase;
-  letter-spacing:0.05em; font-weight:600; margin-bottom:8px;
-}
-.mini-chart canvas { position:absolute; left:14px; right:14px; bottom:14px; top:40px; }
+.charts-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px; }
+@media (max-width:700px) { .charts-row { grid-template-columns:minmax(0,1fr); } }
+.mini-chart { background:var(--bg2); border-radius:10px; padding:14px; position:relative; height:230px; min-width:0; }
+.mini-chart h4 { font-size:10px; color:var(--t3); text-transform:uppercase; letter-spacing:0.05em; font-weight:600; margin-bottom:8px; }
+.mini-chart canvas { position:absolute; left:14px; right:14px; bottom:14px; top:40px; width:calc(100% - 28px) !important; height:calc(100% - 54px) !important; }
+.chart-fallback { display:none; font-size:11px; color:var(--t2); line-height:1.55; padding-top:4px; }
+.no-chart .chart-fallback { display:block; }
+.no-chart .mini-chart canvas { display:none; }
+.no-chart .mini-chart { height:auto; min-height:0; }
+.note { font-size:11px; color:var(--t2); line-height:1.6; margin:8px 0; }
 
-/* ── Guide box ── */
-.guide-box {
-  margin: 0 0 28px; border: 1px solid var(--border); border-radius: 12px;
-  background: var(--card); overflow: hidden;
-}
-.guide-box summary {
-  padding: 14px 20px; cursor: pointer; font-size: 13px; font-weight: 600;
-  color: var(--t2); list-style: none; user-select: none;
-}
-.guide-box summary::-webkit-details-marker { display: none }
-.guide-box[open] summary { border-bottom: 1px solid var(--border); color: var(--t1); }
-.guide-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 1px; background: var(--border);
-}
-.gi { background: var(--bg2); padding: 13px 17px; font-size: 12px; color: var(--t2); line-height: 1.6; }
-.gi b { color: var(--t1); display: block; margin-bottom: 3px; }
+/* Guide box */
+.guide-box { margin:0 0 20px; border:1px solid var(--border); border-radius:12px; background:var(--card); overflow:hidden; }
+.guide-box summary { padding:12px 16px; min-height:44px; display:flex; align-items:center; cursor:pointer; font-size:13px; font-weight:600; color:var(--t2); list-style:none; user-select:none; }
+.guide-box summary::-webkit-details-marker { display:none; }
+.guide-box[open] summary { border-bottom:1px solid var(--border); color:var(--t1); }
+.guide-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr)); gap:1px; background:var(--border); }
+.gi { background:var(--bg2); padding:12px 15px; font-size:12px; color:var(--t2); line-height:1.55; }
+.gi b { color:var(--t1); display:block; margin-bottom:3px; }
 
-/* ── Theme toggle ── */
+/* Theme toggle */
 .theme-toggle {
-  position: fixed; top: 20px; right: 20px; z-index: 999;
-  background: var(--card); border: 1px solid var(--border);
-  border-radius: 8px; padding: 8px 12px; cursor: pointer;
-  font-size: 14px; font-weight: 600; color: var(--t2);
-  transition: all 0.2s; user-select: none;
+  position:fixed; top:12px; right:12px; z-index:999; min-width:44px; min-height:44px;
+  background:var(--card); border:1px solid var(--border); border-radius:8px;
+  padding:8px 12px; cursor:pointer; font-size:14px; font-weight:600; color:var(--t2);
 }
-.theme-toggle:hover {
-  border-color: var(--blue); color: var(--blue); background: var(--bg2);
-}
+.theme-toggle:hover { border-color:var(--blue); color:var(--blue); background:var(--bg2); }
 
-/* ── Footer ── */
-.footer {
-  text-align:center; padding:32px 0 0; margin-top:16px;
-  border-top:1px solid var(--border);
-  font-size:11px; color:var(--t3); line-height:1.8;
-}
+.footer { text-align:center; padding:24px 0 0; margin-top:12px; border-top:1px solid var(--border); font-size:11px; color:var(--t3); line-height:1.8; }
 </style>
 </head>
 <body>
-<button class="theme-toggle" id="theme-toggle" onclick="toggleTheme()">◐</button>
+<button class="theme-toggle" id="theme-toggle" onclick="toggleTheme()" aria-label="Alternar tema claro e escuro" title="Alternar tema">◐</button>
 
 <div class="shell">
-
   <div class="top-bar">
     <div>
       <h1>BOVA11 <span>Max Pain Relevance</span></h1>
-      <div class="meta">Referência: 16/Dec/2026 (16dez) · Spot: R$ 161.05</div>
+      <div class="meta">Data-base: 16/12/2026 (16dez) · Spot: R$ 161.05</div>
+    </div>
+    <div class="meta"><a href="bova11_gravity_map.html">Mapa Gravitacional →</a></div>
+  </div>
+
+  
+
+  <div class="summary-block">
+    <div class="summary-title">Vencimentos ativos — inventário comum em ordem de data</div>
+    <div class="table-wrap">
+      <table class="summary-table">
+        <thead><tr><th>Vencimento</th><th>Data</th><th>Prazo</th><th>Menor desembolso</th><th>Spot</th><th>Distância</th><th>Posição</th><th>GEX líquido</th><th>OI total</th><th>Pontos</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>18 Dez — Mensal</td>
+            <td>18/12/2026</td>
+            <td>2 DTE</td>
+            <td>R$ 170</td>
+            <td>R$ 161.05</td>
+            <td>+5.56%</td>
+            <td>para cima</td>
+            <td>-44.4M</td>
+            <td>86.1M</td>
+            <td style="color:#6B9E1D;font-weight:600">39/70 pts</td>
+          </tr>
+          <tr>
+            <td>23 Dez — W4</td>
+            <td>23/12/2026</td>
+            <td>7 DTE</td>
+            <td>R$ 165</td>
+            <td>R$ 161.05</td>
+            <td>+2.45%</td>
+            <td>para cima</td>
+            <td>-5.5M</td>
+            <td>5.6M</td>
+            <td style="color:#6B9E1D;font-weight:600">40/70 pts</td>
+          </tr>
+          <tr>
+            <td>30 Dez — W5</td>
+            <td>30/12/2026</td>
+            <td>14 DTE</td>
+            <td>R$ 165</td>
+            <td>R$ 161.05</td>
+            <td>+2.45%</td>
+            <td>para cima</td>
+            <td>2.0M</td>
+            <td>2.4M</td>
+            <td style="color:#6B9E1D;font-weight:600">51/70 pts</td>
+          </tr>
+          <tr>
+            <td>8 Jan — W1</td>
+            <td>08/01/2027</td>
+            <td>23 DTE</td>
+            <td>R$ 165</td>
+            <td>R$ 161.05</td>
+            <td>+2.45%</td>
+            <td>para cima</td>
+            <td>1.2M</td>
+            <td>54.5M</td>
+            <td style="color:#6B9E1D;font-weight:600">45/70 pts</td>
+          </tr>
+          <tr>
+            <td>15 Jan — Mensal</td>
+            <td>15/01/2027</td>
+            <td>30 DTE</td>
+            <td>R$ 169</td>
+            <td>R$ 161.05</td>
+            <td>+4.94%</td>
+            <td>para cima</td>
+            <td>15.6M</td>
+            <td>56.7M</td>
+            <td style="color:#6B9E1D;font-weight:600">41/70 pts</td>
+          </tr></tbody>
+      </table>
     </div>
   </div>
 
-  <!-- Summary strip -->
-  <div class="summary" id="summaryStrip"></div>
+  <div class="summary-block">
+    <div class="summary-title">Foco por vencimento</div>
+    <div class="exp-tabs" role="tablist" aria-label="Selecionar vencimento em foco">
+          <button type="button" class="exp-tab is-active" role="tab"
+                  id="tab-exp0" aria-controls="exp0" aria-selected="true"
+                  tabindex="0" data-exp-tab="0">
+            <span class="tab-label">18 Dez — Mensal</span>
+            <span class="tab-sub">18/12/2026 · 2 DTE</span>
+            <span class="tab-score" style="color:#6B9E1D">39/70 pts</span>
+          </button>
+          <button type="button" class="exp-tab" role="tab"
+                  id="tab-exp1" aria-controls="exp1" aria-selected="false"
+                  tabindex="-1" data-exp-tab="1">
+            <span class="tab-label">23 Dez — W4</span>
+            <span class="tab-sub">23/12/2026 · 7 DTE</span>
+            <span class="tab-score" style="color:#6B9E1D">40/70 pts</span>
+          </button>
+          <button type="button" class="exp-tab" role="tab"
+                  id="tab-exp2" aria-controls="exp2" aria-selected="false"
+                  tabindex="-1" data-exp-tab="2">
+            <span class="tab-label">30 Dez — W5</span>
+            <span class="tab-sub">30/12/2026 · 14 DTE</span>
+            <span class="tab-score" style="color:#6B9E1D">51/70 pts</span>
+          </button>
+          <button type="button" class="exp-tab" role="tab"
+                  id="tab-exp3" aria-controls="exp3" aria-selected="false"
+                  tabindex="-1" data-exp-tab="3">
+            <span class="tab-label">8 Jan — W1</span>
+            <span class="tab-sub">08/01/2027 · 23 DTE</span>
+            <span class="tab-score" style="color:#6B9E1D">45/70 pts</span>
+          </button>
+          <button type="button" class="exp-tab" role="tab"
+                  id="tab-exp4" aria-controls="exp4" aria-selected="false"
+                  tabindex="-1" data-exp-tab="4">
+            <span class="tab-label">15 Jan — Mensal</span>
+            <span class="tab-sub">15/01/2027 · 30 DTE</span>
+            <span class="tab-score" style="color:#6B9E1D">41/70 pts</span>
+          </button></div>
+  </div>
 
-  <!-- Interpretation guide -->
-  <details class="guide-box" open>
-    <summary>📖 Como interpretar — Max Pain Score (7 critérios)</summary>
+  <details class="guide-box">
+    <summary>📖 Como ler — pontuação heurística de 0 a 70 pontos (não é probabilidade)</summary>
     <div class="guide-grid">
-      <div class="gi"><b>1. Distância Spot → Max Pain</b>
-        Quanto mais próximo o preço atual está do max pain, maior a probabilidade de ancoragem. Distância &lt;0.5% + DTE baixo = sinal muito forte de pinning. O preço tende a convergir para o max pain conforme o vencimento se aproxima.</div>
-      <div class="gi"><b>2. DTE — Dias até expiração</b>
-        O efeito de pinning se intensifica nas últimas horas antes do vencimento. DTE = 0 (hoje) = score máximo. DTE &gt; 10 = efeito ainda fraco, outros fatores dominam o movimento do preço.</div>
-      <div class="gi"><b>3. Curvatura do vale</b>
-        Quão acentuado é o "poço" da curva de max pain. Curvatura alta: o preço "sente" a gravidade nos strikes adjacentes. Curvatura rasa: max pain fraco, o preço pode sair sem resistência significativa.</div>
-      <div class="gi"><b>4. Regime de GEX</b>
-        GEX positivo: dealers compram quando o preço cai e vendem quando sobe — estabilizam perto do max pain. GEX negativo: dealers amplificam movimentos em vez de frear — o efeito de pinning é enfraquecido.</div>
-      <div class="gi"><b>5. Concentração de OI no Max Pain</b>
-        Quanto mais OI está concentrado exatamente no max pain (e não disperso por toda a cadeia), maior o campo gravitacional. Mede a % do OI total dentro de ±R$2 do max pain.</div>
-      <div class="gi"><b>6. PCR — Put/Call Ratio (OI)</b>
-        PCR ≈ 1.0: forças equilibradas dos dois lados, pinning mais robusto. PCR muito alto ou baixo indica um lado dominante, o que pode fazer o preço "escapar" em direção ao desequilíbrio.</div>
-      <div class="gi"><b>7. Atividade de volume vs OI</b>
-        Volume alto relativo ao OI indica posições sendo abertas/fechadas ativamente — hedge mais agressivo dos dealers, geralmente reforçando o pinning. Volume baixo = posições estacionadas, menos pressão de hedge.</div>
+      <div class="gi"><b>Preço de menor desembolso (Max Pain)</b>
+        Strike que minimiza a soma dos valores intrínsecos de calls e puts ponderados pelo OI observado no vencimento. É um nível descritivo da cadeia, não uma previsão de fechamento.</div>
+      <div class="gi"><b>Distância e prazo</b>
+        Distância entre spot de referência e o preço de menor desembolso. O prazo em DTE vem do calendário e do inventário de vencimentos, incluindo a virada de ano.</div>
+      <div class="gi"><b>Critérios e pontos</b>
+        Sete critérios somam até 70 pontos. A pontuação é uma heurística para comparar vencimentos; não representa probabilidade, garantia de pinning nem recomendação.</div>
+      <div class="gi"><b>Curvatura do vale</b>
+        Quão acentuado é o aumento da perda total ao redor do strike de menor desembolso. Descreve a sensibilidade da curva de OI no vencimento.</div>
+      <div class="gi"><b>GEX líquido</b>
+        Soma de gamma × OI × spot² × 0,01 com sinal oposto para puts. GEX positivo e negativo descrevem o perfil de hedge estático observado, sem determinar o movimento futuro.</div>
+      <div class="gi"><b>Concentração de OI e PCR</b>
+        A concentração mede a parcela do OI em ±R$2 do preço de menor desembolso. O PCR é a razão entre OI de puts e calls. Ambos são descritivos.</div>
+      <div class="gi"><b>Atividade de volume vs OI</b>
+        Relação entre o volume observado e o OI total. Sem arquivo de volume válido, o critério fica indisponível e não é tratado como zero.</div>
     </div>
   </details>
 
-  <!-- Expiration cards -->
-  <p></p>
-    <div class="exp-card" style="animation-delay:0.0s">
+  
+    <div class="exp-card exp-panel is-active" id="exp0" data-exp-panel="0">
       <div class="exp-header">
         <div>
           <h2>18 Dez — Mensal</h2>
           <span class="exp-type-badge monthly">Mensal</span>
           <span class="dte-badge">2 DTE</span>
+          <span class="dte-badge">18/12/2026</span>
         </div>
         <div class="exp-score" style="--sc-color:#6B9E1D">
-          <svg viewBox="0 0 36 36" width="56" height="56">
-            <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                  fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="3"/>
-            <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                  fill="none" stroke="#6B9E1D" stroke-width="3"
-                  stroke-dasharray="56, 100" stroke-linecap="round"/>
-            <text x="18" y="20.5" text-anchor="middle" fill="#6B9E1D"
-                  font-size="9" font-weight="600" font-family="var(--mono)">56%</text>
-          </svg>
-          <span class="verdict-label">Atração moderada</span>
+          <div class="score-pts"><strong>39/70</strong><span>pontos</span></div>
+          <span class="verdict-label">Sinais moderados · heurística</span>
         </div>
       </div>
 
       <div class="key-metrics">
-        <div class="km"><span class="km-l">Max Pain</span><span class="km-v">R$ 170</span></div>
-        <div class="km"><span class="km-l">Spot</span><span class="km-v">R$ 161</span></div>
-        <div class="km"><span class="km-l">Distância</span><span class="km-v" style="color:#6B9E1D">-5.56%</span></div>
-        <div class="km"><span class="km-l">Direção</span><span class="km-v">↑ para cima</span></div>
+        <div class="km"><span class="km-l">Preço de menor desembolso</span><span class="km-v">R$ 170</span><span class="km-s">Max Pain do vencimento</span></div>
+        <div class="km"><span class="km-l">Spot</span><span class="km-v">R$ 161.05</span></div>
+        <div class="km"><span class="km-l">Distância</span><span class="km-v" style="color:#6B9E1D">+5.56%</span><span class="km-s">para cima do spot</span></div>
+        <div class="km"><span class="km-l">Prazo</span><span class="km-v">2 DTE</span><span class="km-s">vence em 18/12/2026</span></div>
         <div class="km"><span class="km-l">PCR (OI)</span><span class="km-v">1.05</span></div>
-        <div class="km"><span class="km-l">GEX Líq.</span><span class="km-v">-44.4M</span></div>
+        <div class="km"><span class="km-l">GEX líquido</span><span class="km-v">-44.4M</span></div>
       </div>
 
       <div class="criteria-box">
-        <h3>Critérios</h3>
+        <h3>Critérios descritivos — 39/70 pontos (não é probabilidade)</h3>
         
         <div class="cr">
           <span class="cr-name">Distância spot → max pain</span>
           <span class="cr-det">5.56%</span>
-          <div class="bar-track"><div class="bar-fill" style="width:0.0%;background:#C9403B"></div></div>
-          <span class="cr-sc" style="color:#C9403B">0/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:0.0%;background:#C9403B"></div></div>
+          <span class="cr-sc" style="color:#C9403B">0/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Dias até expiração (DTE)</span>
           <span class="cr-det">2 DTE</span>
-          <div class="bar-track"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
-          <span class="cr-sc" style="color:#1D9E75">8/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">8/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Curvatura do vale</span>
           <span class="cr-det">3.9%</span>
-          <div class="bar-track"><div class="bar-fill" style="width:40.0%;background:#D4870E"></div></div>
-          <span class="cr-sc" style="color:#D4870E">4/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:40.0%;background:#D4870E"></div></div>
+          <span class="cr-sc" style="color:#D4870E">4/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Regime de GEX</span>
           <span class="cr-det">Negativo — desestabilização</span>
-          <div class="bar-track"><div class="bar-fill" style="width:20.0%;background:#C9403B"></div></div>
-          <span class="cr-sc" style="color:#C9403B">2/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:20.0%;background:#C9403B"></div></div>
+          <span class="cr-sc" style="color:#C9403B">2/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Concentração de OI no max pain</span>
           <span class="cr-det">20.9%</span>
-          <div class="bar-track"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
-          <span class="cr-sc" style="color:#1D9E75">8/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">8/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Put/Call Ratio (OI)</span>
           <span class="cr-det">1.05</span>
-          <div class="bar-track"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
-          <span class="cr-sc" style="color:#1D9E75">8/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">8/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Atividade de volume vs OI</span>
           <span class="cr-det">81.16%</span>
-          <div class="bar-track"><div class="bar-fill" style="width:90.0%;background:#1D9E75"></div></div>
-          <span class="cr-sc" style="color:#1D9E75">9/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:90.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">9/10 pts</span>
         </div>
       </div>
 
       <div class="charts-row">
         <div class="mini-chart">
-          <h4>Curva de max pain</h4>
-          <canvas id="mp_0" height="180"></canvas>
+          <h4>Curva de desembolso no vencimento</h4>
+          <canvas id="mp_0" aria-label="Curva de perda total por strike no vencimento 18 Dez — Mensal"></canvas>
+          <div class="chart-fallback">Mínimo de perda total em R$ 170 (desembolso agregado na curva: 224.9M).</div>
         </div>
         <div class="mini-chart">
-          <h4>GEX por strike</h4>
-          <canvas id="gex_0" height="180"></canvas>
+          <h4>GEX líquido por strike</h4>
+          <canvas id="gex_0" aria-label="GEX líquido por strike no vencimento 18 Dez — Mensal"></canvas>
+          <div class="chart-fallback">Maior exposição líquida em R$ 157: -11.2M; GEX líquido do vencimento: -44.4M.</div>
         </div>
       </div>
 
+      <script type="application/json" class="exp-json">{"gex": [{"strike": 141.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 142.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 143.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 144.0, "call_gex": 1763.7229700000005, "put_gex": -22772.775995000004, "net_gex": -21009.053025000005}, {"strike": 145.0, "call_gex": 11256.702485000002, "put_gex": -51874.20500000001, "net_gex": -40617.50251500001}, {"strike": 146.0, "call_gex": 12346.060790000001, "put_gex": -76255.08135000001, "net_gex": -63909.020560000004}, {"strike": 147.0, "call_gex": 19971.568925000003, "put_gex": -105486.1958675, "net_gex": -85514.6269425}, {"strike": 148.0, "call_gex": 13435.419095000001, "put_gex": -325355.01376000006, "net_gex": -311919.59466500004}, {"strike": 149.0, "call_gex": 271094.59533000004, "put_gex": -674364.665, "net_gex": -403270.06967}, {"strike": 150.0, "call_gex": 723645.1597500001, "put_gex": -2334339.225, "net_gex": -1610694.06525}, {"strike": 151.0, "call_gex": 260667.88012500003, "put_gex": -1597077.0864375, "net_gex": -1336409.2063125}, {"strike": 152.0, "call_gex": 342603.1869225001, "put_gex": -1811784.4209325002, "net_gex": -1469181.23401}, {"strike": 153.0, "call_gex": 489381.24997000006, "put_gex": -4616804.245, "net_gex": -4127422.99503}, {"strike": 154.0, "call_gex": 1161489.3870525002, "put_gex": -6562086.932500001, "net_gex": -5400597.5454475}, {"strike": 155.0, "call_gex": 4032908.19352, "put_gex": -8922363.260000002, "net_gex": -4889455.066480001}, {"strike": 156.0, "call_gex": 1592797.4645250002, "put_gex": -11542010.6125, "net_gex": -9949213.147975001}, {"strike": 157.0, "call_gex": 3109858.5897500003, "put_gex": -14265406.375000002, "net_gex": -11155547.78525}, {"strike": 158.0, "call_gex": 9578079.148302501, "put_gex": -16833179.5225, "net_gex": -7255100.3741975}, {"strike": 159.0, "call_gex": 6007759.177870002, "put_gex": -10323459.599947501, "net_gex": -4315700.422077499}, {"strike": 160.0, "call_gex": 20542185.180000003, "put_gex": -20542185.180000003, "net_gex": 0.0}, {"strike": 161.0, "call_gex": 11534670.4124925, "put_gex": -17631264.166425, "net_gex": -6096593.7539325}, {"strike": 162.0, "call_gex": 16153731.18541, "put_gex": -17522691.45536, "net_gex": -1368960.2699499987}, {"strike": 163.0, "call_gex": 11989529.379035, "put_gex": -20049380.2325, "net_gex": -8059850.853465002}, {"strike": 164.0, "call_gex": 14409097.92285, "put_gex": -18285657.262500003, "net_gex": -3876559.3396500032}, {"strike": 165.0, "call_gex": 16055066.447500002, "put_gex": -16055066.447500002, "net_gex": 0.0}, {"strike": 166.0, "call_gex": 13539167.505, "put_gex": -13539167.505, "net_gex": 0.0}, {"strike": 167.0, "call_gex": 10971394.357500002, "put_gex": -4026501.7292025, "net_gex": 6944892.628297502}, {"strike": 168.0, "call_gex": 17118487.650000002, "put_gex": -8559243.825000001, "net_gex": 8559243.825000001}, {"strike": 169.0, "call_gex": 12916677.045000002, "put_gex": -6458338.522500001, "net_gex": 6458338.522500001}, {"strike": 170.0, "call_gex": 9337356.9, "put_gex": -9337356.9, "net_gex": 0.0}, {"strike": 171.0, "call_gex": 6536149.830000001, "put_gex": -6536149.830000001, "net_gex": 0.0}, {"strike": 172.0, "call_gex": 6613961.137500002, "put_gex": -2204653.7125000004, "net_gex": 4409307.425000002}, {"strike": 173.0, "call_gex": 1452477.7400000002, "put_gex": -1452477.7400000002, "net_gex": 0.0}, {"strike": 174.0, "call_gex": 907798.5875000001, "put_gex": -907798.5875000001, "net_gex": 0.0}, {"strike": 175.0, "call_gex": 2723395.7625, "put_gex": -2178716.6100000003, "net_gex": 544679.1524999999}, {"strike": 176.0, "call_gex": 337182.3325, "put_gex": -257607.30203000002, "net_gex": 79575.03047}, {"strike": 177.0, "call_gex": 363119.43500000006, "put_gex": -181559.71750000003, "net_gex": 181559.71750000003}, {"strike": 178.0, "call_gex": 207496.82000000004, "put_gex": -82583.73436000002, "net_gex": 124913.08564000002}, {"strike": 179.0, "call_gex": 103748.41000000002, "put_gex": -33718.233250000005, "net_gex": 70030.17675000001}, {"strike": 180.0, "call_gex": 129685.51250000001, "put_gex": -103748.41000000002, "net_gex": 25937.102499999994}, {"strike": 181.0, "call_gex": 25937.102500000005, "put_gex": -6743.646650000001, "net_gex": 19193.455850000006}], "coverage": {"gamma_coverage": 1.0, "partial_net_gex": -44419855.8043975}, "score_points": 39, "max_points": 70}</script>
       <script>
-      (function() {
+      window.__painInit = window.__painInit || {};
+      window.__painDone = window.__painDone || {};
+      window.__painCharts = window.__painCharts || {};
+      window.__painInit[0] = function() {
+        if (window.__painDone[0]) return;
+        if (!window.Chart) { document.documentElement.classList.add('no-chart'); return; }
         const MP = [{"strike": 141.0, "call_loss": 0.0, "put_loss": 1003523000.0, "total_loss": 1003523000.0}, {"strike": 142.0, "call_loss": 90000.0, "put_loss": 960206000.0, "total_loss": 960296000.0}, {"strike": 143.0, "call_loss": 247000.0, "put_loss": 917334000.0, "total_loss": 917581000.0}, {"strike": 144.0, "call_loss": 757000.0, "put_loss": 874794000.0, "total_loss": 875551000.0}, {"strike": 145.0, "call_loss": 1335000.0, "put_loss": 833132000.0, "total_loss": 834467000.0}, {"strike": 146.0, "call_loss": 2130000.0, "put_loss": 792470000.0, "total_loss": 794600000.0}, {"strike": 147.0, "call_loss": 3044000.0, "put_loss": 752543000.0, "total_loss": 755587000.0}, {"strike": 148.0, "call_loss": 4068000.0, "put_loss": 713197000.0, "total_loss": 717265000.0}, {"strike": 149.0, "call_loss": 5129000.0, "put_loss": 674747000.0, "total_loss": 679876000.0}, {"strike": 150.0, "call_loss": 6592000.0, "put_loss": 637297000.0, "total_loss": 643889000.0}, {"strike": 151.0, "call_loss": 8675000.0, "put_loss": 601847000.0, "total_loss": 610522000.0}, {"strike": 152.0, "call_loss": 10892000.0, "put_loss": 567218000.0, "total_loss": 578110000.0}, {"strike": 153.0, "call_loss": 13220000.0, "put_loss": 533176000.0, "total_loss": 546396000.0}, {"strike": 154.0, "call_loss": 15654000.0, "put_loss": 500134000.0, "total_loss": 515788000.0}, {"strike": 155.0, "call_loss": 18265000.0, "put_loss": 468092000.0, "total_loss": 486357000.0}, {"strike": 156.0, "call_loss": 21328000.0, "put_loss": 437050000.0, "total_loss": 458378000.0}, {"strike": 157.0, "call_loss": 24529000.0, "put_loss": 407008000.0, "total_loss": 431537000.0}, {"strike": 158.0, "call_loss": 27948000.0, "put_loss": 377966000.0, "total_loss": 405914000.0}, {"strike": 159.0, "call_loss": 31936000.0, "put_loss": 349924000.0, "total_loss": 381860000.0}, {"strike": 160.0, "call_loss": 36240000.0, "put_loss": 322425000.0, "total_loss": 358665000.0}, {"strike": 161.0, "call_loss": 41544000.0, "put_loss": 295926000.0, "total_loss": 337470000.0}, {"strike": 162.0, "call_loss": 47391000.0, "put_loss": 270257000.0, "total_loss": 317648000.0}, {"strike": 163.0, "call_loss": 54005000.0, "put_loss": 245420000.0, "total_loss": 299425000.0}, {"strike": 164.0, "call_loss": 61217000.0, "put_loss": 221583000.0, "total_loss": 282800000.0}, {"strike": 165.0, "call_loss": 69217000.0, "put_loss": 198746000.0, "total_loss": 267963000.0}, {"strike": 166.0, "call_loss": 78217000.0, "put_loss": 176909000.0, "total_loss": 255126000.0}, {"strike": 167.0, "call_loss": 88217000.0, "put_loss": 156072000.0, "total_loss": 244289000.0}, {"strike": 168.0, "call_loss": 99217000.0, "put_loss": 135602000.0, "total_loss": 234819000.0}, {"strike": 169.0, "call_loss": 112217000.0, "put_loss": 116132000.0, "total_loss": 228349000.0}, {"strike": 170.0, "call_loss": 127217000.0, "put_loss": 97662000.0, "total_loss": 224879000.0}, {"strike": 171.0, "call_loss": 144217000.0, "put_loss": 81192000.0, "total_loss": 225409000.0}, {"strike": 172.0, "call_loss": 163217000.0, "put_loss": 66722000.0, "total_loss": 229939000.0}, {"strike": 173.0, "call_loss": 185217000.0, "put_loss": 53252000.0, "total_loss": 238469000.0}, {"strike": 174.0, "call_loss": 208217000.0, "put_loss": 40782000.0, "total_loss": 248999000.0}, {"strike": 175.0, "call_loss": 232217000.0, "put_loss": 29312000.0, "total_loss": 261529000.0}, {"strike": 176.0, "call_loss": 261217000.0, "put_loss": 21842000.0, "total_loss": 283059000.0}, {"strike": 177.0, "call_loss": 291217000.0, "put_loss": 15136000.0, "total_loss": 306353000.0}, {"strike": 178.0, "call_loss": 323217000.0, "put_loss": 9430000.0, "total_loss": 332647000.0}, {"strike": 179.0, "call_loss": 357217000.0, "put_loss": 4520000.0, "total_loss": 361737000.0}, {"strike": 180.0, "call_loss": 393217000.0, "put_loss": 260000.0, "total_loss": 393477000.0}, {"strike": 181.0, "call_loss": 434217000.0, "put_loss": 0.0, "total_loss": 434217000.0}];
         const GEX = [{"strike": 141.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 142.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 143.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 144.0, "call_gex": 1763.7229700000005, "put_gex": -22772.775995000004, "net_gex": -21009.053025000005}, {"strike": 145.0, "call_gex": 11256.702485000002, "put_gex": -51874.20500000001, "net_gex": -40617.50251500001}, {"strike": 146.0, "call_gex": 12346.060790000001, "put_gex": -76255.08135000001, "net_gex": -63909.020560000004}, {"strike": 147.0, "call_gex": 19971.568925000003, "put_gex": -105486.1958675, "net_gex": -85514.6269425}, {"strike": 148.0, "call_gex": 13435.419095000001, "put_gex": -325355.01376000006, "net_gex": -311919.59466500004}, {"strike": 149.0, "call_gex": 271094.59533000004, "put_gex": -674364.665, "net_gex": -403270.06967}, {"strike": 150.0, "call_gex": 723645.1597500001, "put_gex": -2334339.225, "net_gex": -1610694.06525}, {"strike": 151.0, "call_gex": 260667.88012500003, "put_gex": -1597077.0864375, "net_gex": -1336409.2063125}, {"strike": 152.0, "call_gex": 342603.1869225001, "put_gex": -1811784.4209325002, "net_gex": -1469181.23401}, {"strike": 153.0, "call_gex": 489381.24997000006, "put_gex": -4616804.245, "net_gex": -4127422.99503}, {"strike": 154.0, "call_gex": 1161489.3870525002, "put_gex": -6562086.932500001, "net_gex": -5400597.5454475}, {"strike": 155.0, "call_gex": 4032908.19352, "put_gex": -8922363.260000002, "net_gex": -4889455.066480001}, {"strike": 156.0, "call_gex": 1592797.4645250002, "put_gex": -11542010.6125, "net_gex": -9949213.147975001}, {"strike": 157.0, "call_gex": 3109858.5897500003, "put_gex": -14265406.375000002, "net_gex": -11155547.78525}, {"strike": 158.0, "call_gex": 9578079.148302501, "put_gex": -16833179.5225, "net_gex": -7255100.3741975}, {"strike": 159.0, "call_gex": 6007759.177870002, "put_gex": -10323459.599947501, "net_gex": -4315700.422077499}, {"strike": 160.0, "call_gex": 20542185.180000003, "put_gex": -20542185.180000003, "net_gex": 0.0}, {"strike": 161.0, "call_gex": 11534670.4124925, "put_gex": -17631264.166425, "net_gex": -6096593.7539325}, {"strike": 162.0, "call_gex": 16153731.18541, "put_gex": -17522691.45536, "net_gex": -1368960.2699499987}, {"strike": 163.0, "call_gex": 11989529.379035, "put_gex": -20049380.2325, "net_gex": -8059850.853465002}, {"strike": 164.0, "call_gex": 14409097.92285, "put_gex": -18285657.262500003, "net_gex": -3876559.3396500032}, {"strike": 165.0, "call_gex": 16055066.447500002, "put_gex": -16055066.447500002, "net_gex": 0.0}, {"strike": 166.0, "call_gex": 13539167.505, "put_gex": -13539167.505, "net_gex": 0.0}, {"strike": 167.0, "call_gex": 10971394.357500002, "put_gex": -4026501.7292025, "net_gex": 6944892.628297502}, {"strike": 168.0, "call_gex": 17118487.650000002, "put_gex": -8559243.825000001, "net_gex": 8559243.825000001}, {"strike": 169.0, "call_gex": 12916677.045000002, "put_gex": -6458338.522500001, "net_gex": 6458338.522500001}, {"strike": 170.0, "call_gex": 9337356.9, "put_gex": -9337356.9, "net_gex": 0.0}, {"strike": 171.0, "call_gex": 6536149.830000001, "put_gex": -6536149.830000001, "net_gex": 0.0}, {"strike": 172.0, "call_gex": 6613961.137500002, "put_gex": -2204653.7125000004, "net_gex": 4409307.425000002}, {"strike": 173.0, "call_gex": 1452477.7400000002, "put_gex": -1452477.7400000002, "net_gex": 0.0}, {"strike": 174.0, "call_gex": 907798.5875000001, "put_gex": -907798.5875000001, "net_gex": 0.0}, {"strike": 175.0, "call_gex": 2723395.7625, "put_gex": -2178716.6100000003, "net_gex": 544679.1524999999}, {"strike": 176.0, "call_gex": 337182.3325, "put_gex": -257607.30203000002, "net_gex": 79575.03047}, {"strike": 177.0, "call_gex": 363119.43500000006, "put_gex": -181559.71750000003, "net_gex": 181559.71750000003}, {"strike": 178.0, "call_gex": 207496.82000000004, "put_gex": -82583.73436000002, "net_gex": 124913.08564000002}, {"strike": 179.0, "call_gex": 103748.41000000002, "put_gex": -33718.233250000005, "net_gex": 70030.17675000001}, {"strike": 180.0, "call_gex": 129685.51250000001, "put_gex": -103748.41000000002, "net_gex": 25937.102499999994}, {"strike": 181.0, "call_gex": 25937.102500000005, "put_gex": -6743.646650000001, "net_gex": 19193.455850000006}];
         const MP_S = 170.0;
         const SPOT = 161.05;
         const VC = '#6B9E1D';
-        const EXPOSURE_COVERAGE = {"gamma_coverage": 1.0, "partial_net_gex": -44419855.8043975};
 
-        // Max pain chart
-        new Chart(document.getElementById('mp_0'), {
+        const mpChart = new Chart(document.getElementById('mp_0'), {
           type: 'line',
           data: {
             labels: MP.map(d => d.strike),
@@ -339,7 +436,7 @@ body { background:var(--bg); color:var(--t1); font-family:var(--font); -webkit-f
                     grid: { display: false } },
               y: { ticks: { callback: v => (v/1e6).toFixed(1)+'M',
                              font: { size: 9, family: 'var(--mono)' } },
-                    grid: { color: 'rgba(255,255,255,0.03)' } }
+                    grid: { color: 'rgba(128,128,128,0.12)' } }
             }
           },
           plugins: [{
@@ -361,9 +458,8 @@ body { background:var(--bg); color:var(--t1); font-family:var(--font); -webkit-f
           }]
         });
 
-        // GEX chart
         const gexColors = GEX.map(d => d.net_gex >= 0 ? 'rgba(29,158,117,0.7)' : 'rgba(201,64,59,0.7)');
-        new Chart(document.getElementById('gex_0'), {
+        const gexChart = new Chart(document.getElementById('gex_0'), {
           type: 'bar',
           data: {
             labels: GEX.map(d => d.strike),
@@ -382,113 +478,114 @@ body { background:var(--bg); color:var(--t1); font-family:var(--font); -webkit-f
                        if (a>=1e3) return (v/1e3).toFixed(0)+'k';
                        return Math.round(v);
                      }, font: { size: 9, family: 'var(--mono)' } },
-                    grid: { color: 'rgba(255,255,255,0.03)' } }
+                    grid: { color: 'rgba(128,128,128,0.12)' } }
             }
           }
         });
-      })();
+        window.__painCharts[0] = { mp: mpChart, gex: gexChart };
+        window.__painDone[0] = true;
+      };
       </script>
     </div>
 
-    <div class="exp-card" style="animation-delay:0.08s">
+    <div class="exp-card exp-panel" id="exp1" data-exp-panel="1">
       <div class="exp-header">
         <div>
           <h2>23 Dez — W4</h2>
           <span class="exp-type-badge weekly">Semanal W4</span>
           <span class="dte-badge">7 DTE</span>
+          <span class="dte-badge">23/12/2026</span>
         </div>
         <div class="exp-score" style="--sc-color:#6B9E1D">
-          <svg viewBox="0 0 36 36" width="56" height="56">
-            <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                  fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="3"/>
-            <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                  fill="none" stroke="#6B9E1D" stroke-width="3"
-                  stroke-dasharray="57, 100" stroke-linecap="round"/>
-            <text x="18" y="20.5" text-anchor="middle" fill="#6B9E1D"
-                  font-size="9" font-weight="600" font-family="var(--mono)">57%</text>
-          </svg>
-          <span class="verdict-label">Atração moderada</span>
+          <div class="score-pts"><strong>40/70</strong><span>pontos</span></div>
+          <span class="verdict-label">Sinais moderados · heurística</span>
         </div>
       </div>
 
       <div class="key-metrics">
-        <div class="km"><span class="km-l">Max Pain</span><span class="km-v">R$ 165</span></div>
-        <div class="km"><span class="km-l">Spot</span><span class="km-v">R$ 161</span></div>
-        <div class="km"><span class="km-l">Distância</span><span class="km-v" style="color:#6B9E1D">-2.45%</span></div>
-        <div class="km"><span class="km-l">Direção</span><span class="km-v">↑ para cima</span></div>
+        <div class="km"><span class="km-l">Preço de menor desembolso</span><span class="km-v">R$ 165</span><span class="km-s">Max Pain do vencimento</span></div>
+        <div class="km"><span class="km-l">Spot</span><span class="km-v">R$ 161.05</span></div>
+        <div class="km"><span class="km-l">Distância</span><span class="km-v" style="color:#6B9E1D">+2.45%</span><span class="km-s">para cima do spot</span></div>
+        <div class="km"><span class="km-l">Prazo</span><span class="km-v">7 DTE</span><span class="km-s">vence em 23/12/2026</span></div>
         <div class="km"><span class="km-l">PCR (OI)</span><span class="km-v">0.92</span></div>
-        <div class="km"><span class="km-l">GEX Líq.</span><span class="km-v">-5.5M</span></div>
+        <div class="km"><span class="km-l">GEX líquido</span><span class="km-v">-5.5M</span></div>
       </div>
 
       <div class="criteria-box">
-        <h3>Critérios</h3>
+        <h3>Critérios descritivos — 40/70 pontos (não é probabilidade)</h3>
         
         <div class="cr">
           <span class="cr-name">Distância spot → max pain</span>
           <span class="cr-det">2.45%</span>
-          <div class="bar-track"><div class="bar-fill" style="width:40.0%;background:#D4870E"></div></div>
-          <span class="cr-sc" style="color:#D4870E">4/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:40.0%;background:#D4870E"></div></div>
+          <span class="cr-sc" style="color:#D4870E">4/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Dias até expiração (DTE)</span>
           <span class="cr-det">7 DTE</span>
-          <div class="bar-track"><div class="bar-fill" style="width:30.0%;background:#C9403B"></div></div>
-          <span class="cr-sc" style="color:#C9403B">3/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:30.0%;background:#C9403B"></div></div>
+          <span class="cr-sc" style="color:#C9403B">3/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Curvatura do vale</span>
           <span class="cr-det">9.5%</span>
-          <div class="bar-track"><div class="bar-fill" style="width:60.0%;background:#D4870E"></div></div>
-          <span class="cr-sc" style="color:#D4870E">6/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:60.0%;background:#D4870E"></div></div>
+          <span class="cr-sc" style="color:#D4870E">6/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Regime de GEX</span>
           <span class="cr-det">Negativo — desestabilização</span>
-          <div class="bar-track"><div class="bar-fill" style="width:20.0%;background:#C9403B"></div></div>
-          <span class="cr-sc" style="color:#C9403B">2/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:20.0%;background:#C9403B"></div></div>
+          <span class="cr-sc" style="color:#C9403B">2/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Concentração de OI no max pain</span>
           <span class="cr-det">26.3%</span>
-          <div class="bar-track"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
-          <span class="cr-sc" style="color:#1D9E75">8/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">8/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Put/Call Ratio (OI)</span>
           <span class="cr-det">0.92</span>
-          <div class="bar-track"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
-          <span class="cr-sc" style="color:#1D9E75">8/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">8/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Atividade de volume vs OI</span>
           <span class="cr-det">117.67%</span>
-          <div class="bar-track"><div class="bar-fill" style="width:90.0%;background:#1D9E75"></div></div>
-          <span class="cr-sc" style="color:#1D9E75">9/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:90.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">9/10 pts</span>
         </div>
       </div>
 
       <div class="charts-row">
         <div class="mini-chart">
-          <h4>Curva de max pain</h4>
-          <canvas id="mp_1" height="180"></canvas>
+          <h4>Curva de desembolso no vencimento</h4>
+          <canvas id="mp_1" aria-label="Curva de perda total por strike no vencimento 23 Dez — W4"></canvas>
+          <div class="chart-fallback">Mínimo de perda total em R$ 165 (desembolso agregado na curva: 7.6M).</div>
         </div>
         <div class="mini-chart">
-          <h4>GEX por strike</h4>
-          <canvas id="gex_1" height="180"></canvas>
+          <h4>GEX líquido por strike</h4>
+          <canvas id="gex_1" aria-label="GEX líquido por strike no vencimento 23 Dez — W4"></canvas>
+          <div class="chart-fallback">Maior exposição líquida em R$ 157: -3.1M; GEX líquido do vencimento: -5.5M.</div>
         </div>
       </div>
 
+      <script type="application/json" class="exp-json">{"gex": [{"strike": 136.0, "call_gex": 0.7003017675000002, "put_gex": -25.937102500000005, "net_gex": -25.236800732500004}, {"strike": 137.0, "call_gex": 0.0, "put_gex": -51.87420500000001, "net_gex": -51.87420500000001}, {"strike": 139.0, "call_gex": 0.0, "put_gex": -54.467915250000004, "net_gex": -54.467915250000004}, {"strike": 141.0, "call_gex": 0.0, "put_gex": -9804.224745000001, "net_gex": -9804.224745000001}, {"strike": 143.0, "call_gex": 0.0, "put_gex": -1971.21979, "net_gex": -1971.21979}, {"strike": 144.0, "call_gex": 95941.34214750002, "put_gex": -74932.28912250002, "net_gex": 21009.053025}, {"strike": 145.0, "call_gex": 0.0, "put_gex": -17196.298957500003, "net_gex": -17196.298957500003}, {"strike": 147.0, "call_gex": 9.207671387500001, "put_gex": -79185.97393250001, "net_gex": -79176.76626111251}, {"strike": 149.0, "call_gex": 712.7515767000001, "put_gex": -52911.6891, "net_gex": -52198.9375233}, {"strike": 150.0, "call_gex": 3626.6812941650005, "put_gex": -227157.14369500004, "net_gex": -223530.46240083504}, {"strike": 151.0, "call_gex": 24121.505325, "put_gex": -33770.107455, "net_gex": -9648.60213}, {"strike": 152.0, "call_gex": 175075.44187500002, "put_gex": -163403.74575000003, "net_gex": 11671.696124999988}, {"strike": 153.0, "call_gex": 262.17223207, "put_gex": -186280.270155, "net_gex": -186018.09792293}, {"strike": 154.0, "call_gex": 16029.129345000003, "put_gex": -416757.36297, "net_gex": -400728.233625}, {"strike": 155.0, "call_gex": 63909.02056000001, "put_gex": -575181.18504, "net_gex": -511272.16448}, {"strike": 156.0, "call_gex": 30502.032540000004, "put_gex": -559203.9299000001, "net_gex": -528701.8973600001}, {"strike": 157.0, "call_gex": 44611.816300000006, "put_gex": -3122827.141, "net_gex": -3078215.3246999998}, {"strike": 158.0, "call_gex": 119829.41355000001, "put_gex": -1965202.38222, "net_gex": -1845372.96867}, {"strike": 159.0, "call_gex": 25314.612040000004, "put_gex": -367061.87458000006, "net_gex": -341747.2625400001}, {"strike": 160.0, "call_gex": 710105.9922450001, "put_gex": -1604313.5380350004, "net_gex": -894207.5457900004}, {"strike": 161.0, "call_gex": 2212564.5287625003, "put_gex": -2614848.9885375, "net_gex": -402284.4597749999}, {"strike": 162.0, "call_gex": 713451.8784675002, "put_gex": -3082650.5692275004, "net_gex": -2369198.69076}, {"strike": 163.0, "call_gex": 609677.5313650001, "put_gex": -2809818.1880300003, "net_gex": -2200140.656665}, {"strike": 164.0, "call_gex": 823347.3817600001, "put_gex": -1402263.5095600002, "net_gex": -578916.1278}, {"strike": 165.0, "call_gex": 1733480.3084850002, "put_gex": -3319430.3779500006, "net_gex": -1585950.0694650004}, {"strike": 166.0, "call_gex": 1742843.6024875003, "put_gex": -865650.7959375001, "net_gex": 877192.8065500002}, {"strike": 167.0, "call_gex": 3237884.1276900005, "put_gex": -1047236.4505400001, "net_gex": 2190647.6771500004}, {"strike": 168.0, "call_gex": 858206.8475200002, "put_gex": -526626.92916, "net_gex": 331579.9183600001}, {"strike": 169.0, "call_gex": 2438684.1883575004, "put_gex": -279705.71336000005, "net_gex": 2158978.4749975004}, {"strike": 170.0, "call_gex": 1105283.685935, "put_gex": -448296.87961000006, "net_gex": 656986.8063249999}, {"strike": 171.0, "call_gex": 1497089.5563000003, "put_gex": -478798.91215000005, "net_gex": 1018290.6441500003}, {"strike": 172.0, "call_gex": 1307229.9660000002, "put_gex": -81338.75344000001, "net_gex": 1225891.2125600001}, {"strike": 173.0, "call_gex": 236546.37480000002, "put_gex": -206978.07795000004, "net_gex": 29568.296849999984}, {"strike": 174.0, "call_gex": 131967.97752000001, "put_gex": -90727.98454500001, "net_gex": 41239.992975}, {"strike": 175.0, "call_gex": 292207.39676500007, "put_gex": -146103.69838250004, "net_gex": 146103.69838250004}, {"strike": 176.0, "call_gex": 391313.0654175, "put_gex": -8325.809902500001, "net_gex": 382987.25551499997}, {"strike": 177.0, "call_gex": 559878.294565, "put_gex": -60225.95200500001, "net_gex": 499652.34255999996}, {"strike": 178.0, "call_gex": 82894.97959, "put_gex": -881.8614850000001, "net_gex": 82013.118105}, {"strike": 179.0, "call_gex": 61859.98946250001, "put_gex": -1374.6664325000002, "net_gex": 60485.32303000001}, {"strike": 180.0, "call_gex": 31902.636075000006, "put_gex": -1063.4212025000002, "net_gex": 30839.214872500004}, {"strike": 181.0, "call_gex": 83828.71528, "put_gex": 0.0, "net_gex": 83828.71528}], "coverage": {"gamma_coverage": 1.0, "partial_net_gex": -5467445.343469165}, "score_points": 40, "max_points": 70}</script>
       <script>
-      (function() {
+      window.__painInit = window.__painInit || {};
+      window.__painDone = window.__painDone || {};
+      window.__painCharts = window.__painCharts || {};
+      window.__painInit[1] = function() {
+        if (window.__painDone[1]) return;
+        if (!window.Chart) { document.documentElement.classList.add('no-chart'); return; }
         const MP = [{"strike": 136.0, "call_loss": 0.0, "put_loss": 65955100.0, "total_loss": 65955100.0}, {"strike": 137.0, "call_loss": 27.0, "put_loss": 63280900.0, "total_loss": 63280927.0}, {"strike": 139.0, "call_loss": 81.0, "put_loss": 57936500.0, "total_loss": 57936581.0}, {"strike": 141.0, "call_loss": 135.0, "put_loss": 52593500.0, "total_loss": 52593635.0}, {"strike": 143.0, "call_loss": 189.0, "put_loss": 47334500.0, "total_loss": 47334689.0}, {"strike": 144.0, "call_loss": 216.0, "put_loss": 44709000.0, "total_loss": 44709216.0}, {"strike": 145.0, "call_loss": 137243.0, "put_loss": 42190500.0, "total_loss": 42327743.0}, {"strike": 147.0, "call_loss": 411297.0, "put_loss": 37187500.0, "total_loss": 37598797.0}, {"strike": 149.0, "call_loss": 685361.0, "put_loss": 32270500.0, "total_loss": 32955861.0}, {"strike": 150.0, "call_loss": 822622.0, "put_loss": 29829000.0, "total_loss": 30651622.0}, {"strike": 151.0, "call_loss": 960809.0, "put_loss": 27445500.0, "total_loss": 28406309.0}, {"strike": 152.0, "call_loss": 1103996.0, "put_loss": 25069000.0, "total_loss": 26172996.0}, {"strike": 153.0, "call_loss": 1277183.0, "put_loss": 22720500.0, "total_loss": 23997683.0}, {"strike": 154.0, "call_loss": 1450408.0, "put_loss": 20399000.0, "total_loss": 21849408.0}, {"strike": 155.0, "call_loss": 1625633.0, "put_loss": 18129500.0, "total_loss": 19755133.0}, {"strike": 156.0, "call_loss": 1807858.0, "put_loss": 15923000.0, "total_loss": 17730858.0}, {"strike": 157.0, "call_loss": 1993083.0, "put_loss": 13771500.0, "total_loss": 15764583.0}, {"strike": 158.0, "call_loss": 2182308.0, "put_loss": 11900000.0, "total_loss": 14082308.0}, {"strike": 159.0, "call_loss": 2381533.0, "put_loss": 10192500.0, "total_loss": 12574033.0}, {"strike": 160.0, "call_loss": 2582758.0, "put_loss": 8514000.0, "total_loss": 11096758.0}, {"strike": 161.0, "call_loss": 2837983.0, "put_loss": 6957500.0, "total_loss": 9795483.0}, {"strike": 162.0, "call_loss": 3258208.0, "put_loss": 5596000.0, "total_loss": 8854208.0}, {"strike": 163.0, "call_loss": 3731433.0, "put_loss": 4463500.0, "total_loss": 8194933.0}, {"strike": 164.0, "call_loss": 4250658.0, "put_loss": 3543000.0, "total_loss": 7793658.0}, {"strike": 165.0, "call_loss": 4833883.0, "put_loss": 2731500.0, "total_loss": 7565383.0}, {"strike": 166.0, "call_loss": 5558108.0, "put_loss": 2190000.0, "total_loss": 7748108.0}, {"strike": 167.0, "call_loss": 6433333.0, "put_loss": 1723500.0, "total_loss": 8156833.0}, {"strike": 168.0, "call_loss": 7611558.0, "put_loss": 1355000.0, "total_loss": 8966558.0}, {"strike": 169.0, "call_loss": 8877783.0, "put_loss": 1040500.0, "total_loss": 9918283.0}, {"strike": 170.0, "call_loss": 10423008.0, "put_loss": 758000.0, "total_loss": 11181008.0}, {"strike": 171.0, "call_loss": 12111233.0, "put_loss": 533500.0, "total_loss": 12644733.0}, {"strike": 172.0, "call_loss": 14021458.0, "put_loss": 380000.0, "total_loss": 14401458.0}, {"strike": 173.0, "call_loss": 16156683.0, "put_loss": 240500.0, "total_loss": 16397183.0}, {"strike": 174.0, "call_loss": 18339908.0, "put_loss": 143000.0, "total_loss": 18482908.0}, {"strike": 175.0, "call_loss": 20555133.0, "put_loss": 67500.0, "total_loss": 20622633.0}, {"strike": 176.0, "call_loss": 22856358.0, "put_loss": 35000.0, "total_loss": 22891358.0}, {"strike": 177.0, "call_loss": 25298583.0, "put_loss": 5500.0, "total_loss": 25304083.0}, {"strike": 178.0, "call_loss": 27991808.0, "put_loss": 3000.0, "total_loss": 27994808.0}, {"strike": 179.0, "call_loss": 30732033.0, "put_loss": 1000.0, "total_loss": 30733033.0}, {"strike": 180.0, "call_loss": 33517258.0, "put_loss": 0.0, "total_loss": 33517258.0}, {"strike": 181.0, "call_loss": 36332483.0, "put_loss": 0.0, "total_loss": 36332483.0}];
         const GEX = [{"strike": 136.0, "call_gex": 0.7003017675000002, "put_gex": -25.937102500000005, "net_gex": -25.236800732500004}, {"strike": 137.0, "call_gex": 0.0, "put_gex": -51.87420500000001, "net_gex": -51.87420500000001}, {"strike": 139.0, "call_gex": 0.0, "put_gex": -54.467915250000004, "net_gex": -54.467915250000004}, {"strike": 141.0, "call_gex": 0.0, "put_gex": -9804.224745000001, "net_gex": -9804.224745000001}, {"strike": 143.0, "call_gex": 0.0, "put_gex": -1971.21979, "net_gex": -1971.21979}, {"strike": 144.0, "call_gex": 95941.34214750002, "put_gex": -74932.28912250002, "net_gex": 21009.053025}, {"strike": 145.0, "call_gex": 0.0, "put_gex": -17196.298957500003, "net_gex": -17196.298957500003}, {"strike": 147.0, "call_gex": 9.207671387500001, "put_gex": -79185.97393250001, "net_gex": -79176.76626111251}, {"strike": 149.0, "call_gex": 712.7515767000001, "put_gex": -52911.6891, "net_gex": -52198.9375233}, {"strike": 150.0, "call_gex": 3626.6812941650005, "put_gex": -227157.14369500004, "net_gex": -223530.46240083504}, {"strike": 151.0, "call_gex": 24121.505325, "put_gex": -33770.107455, "net_gex": -9648.60213}, {"strike": 152.0, "call_gex": 175075.44187500002, "put_gex": -163403.74575000003, "net_gex": 11671.696124999988}, {"strike": 153.0, "call_gex": 262.17223207, "put_gex": -186280.270155, "net_gex": -186018.09792293}, {"strike": 154.0, "call_gex": 16029.129345000003, "put_gex": -416757.36297, "net_gex": -400728.233625}, {"strike": 155.0, "call_gex": 63909.02056000001, "put_gex": -575181.18504, "net_gex": -511272.16448}, {"strike": 156.0, "call_gex": 30502.032540000004, "put_gex": -559203.9299000001, "net_gex": -528701.8973600001}, {"strike": 157.0, "call_gex": 44611.816300000006, "put_gex": -3122827.141, "net_gex": -3078215.3246999998}, {"strike": 158.0, "call_gex": 119829.41355000001, "put_gex": -1965202.38222, "net_gex": -1845372.96867}, {"strike": 159.0, "call_gex": 25314.612040000004, "put_gex": -367061.87458000006, "net_gex": -341747.2625400001}, {"strike": 160.0, "call_gex": 710105.9922450001, "put_gex": -1604313.5380350004, "net_gex": -894207.5457900004}, {"strike": 161.0, "call_gex": 2212564.5287625003, "put_gex": -2614848.9885375, "net_gex": -402284.4597749999}, {"strike": 162.0, "call_gex": 713451.8784675002, "put_gex": -3082650.5692275004, "net_gex": -2369198.69076}, {"strike": 163.0, "call_gex": 609677.5313650001, "put_gex": -2809818.1880300003, "net_gex": -2200140.656665}, {"strike": 164.0, "call_gex": 823347.3817600001, "put_gex": -1402263.5095600002, "net_gex": -578916.1278}, {"strike": 165.0, "call_gex": 1733480.3084850002, "put_gex": -3319430.3779500006, "net_gex": -1585950.0694650004}, {"strike": 166.0, "call_gex": 1742843.6024875003, "put_gex": -865650.7959375001, "net_gex": 877192.8065500002}, {"strike": 167.0, "call_gex": 3237884.1276900005, "put_gex": -1047236.4505400001, "net_gex": 2190647.6771500004}, {"strike": 168.0, "call_gex": 858206.8475200002, "put_gex": -526626.92916, "net_gex": 331579.9183600001}, {"strike": 169.0, "call_gex": 2438684.1883575004, "put_gex": -279705.71336000005, "net_gex": 2158978.4749975004}, {"strike": 170.0, "call_gex": 1105283.685935, "put_gex": -448296.87961000006, "net_gex": 656986.8063249999}, {"strike": 171.0, "call_gex": 1497089.5563000003, "put_gex": -478798.91215000005, "net_gex": 1018290.6441500003}, {"strike": 172.0, "call_gex": 1307229.9660000002, "put_gex": -81338.75344000001, "net_gex": 1225891.2125600001}, {"strike": 173.0, "call_gex": 236546.37480000002, "put_gex": -206978.07795000004, "net_gex": 29568.296849999984}, {"strike": 174.0, "call_gex": 131967.97752000001, "put_gex": -90727.98454500001, "net_gex": 41239.992975}, {"strike": 175.0, "call_gex": 292207.39676500007, "put_gex": -146103.69838250004, "net_gex": 146103.69838250004}, {"strike": 176.0, "call_gex": 391313.0654175, "put_gex": -8325.809902500001, "net_gex": 382987.25551499997}, {"strike": 177.0, "call_gex": 559878.294565, "put_gex": -60225.95200500001, "net_gex": 499652.34255999996}, {"strike": 178.0, "call_gex": 82894.97959, "put_gex": -881.8614850000001, "net_gex": 82013.118105}, {"strike": 179.0, "call_gex": 61859.98946250001, "put_gex": -1374.6664325000002, "net_gex": 60485.32303000001}, {"strike": 180.0, "call_gex": 31902.636075000006, "put_gex": -1063.4212025000002, "net_gex": 30839.214872500004}, {"strike": 181.0, "call_gex": 83828.71528, "put_gex": 0.0, "net_gex": 83828.71528}];
         const MP_S = 165.0;
         const SPOT = 161.05;
         const VC = '#6B9E1D';
-        const EXPOSURE_COVERAGE = {"gamma_coverage": 1.0, "partial_net_gex": -5467445.343469165};
 
-        // Max pain chart
-        new Chart(document.getElementById('mp_1'), {
+        const mpChart = new Chart(document.getElementById('mp_1'), {
           type: 'line',
           data: {
             labels: MP.map(d => d.strike),
@@ -512,7 +609,7 @@ body { background:var(--bg); color:var(--t1); font-family:var(--font); -webkit-f
                     grid: { display: false } },
               y: { ticks: { callback: v => (v/1e6).toFixed(1)+'M',
                              font: { size: 9, family: 'var(--mono)' } },
-                    grid: { color: 'rgba(255,255,255,0.03)' } }
+                    grid: { color: 'rgba(128,128,128,0.12)' } }
             }
           },
           plugins: [{
@@ -534,9 +631,8 @@ body { background:var(--bg); color:var(--t1); font-family:var(--font); -webkit-f
           }]
         });
 
-        // GEX chart
         const gexColors = GEX.map(d => d.net_gex >= 0 ? 'rgba(29,158,117,0.7)' : 'rgba(201,64,59,0.7)');
-        new Chart(document.getElementById('gex_1'), {
+        const gexChart = new Chart(document.getElementById('gex_1'), {
           type: 'bar',
           data: {
             labels: GEX.map(d => d.strike),
@@ -555,113 +651,114 @@ body { background:var(--bg); color:var(--t1); font-family:var(--font); -webkit-f
                        if (a>=1e3) return (v/1e3).toFixed(0)+'k';
                        return Math.round(v);
                      }, font: { size: 9, family: 'var(--mono)' } },
-                    grid: { color: 'rgba(255,255,255,0.03)' } }
+                    grid: { color: 'rgba(128,128,128,0.12)' } }
             }
           }
         });
-      })();
+        window.__painCharts[1] = { mp: mpChart, gex: gexChart };
+        window.__painDone[1] = true;
+      };
       </script>
     </div>
 
-    <div class="exp-card" style="animation-delay:0.16s">
+    <div class="exp-card exp-panel" id="exp2" data-exp-panel="2">
       <div class="exp-header">
         <div>
           <h2>30 Dez — W5</h2>
           <span class="exp-type-badge weekly">Semanal W5</span>
           <span class="dte-badge">14 DTE</span>
+          <span class="dte-badge">30/12/2026</span>
         </div>
         <div class="exp-score" style="--sc-color:#6B9E1D">
-          <svg viewBox="0 0 36 36" width="56" height="56">
-            <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                  fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="3"/>
-            <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                  fill="none" stroke="#6B9E1D" stroke-width="3"
-                  stroke-dasharray="73, 100" stroke-linecap="round"/>
-            <text x="18" y="20.5" text-anchor="middle" fill="#6B9E1D"
-                  font-size="9" font-weight="600" font-family="var(--mono)">73%</text>
-          </svg>
-          <span class="verdict-label">Atração moderada</span>
+          <div class="score-pts"><strong>51/70</strong><span>pontos</span></div>
+          <span class="verdict-label">Sinais moderados · heurística</span>
         </div>
       </div>
 
       <div class="key-metrics">
-        <div class="km"><span class="km-l">Max Pain</span><span class="km-v">R$ 165</span></div>
-        <div class="km"><span class="km-l">Spot</span><span class="km-v">R$ 161</span></div>
-        <div class="km"><span class="km-l">Distância</span><span class="km-v" style="color:#6B9E1D">-2.45%</span></div>
-        <div class="km"><span class="km-l">Direção</span><span class="km-v">↑ para cima</span></div>
+        <div class="km"><span class="km-l">Preço de menor desembolso</span><span class="km-v">R$ 165</span><span class="km-s">Max Pain do vencimento</span></div>
+        <div class="km"><span class="km-l">Spot</span><span class="km-v">R$ 161.05</span></div>
+        <div class="km"><span class="km-l">Distância</span><span class="km-v" style="color:#6B9E1D">+2.45%</span><span class="km-s">para cima do spot</span></div>
+        <div class="km"><span class="km-l">Prazo</span><span class="km-v">14 DTE</span><span class="km-s">vence em 30/12/2026</span></div>
         <div class="km"><span class="km-l">PCR (OI)</span><span class="km-v">0.84</span></div>
-        <div class="km"><span class="km-l">GEX Líq.</span><span class="km-v">2.0M</span></div>
+        <div class="km"><span class="km-l">GEX líquido</span><span class="km-v">2.0M</span></div>
       </div>
 
       <div class="criteria-box">
-        <h3>Critérios</h3>
+        <h3>Critérios descritivos — 51/70 pontos (não é probabilidade)</h3>
         
         <div class="cr">
           <span class="cr-name">Distância spot → max pain</span>
           <span class="cr-det">2.45%</span>
-          <div class="bar-track"><div class="bar-fill" style="width:40.0%;background:#D4870E"></div></div>
-          <span class="cr-sc" style="color:#D4870E">4/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:40.0%;background:#D4870E"></div></div>
+          <span class="cr-sc" style="color:#D4870E">4/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Dias até expiração (DTE)</span>
           <span class="cr-det">14 DTE</span>
-          <div class="bar-track"><div class="bar-fill" style="width:20.0%;background:#C9403B"></div></div>
-          <span class="cr-sc" style="color:#C9403B">2/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:20.0%;background:#C9403B"></div></div>
+          <span class="cr-sc" style="color:#C9403B">2/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Curvatura do vale</span>
           <span class="cr-det">37.4%</span>
-          <div class="bar-track"><div class="bar-fill" style="width:100.0%;background:#1D9E75"></div></div>
-          <span class="cr-sc" style="color:#1D9E75">10/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:100.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">10/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Regime de GEX</span>
           <span class="cr-det">Positivo — estabilização</span>
-          <div class="bar-track"><div class="bar-fill" style="width:100.0%;background:#1D9E75"></div></div>
-          <span class="cr-sc" style="color:#1D9E75">10/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:100.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">10/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Concentração de OI no max pain</span>
           <span class="cr-det">27.1%</span>
-          <div class="bar-track"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
-          <span class="cr-sc" style="color:#1D9E75">8/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">8/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Put/Call Ratio (OI)</span>
           <span class="cr-det">0.84</span>
-          <div class="bar-track"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
-          <span class="cr-sc" style="color:#1D9E75">8/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">8/10 pts</span>
         </div>
         <div class="cr">
           <span class="cr-name">Atividade de volume vs OI</span>
           <span class="cr-det">103.39%</span>
-          <div class="bar-track"><div class="bar-fill" style="width:90.0%;background:#1D9E75"></div></div>
-          <span class="cr-sc" style="color:#1D9E75">9/10</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:90.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">9/10 pts</span>
         </div>
       </div>
 
       <div class="charts-row">
         <div class="mini-chart">
-          <h4>Curva de max pain</h4>
-          <canvas id="mp_2" height="180"></canvas>
+          <h4>Curva de desembolso no vencimento</h4>
+          <canvas id="mp_2" aria-label="Curva de perda total por strike no vencimento 30 Dez — W5"></canvas>
+          <div class="chart-fallback">Mínimo de perda total em R$ 165 (desembolso agregado na curva: 925k).</div>
         </div>
         <div class="mini-chart">
-          <h4>GEX por strike</h4>
-          <canvas id="gex_2" height="180"></canvas>
+          <h4>GEX líquido por strike</h4>
+          <canvas id="gex_2" aria-label="GEX líquido por strike no vencimento 30 Dez — W5"></canvas>
+          <div class="chart-fallback">Maior exposição líquida em R$ 169: 1.5M; GEX líquido do vencimento: 2.0M.</div>
         </div>
       </div>
 
+      <script type="application/json" class="exp-json">{"gex": [{"strike": 139.0, "call_gex": 0.0, "put_gex": -544.6791525000001, "net_gex": -544.6791525000001}, {"strike": 141.0, "call_gex": 0.0, "put_gex": -9337.3569, "net_gex": -9337.3569}, {"strike": 143.0, "call_gex": 0.0, "put_gex": -8714.866440000002, "net_gex": -8714.866440000002}, {"strike": 145.0, "call_gex": 0.0, "put_gex": -372560.54031, "net_gex": -372560.54031}, {"strike": 147.0, "call_gex": 80.24939513500001, "put_gex": -95681.97112250002, "net_gex": -95601.72172736502}, {"strike": 149.0, "call_gex": 0.0, "put_gex": -37582.8615225, "net_gex": -37582.8615225}, {"strike": 150.0, "call_gex": 57.26912232000001, "put_gex": -501104.8203000001, "net_gex": -501047.5511776801}, {"strike": 151.0, "call_gex": 0.0, "put_gex": -5394.9173200000005, "net_gex": -5394.9173200000005}, {"strike": 152.0, "call_gex": 0.0, "put_gex": -704036.71026, "net_gex": -704036.71026}, {"strike": 153.0, "call_gex": 0.0, "put_gex": -79678.77888000001, "net_gex": -79678.77888000001}, {"strike": 154.0, "call_gex": 5427.3386981250005, "put_gex": -108546.77396250001, "net_gex": -103119.435264375}, {"strike": 155.0, "call_gex": 0.0, "put_gex": -203658.12883000003, "net_gex": -203658.12883000003}, {"strike": 156.0, "call_gex": 242.20066314500002, "put_gex": -91869.217055, "net_gex": -91627.016391855}, {"strike": 157.0, "call_gex": 17637.229700000004, "put_gex": -467386.5870500001, "net_gex": -449749.35735000006}, {"strike": 158.0, "call_gex": 2031.3938678000002, "put_gex": -193905.77829000002, "net_gex": -191874.3844222}, {"strike": 159.0, "call_gex": 6555.991713412502, "put_gex": -143561.86233750003, "net_gex": -137005.87062408752}, {"strike": 160.0, "call_gex": 9804.224745000001, "put_gex": -519623.9114850001, "net_gex": -509819.6867400001}, {"strike": 161.0, "call_gex": 258956.03136, "put_gex": -388434.04704000003, "net_gex": -129478.01568000004}, {"strike": 162.0, "call_gex": 60225.95200500001, "put_gex": -281054.44269, "net_gex": -220828.490685}, {"strike": 163.0, "call_gex": 180210.98817000003, "put_gex": -730855.6742450001, "net_gex": -550644.6860750001}, {"strike": 164.0, "call_gex": 938793.4249875001, "put_gex": -662096.4155175001, "net_gex": 276697.00946999993}, {"strike": 165.0, "call_gex": 861033.9916925001, "put_gex": -454703.3439275, "net_gex": 406330.64776500006}, {"strike": 166.0, "call_gex": 1530444.6701150003, "put_gex": -384958.4753050001, "net_gex": 1145486.1948100002}, {"strike": 167.0, "call_gex": 180522.23340000003, "put_gex": -442279.47183, "net_gex": -261757.23842999997}, {"strike": 168.0, "call_gex": 602778.2621, "put_gex": -766389.5046700002, "net_gex": -163611.24257000012}, {"strike": 169.0, "call_gex": 1506686.2842249998, "put_gex": -32577.000740000003, "net_gex": 1474109.2834849998}, {"strike": 170.0, "call_gex": 489692.49520000006, "put_gex": -53560.116662500004, "net_gex": 436132.37853750004}, {"strike": 171.0, "call_gex": 1141232.5100000002, "put_gex": -7132.703187500001, "net_gex": 1134099.8068125003}, {"strike": 173.0, "call_gex": 776245.6036200001, "put_gex": -12034.815560000001, "net_gex": 764210.78806}, {"strike": 175.0, "call_gex": 792637.8524000001, "put_gex": -3542.1004029125, "net_gex": 789095.7519970876}, {"strike": 177.0, "call_gex": 252316.13312, "put_gex": -808.2001139000001, "net_gex": 251507.9330061}, {"strike": 179.0, "call_gex": 91817.34285000002, "put_gex": -21424.046665, "net_gex": 70393.29618500001}, {"strike": 181.0, "call_gex": 32317.629715000003, "put_gex": -2308.4021225000006, "net_gex": 30009.227592500003}, {"strike": 183.0, "call_gex": 6743.646650000001, "put_gex": -1685.9116625000001, "net_gex": 5057.7349875}, {"strike": 185.0, "call_gex": 6095.219087500001, "put_gex": -487.6175270000001, "net_gex": 5607.6015605}, {"strike": 187.0, "call_gex": 2567.7731475000005, "put_gex": 0.0, "net_gex": 2567.7731475000005}, {"strike": 189.0, "call_gex": 8559.243825000001, "put_gex": -128.38865737500004, "net_gex": 8430.855167625}, {"strike": 191.0, "call_gex": 0.0, "put_gex": -36.96037106250001, "net_gex": -36.96037106250001}], "coverage": {"gamma_coverage": 1.0, "partial_net_gex": 1972025.7854601885}, "score_points": 51, "max_points": 70}</script>
       <script>
-      (function() {
+      window.__painInit = window.__painInit || {};
+      window.__painDone = window.__painDone || {};
+      window.__painCharts = window.__painCharts || {};
+      window.__painInit[2] = function() {
+        if (window.__painDone[2]) return;
+        if (!window.Chart) { document.documentElement.classList.add('no-chart'); return; }
         const MP = [{"strike": 139.0, "call_loss": 0.0, "put_loss": 19940120.0, "total_loss": 19940120.0}, {"strike": 141.0, "call_loss": 0.0, "put_loss": 17712840.0, "total_loss": 17712840.0}, {"strike": 143.0, "call_loss": 0.0, "put_loss": 15505560.0, "total_loss": 15505560.0}, {"strike": 145.0, "call_loss": 0.0, "put_loss": 13310280.0, "total_loss": 13310280.0}, {"strike": 147.0, "call_loss": 0.0, "put_loss": 11457000.0, "total_loss": 11457000.0}, {"strike": 149.0, "call_loss": 52.0, "put_loss": 9665720.0, "total_loss": 9665772.0}, {"strike": 150.0, "call_loss": 78.0, "put_loss": 8779080.0, "total_loss": 8779158.0}, {"strike": 151.0, "call_loss": 116.0, "put_loss": 7997440.0, "total_loss": 7997556.0}, {"strike": 152.0, "call_loss": 154.0, "put_loss": 7216800.0, "total_loss": 7216954.0}, {"strike": 153.0, "call_loss": 192.0, "put_loss": 6553160.0, "total_loss": 6553352.0}, {"strike": 154.0, "call_loss": 230.0, "put_loss": 5901520.0, "total_loss": 5901750.0}, {"strike": 155.0, "call_loss": 1018.0, "put_loss": 5264880.0, "total_loss": 5265898.0}, {"strike": 156.0, "call_loss": 1806.0, "put_loss": 4654240.0, "total_loss": 4656046.0}, {"strike": 157.0, "call_loss": 2623.0, "put_loss": 4054600.0, "total_loss": 4057223.0}, {"strike": 158.0, "call_loss": 5440.0, "put_loss": 3507960.0, "total_loss": 3513400.0}, {"strike": 159.0, "call_loss": 8477.0, "put_loss": 2982320.0, "total_loss": 2990797.0}, {"strike": 160.0, "call_loss": 12199.0, "put_loss": 2471680.0, "total_loss": 2483879.0}, {"strike": 161.0, "call_loss": 16921.0, "put_loss": 2014040.0, "total_loss": 2030961.0}, {"strike": 162.0, "call_loss": 47643.0, "put_loss": 1595400.0, "total_loss": 1643043.0}, {"strike": 163.0, "call_loss": 84365.0, "put_loss": 1204760.0, "total_loss": 1289125.0}, {"strike": 164.0, "call_loss": 139087.0, "put_loss": 887120.0, "total_loss": 1026207.0}, {"strike": 165.0, "call_loss": 288809.0, "put_loss": 636480.0, "total_loss": 925289.0}, {"strike": 166.0, "call_loss": 527531.0, "put_loss": 432840.0, "total_loss": 960371.0}, {"strike": 167.0, "call_loss": 929253.0, "put_loss": 270200.0, "total_loss": 1199453.0}, {"strike": 168.0, "call_loss": 1350975.0, "put_loss": 156560.0, "total_loss": 1507535.0}, {"strike": 169.0, "call_loss": 1842697.0, "put_loss": 131920.0, "total_loss": 1974617.0}, {"strike": 170.0, "call_loss": 2519419.0, "put_loss": 111280.0, "total_loss": 2630699.0}, {"strike": 171.0, "call_loss": 3260141.0, "put_loss": 97640.0, "total_loss": 3357781.0}, {"strike": 173.0, "call_loss": 5061585.0, "put_loss": 72360.0, "total_loss": 5133945.0}, {"strike": 175.0, "call_loss": 7121029.0, "put_loss": 51080.0, "total_loss": 7172109.0}, {"strike": 177.0, "call_loss": 9500473.0, "put_loss": 31230.0, "total_loss": 9531703.0}, {"strike": 179.0, "call_loss": 12007917.0, "put_loss": 11790.0, "total_loss": 12019707.0}, {"strike": 181.0, "call_loss": 14575361.0, "put_loss": 6350.0, "total_loss": 14581711.0}, {"strike": 183.0, "call_loss": 17170805.0, "put_loss": 2910.0, "total_loss": 17173715.0}, {"strike": 185.0, "call_loss": 19774249.0, "put_loss": 1470.0, "total_loss": 19775719.0}, {"strike": 187.0, "call_loss": 22387693.0, "put_loss": 830.0, "total_loss": 22388523.0}, {"strike": 189.0, "call_loss": 25007137.0, "put_loss": 190.0, "total_loss": 25007327.0}, {"strike": 191.0, "call_loss": 27656581.0, "put_loss": 0.0, "total_loss": 27656581.0}];
         const GEX = [{"strike": 139.0, "call_gex": 0.0, "put_gex": -544.6791525000001, "net_gex": -544.6791525000001}, {"strike": 141.0, "call_gex": 0.0, "put_gex": -9337.3569, "net_gex": -9337.3569}, {"strike": 143.0, "call_gex": 0.0, "put_gex": -8714.866440000002, "net_gex": -8714.866440000002}, {"strike": 145.0, "call_gex": 0.0, "put_gex": -372560.54031, "net_gex": -372560.54031}, {"strike": 147.0, "call_gex": 80.24939513500001, "put_gex": -95681.97112250002, "net_gex": -95601.72172736502}, {"strike": 149.0, "call_gex": 0.0, "put_gex": -37582.8615225, "net_gex": -37582.8615225}, {"strike": 150.0, "call_gex": 57.26912232000001, "put_gex": -501104.8203000001, "net_gex": -501047.5511776801}, {"strike": 151.0, "call_gex": 0.0, "put_gex": -5394.9173200000005, "net_gex": -5394.9173200000005}, {"strike": 152.0, "call_gex": 0.0, "put_gex": -704036.71026, "net_gex": -704036.71026}, {"strike": 153.0, "call_gex": 0.0, "put_gex": -79678.77888000001, "net_gex": -79678.77888000001}, {"strike": 154.0, "call_gex": 5427.3386981250005, "put_gex": -108546.77396250001, "net_gex": -103119.435264375}, {"strike": 155.0, "call_gex": 0.0, "put_gex": -203658.12883000003, "net_gex": -203658.12883000003}, {"strike": 156.0, "call_gex": 242.20066314500002, "put_gex": -91869.217055, "net_gex": -91627.016391855}, {"strike": 157.0, "call_gex": 17637.229700000004, "put_gex": -467386.5870500001, "net_gex": -449749.35735000006}, {"strike": 158.0, "call_gex": 2031.3938678000002, "put_gex": -193905.77829000002, "net_gex": -191874.3844222}, {"strike": 159.0, "call_gex": 6555.991713412502, "put_gex": -143561.86233750003, "net_gex": -137005.87062408752}, {"strike": 160.0, "call_gex": 9804.224745000001, "put_gex": -519623.9114850001, "net_gex": -509819.6867400001}, {"strike": 161.0, "call_gex": 258956.03136, "put_gex": -388434.04704000003, "net_gex": -129478.01568000004}, {"strike": 162.0, "call_gex": 60225.95200500001, "put_gex": -281054.44269, "net_gex": -220828.490685}, {"strike": 163.0, "call_gex": 180210.98817000003, "put_gex": -730855.6742450001, "net_gex": -550644.6860750001}, {"strike": 164.0, "call_gex": 938793.4249875001, "put_gex": -662096.4155175001, "net_gex": 276697.00946999993}, {"strike": 165.0, "call_gex": 861033.9916925001, "put_gex": -454703.3439275, "net_gex": 406330.64776500006}, {"strike": 166.0, "call_gex": 1530444.6701150003, "put_gex": -384958.4753050001, "net_gex": 1145486.1948100002}, {"strike": 167.0, "call_gex": 180522.23340000003, "put_gex": -442279.47183, "net_gex": -261757.23842999997}, {"strike": 168.0, "call_gex": 602778.2621, "put_gex": -766389.5046700002, "net_gex": -163611.24257000012}, {"strike": 169.0, "call_gex": 1506686.2842249998, "put_gex": -32577.000740000003, "net_gex": 1474109.2834849998}, {"strike": 170.0, "call_gex": 489692.49520000006, "put_gex": -53560.116662500004, "net_gex": 436132.37853750004}, {"strike": 171.0, "call_gex": 1141232.5100000002, "put_gex": -7132.703187500001, "net_gex": 1134099.8068125003}, {"strike": 173.0, "call_gex": 776245.6036200001, "put_gex": -12034.815560000001, "net_gex": 764210.78806}, {"strike": 175.0, "call_gex": 792637.8524000001, "put_gex": -3542.1004029125, "net_gex": 789095.7519970876}, {"strike": 177.0, "call_gex": 252316.13312, "put_gex": -808.2001139000001, "net_gex": 251507.9330061}, {"strike": 179.0, "call_gex": 91817.34285000002, "put_gex": -21424.046665, "net_gex": 70393.29618500001}, {"strike": 181.0, "call_gex": 32317.629715000003, "put_gex": -2308.4021225000006, "net_gex": 30009.227592500003}, {"strike": 183.0, "call_gex": 6743.646650000001, "put_gex": -1685.9116625000001, "net_gex": 5057.7349875}, {"strike": 185.0, "call_gex": 6095.219087500001, "put_gex": -487.6175270000001, "net_gex": 5607.6015605}, {"strike": 187.0, "call_gex": 2567.7731475000005, "put_gex": 0.0, "net_gex": 2567.7731475000005}, {"strike": 189.0, "call_gex": 8559.243825000001, "put_gex": -128.38865737500004, "net_gex": 8430.855167625}, {"strike": 191.0, "call_gex": 0.0, "put_gex": -36.96037106250001, "net_gex": -36.96037106250001}];
         const MP_S = 165.0;
         const SPOT = 161.05;
         const VC = '#6B9E1D';
-        const EXPOSURE_COVERAGE = {"gamma_coverage": 1.0, "partial_net_gex": 1972025.7854601885};
 
-        // Max pain chart
-        new Chart(document.getElementById('mp_2'), {
+        const mpChart = new Chart(document.getElementById('mp_2'), {
           type: 'line',
           data: {
             labels: MP.map(d => d.strike),
@@ -685,7 +782,7 @@ body { background:var(--bg); color:var(--t1); font-family:var(--font); -webkit-f
                     grid: { display: false } },
               y: { ticks: { callback: v => (v/1e6).toFixed(1)+'M',
                              font: { size: 9, family: 'var(--mono)' } },
-                    grid: { color: 'rgba(255,255,255,0.03)' } }
+                    grid: { color: 'rgba(128,128,128,0.12)' } }
             }
           },
           plugins: [{
@@ -707,9 +804,8 @@ body { background:var(--bg); color:var(--t1); font-family:var(--font); -webkit-f
           }]
         });
 
-        // GEX chart
         const gexColors = GEX.map(d => d.net_gex >= 0 ? 'rgba(29,158,117,0.7)' : 'rgba(201,64,59,0.7)');
-        new Chart(document.getElementById('gex_2'), {
+        const gexChart = new Chart(document.getElementById('gex_2'), {
           type: 'bar',
           data: {
             labels: GEX.map(d => d.strike),
@@ -728,47 +824,411 @@ body { background:var(--bg); color:var(--t1); font-family:var(--font); -webkit-f
                        if (a>=1e3) return (v/1e3).toFixed(0)+'k';
                        return Math.round(v);
                      }, font: { size: 9, family: 'var(--mono)' } },
-                    grid: { color: 'rgba(255,255,255,0.03)' } }
+                    grid: { color: 'rgba(128,128,128,0.12)' } }
             }
           }
         });
-      })();
+        window.__painCharts[2] = { mp: mpChart, gex: gexChart };
+        window.__painDone[2] = true;
+      };
+      </script>
+    </div>
+
+    <div class="exp-card exp-panel" id="exp3" data-exp-panel="3">
+      <div class="exp-header">
+        <div>
+          <h2>8 Jan — W1</h2>
+          <span class="exp-type-badge weekly">Semanal W1</span>
+          <span class="dte-badge">23 DTE</span>
+          <span class="dte-badge">08/01/2027</span>
+        </div>
+        <div class="exp-score" style="--sc-color:#6B9E1D">
+          <div class="score-pts"><strong>45/70</strong><span>pontos</span></div>
+          <span class="verdict-label">Sinais moderados · heurística</span>
+        </div>
+      </div>
+
+      <div class="key-metrics">
+        <div class="km"><span class="km-l">Preço de menor desembolso</span><span class="km-v">R$ 165</span><span class="km-s">Max Pain do vencimento</span></div>
+        <div class="km"><span class="km-l">Spot</span><span class="km-v">R$ 161.05</span></div>
+        <div class="km"><span class="km-l">Distância</span><span class="km-v" style="color:#6B9E1D">+2.45%</span><span class="km-s">para cima do spot</span></div>
+        <div class="km"><span class="km-l">Prazo</span><span class="km-v">23 DTE</span><span class="km-s">vence em 08/01/2027</span></div>
+        <div class="km"><span class="km-l">PCR (OI)</span><span class="km-v">0.99</span></div>
+        <div class="km"><span class="km-l">GEX líquido</span><span class="km-v">1.2M</span></div>
+      </div>
+
+      <div class="criteria-box">
+        <h3>Critérios descritivos — 45/70 pontos (não é probabilidade)</h3>
+        
+        <div class="cr">
+          <span class="cr-name">Distância spot → max pain</span>
+          <span class="cr-det">2.45%</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:40.0%;background:#D4870E"></div></div>
+          <span class="cr-sc" style="color:#D4870E">4/10 pts</span>
+        </div>
+        <div class="cr">
+          <span class="cr-name">Dias até expiração (DTE)</span>
+          <span class="cr-det">23 DTE</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:20.0%;background:#C9403B"></div></div>
+          <span class="cr-sc" style="color:#C9403B">2/10 pts</span>
+        </div>
+        <div class="cr">
+          <span class="cr-name">Curvatura do vale</span>
+          <span class="cr-det">68.7%</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:100.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">10/10 pts</span>
+        </div>
+        <div class="cr">
+          <span class="cr-name">Regime de GEX</span>
+          <span class="cr-det">Positivo — estabilização</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:100.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">10/10 pts</span>
+        </div>
+        <div class="cr">
+          <span class="cr-name">Concentração de OI no max pain</span>
+          <span class="cr-det">99.1%</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:100.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">10/10 pts</span>
+        </div>
+        <div class="cr">
+          <span class="cr-name">Put/Call Ratio (OI)</span>
+          <span class="cr-det">0.99</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">8/10 pts</span>
+        </div>
+        <div class="cr">
+          <span class="cr-name">Atividade de volume vs OI</span>
+          <span class="cr-det">0.95%</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:10.0%;background:#C9403B"></div></div>
+          <span class="cr-sc" style="color:#C9403B">1/10 pts</span>
+        </div>
+      </div>
+
+      <div class="charts-row">
+        <div class="mini-chart">
+          <h4>Curva de desembolso no vencimento</h4>
+          <canvas id="mp_3" aria-label="Curva de perda total por strike no vencimento 8 Jan — W1"></canvas>
+          <div class="chart-fallback">Mínimo de perda total em R$ 165 (desembolso agregado na curva: 32.0M).</div>
+        </div>
+        <div class="mini-chart">
+          <h4>GEX líquido por strike</h4>
+          <canvas id="gex_3" aria-label="GEX líquido por strike no vencimento 8 Jan — W1"></canvas>
+          <div class="chart-fallback">Maior exposição líquida em R$ 170: 614k; GEX líquido do vencimento: 1.2M.</div>
+        </div>
+      </div>
+
+      <script type="application/json" class="exp-json">{"gex": [{"strike": 145.0, "call_gex": 0.0, "put_gex": -86370.55132500001, "net_gex": -86370.55132500001}, {"strike": 147.0, "call_gex": 0.0, "put_gex": -1789.6600725, "net_gex": -1789.6600725}, {"strike": 149.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 151.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 153.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 155.0, "call_gex": 6484.275625000001, "put_gex": -252886.74937500004, "net_gex": -246402.47375000003}, {"strike": 157.0, "call_gex": 0.0, "put_gex": -7.028954777500001, "net_gex": -7.028954777500001}, {"strike": 159.0, "call_gex": 1116.592262625, "put_gex": -7443.948417500001, "net_gex": -6327.356154875}, {"strike": 161.0, "call_gex": 7703.319442500001, "put_gex": -154066.38885000002, "net_gex": -146363.0694075}, {"strike": 163.0, "call_gex": 62249046.00000001, "put_gex": -62249046.00000001, "net_gex": 0.0}, {"strike": 165.0, "call_gex": 84451205.74000001, "put_gex": -84451205.74000001, "net_gex": 0.0}, {"strike": 167.0, "call_gex": 59551587.34, "put_gex": -59551587.34, "net_gex": 0.0}, {"strike": 169.0, "call_gex": 289250.56708000007, "put_gex": -529.1168910000001, "net_gex": 288721.45018900005}, {"strike": 170.0, "call_gex": 620752.6741325001, "put_gex": -6821.457957500001, "net_gex": 613931.2161750001}, {"strike": 171.0, "call_gex": 6536.14983, "put_gex": -13072.29966, "net_gex": -6536.14983}, {"strike": 173.0, "call_gex": 250552.41015000004, "put_gex": 0.0, "net_gex": 250552.41015000004}, {"strike": 175.0, "call_gex": 26715.215575000002, "put_gex": -2676.8646006150007, "net_gex": 24038.350974385}, {"strike": 177.0, "call_gex": 9389.231105000003, "put_gex": 0.0, "net_gex": 9389.231105000003}, {"strike": 179.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 181.0, "call_gex": 3.4496346325000005, "put_gex": -103.489038975, "net_gex": -100.0394043425}, {"strike": 183.0, "call_gex": 488032.52064000006, "put_gex": 0.0, "net_gex": 488032.52064000006}, {"strike": 185.0, "call_gex": 23862.1343, "put_gex": 0.0, "net_gex": 23862.1343}, {"strike": 187.0, "call_gex": 194.52826875000002, "put_gex": 0.0, "net_gex": 194.52826875000002}, {"strike": 189.0, "call_gex": 0.0, "put_gex": -140.06035350000002, "net_gex": -140.06035350000002}, {"strike": 191.0, "call_gex": 36571.314525, "put_gex": 0.0, "net_gex": 36571.314525}, {"strike": 193.0, "call_gex": 0.9596727925000001, "put_gex": -23.9918198125, "net_gex": -23.03214702}, {"strike": 195.0, "call_gex": 1452.47774, "put_gex": 0.0, "net_gex": 1452.47774}, {"strike": 197.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 198.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}], "coverage": {"gamma_coverage": 1.0, "partial_net_gex": 1242686.212667623}, "score_points": 45, "max_points": 70}</script>
+      <script>
+      window.__painInit = window.__painInit || {};
+      window.__painDone = window.__painDone || {};
+      window.__painCharts = window.__painCharts || {};
+      window.__painInit[3] = function() {
+        if (window.__painDone[3]) return;
+        if (!window.Chart) { document.documentElement.classList.add('no-chart'); return; }
+        const MP = [{"strike": 145.0, "call_loss": 0.0, "put_loss": 540825082.0, "total_loss": 540825082.0}, {"strike": 147.0, "call_loss": 0.0, "put_loss": 486696638.0, "total_loss": 486696638.0}, {"strike": 149.0, "call_loss": 0.0, "put_loss": 432569194.0, "total_loss": 432569194.0}, {"strike": 151.0, "call_loss": 0.0, "put_loss": 378441750.0, "total_loss": 378441750.0}, {"strike": 153.0, "call_loss": 0.0, "put_loss": 324314306.0, "total_loss": 324314306.0}, {"strike": 155.0, "call_loss": 0.0, "put_loss": 270186862.0, "total_loss": 270186862.0}, {"strike": 157.0, "call_loss": 2000.0, "put_loss": 216137418.0, "total_loss": 216139418.0}, {"strike": 159.0, "call_loss": 4000.0, "put_loss": 162087976.0, "total_loss": 162091976.0}, {"strike": 161.0, "call_loss": 6300.0, "put_loss": 108040534.0, "total_loss": 108046834.0}, {"strike": 163.0, "call_loss": 10600.0, "put_loss": 54033092.0, "total_loss": 54043692.0}, {"strike": 165.0, "call_loss": 16014900.0, "put_loss": 16025650.0, "total_loss": 32040550.0}, {"strike": 167.0, "call_loss": 54019200.0, "put_loss": 18208.0, "total_loss": 54037408.0}, {"strike": 169.0, "call_loss": 108023500.0, "put_loss": 10766.0, "total_loss": 108034266.0}, {"strike": 170.0, "call_loss": 135066650.0, "put_loss": 7120.0, "total_loss": 135073770.0}, {"strike": 171.0, "call_loss": 162200800.0, "put_loss": 4474.0, "total_loss": 162205274.0}, {"strike": 173.0, "call_loss": 216471100.0, "put_loss": 3182.0, "total_loss": 216474282.0}, {"strike": 175.0, "call_loss": 270825400.0, "put_loss": 1890.0, "total_loss": 270827290.0}, {"strike": 177.0, "call_loss": 325189700.0, "put_loss": 1600.0, "total_loss": 325191300.0}, {"strike": 179.0, "call_loss": 379558000.0, "put_loss": 1310.0, "total_loss": 379559310.0}, {"strike": 181.0, "call_loss": 433926300.0, "put_loss": 1020.0, "total_loss": 433927320.0}, {"strike": 183.0, "call_loss": 488294602.0, "put_loss": 790.0, "total_loss": 488295392.0}, {"strike": 185.0, "call_loss": 542998904.0, "put_loss": 560.0, "total_loss": 542999464.0}, {"strike": 187.0, "call_loss": 597723206.0, "put_loss": 330.0, "total_loss": 597723536.0}, {"strike": 189.0, "call_loss": 652447708.0, "put_loss": 100.0, "total_loss": 652447808.0}, {"strike": 191.0, "call_loss": 707172210.0, "put_loss": 50.0, "total_loss": 707172260.0}, {"strike": 193.0, "call_loss": 761956712.0, "put_loss": 0.0, "total_loss": 761956712.0}, {"strike": 195.0, "call_loss": 816741216.0, "put_loss": 0.0, "total_loss": 816741216.0}, {"strike": 197.0, "call_loss": 871529720.0, "put_loss": 0.0, "total_loss": 871529720.0}, {"strike": 198.0, "call_loss": 898923972.0, "put_loss": 0.0, "total_loss": 898923972.0}];
+        const GEX = [{"strike": 145.0, "call_gex": 0.0, "put_gex": -86370.55132500001, "net_gex": -86370.55132500001}, {"strike": 147.0, "call_gex": 0.0, "put_gex": -1789.6600725, "net_gex": -1789.6600725}, {"strike": 149.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 151.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 153.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 155.0, "call_gex": 6484.275625000001, "put_gex": -252886.74937500004, "net_gex": -246402.47375000003}, {"strike": 157.0, "call_gex": 0.0, "put_gex": -7.028954777500001, "net_gex": -7.028954777500001}, {"strike": 159.0, "call_gex": 1116.592262625, "put_gex": -7443.948417500001, "net_gex": -6327.356154875}, {"strike": 161.0, "call_gex": 7703.319442500001, "put_gex": -154066.38885000002, "net_gex": -146363.0694075}, {"strike": 163.0, "call_gex": 62249046.00000001, "put_gex": -62249046.00000001, "net_gex": 0.0}, {"strike": 165.0, "call_gex": 84451205.74000001, "put_gex": -84451205.74000001, "net_gex": 0.0}, {"strike": 167.0, "call_gex": 59551587.34, "put_gex": -59551587.34, "net_gex": 0.0}, {"strike": 169.0, "call_gex": 289250.56708000007, "put_gex": -529.1168910000001, "net_gex": 288721.45018900005}, {"strike": 170.0, "call_gex": 620752.6741325001, "put_gex": -6821.457957500001, "net_gex": 613931.2161750001}, {"strike": 171.0, "call_gex": 6536.14983, "put_gex": -13072.29966, "net_gex": -6536.14983}, {"strike": 173.0, "call_gex": 250552.41015000004, "put_gex": 0.0, "net_gex": 250552.41015000004}, {"strike": 175.0, "call_gex": 26715.215575000002, "put_gex": -2676.8646006150007, "net_gex": 24038.350974385}, {"strike": 177.0, "call_gex": 9389.231105000003, "put_gex": 0.0, "net_gex": 9389.231105000003}, {"strike": 179.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 181.0, "call_gex": 3.4496346325000005, "put_gex": -103.489038975, "net_gex": -100.0394043425}, {"strike": 183.0, "call_gex": 488032.52064000006, "put_gex": 0.0, "net_gex": 488032.52064000006}, {"strike": 185.0, "call_gex": 23862.1343, "put_gex": 0.0, "net_gex": 23862.1343}, {"strike": 187.0, "call_gex": 194.52826875000002, "put_gex": 0.0, "net_gex": 194.52826875000002}, {"strike": 189.0, "call_gex": 0.0, "put_gex": -140.06035350000002, "net_gex": -140.06035350000002}, {"strike": 191.0, "call_gex": 36571.314525, "put_gex": 0.0, "net_gex": 36571.314525}, {"strike": 193.0, "call_gex": 0.9596727925000001, "put_gex": -23.9918198125, "net_gex": -23.03214702}, {"strike": 195.0, "call_gex": 1452.47774, "put_gex": 0.0, "net_gex": 1452.47774}, {"strike": 197.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}, {"strike": 198.0, "call_gex": 0.0, "put_gex": 0.0, "net_gex": 0.0}];
+        const MP_S = 165.0;
+        const SPOT = 161.05;
+        const VC = '#6B9E1D';
+
+        const mpChart = new Chart(document.getElementById('mp_3'), {
+          type: 'line',
+          data: {
+            labels: MP.map(d => d.strike),
+            datasets: [
+              { label:'Total', data: MP.map(d => d.total_loss), borderColor: VC,
+                 backgroundColor: VC + '18', borderWidth: 1.8, fill: true, tension: 0.3,
+                 pointRadius: 0, pointHoverRadius: 3 },
+              { label:'Call', data: MP.map(d => d.call_loss), borderColor: '#1D9E75',
+                 borderWidth: 1, borderDash:[3,2], fill: false, tension: 0.3, pointRadius: 0 },
+              { label:'Put', data: MP.map(d => d.put_loss), borderColor: '#C9403B',
+                 borderWidth: 1, borderDash:[3,2], fill: false, tension: 0.3, pointRadius: 0 },
+            ]
+          },
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            plugins: { legend: { display: true, position: 'top',
+                         labels: { boxWidth: 8, padding: 8, font: { size: 9 } } } },
+            scales: {
+              x: { ticks: { maxTicksLimit: 6, font: { size: 9, family: 'var(--mono)' } },
+                    grid: { display: false } },
+              y: { ticks: { callback: v => (v/1e6).toFixed(1)+'M',
+                             font: { size: 9, family: 'var(--mono)' } },
+                    grid: { color: 'rgba(128,128,128,0.12)' } }
+            }
+          },
+          plugins: [{
+            afterDraw(chart) {
+              const xS = chart.scales.x, yS = chart.scales.y, ctx = chart.ctx;
+              [{ val: MP_S, color: VC, lbl: 'MP' },
+               { val: SPOT, color: '#3B7DD8', lbl: 'SPOT' }].forEach(m => {
+                const i = MP.findIndex(d => d.strike >= m.val);
+                if (i < 0) return;
+                const x = xS.getPixelForValue(i);
+                ctx.save(); ctx.strokeStyle = m.color; ctx.lineWidth = 1;
+                ctx.setLineDash([3,2]); ctx.beginPath();
+                ctx.moveTo(x, yS.top); ctx.lineTo(x, yS.bottom); ctx.stroke();
+                ctx.fillStyle = m.color; ctx.font = "600 8px 'JetBrains Mono'";
+                ctx.textAlign = 'center'; ctx.fillText(m.lbl, x, yS.top - 3);
+                ctx.restore();
+              });
+            }
+          }]
+        });
+
+        const gexColors = GEX.map(d => d.net_gex >= 0 ? 'rgba(29,158,117,0.7)' : 'rgba(201,64,59,0.7)');
+        const gexChart = new Chart(document.getElementById('gex_3'), {
+          type: 'bar',
+          data: {
+            labels: GEX.map(d => d.strike),
+            datasets: [{ label:'Net GEX', data: GEX.map(d => d.net_gex),
+                          backgroundColor: gexColors, borderRadius: 2, barPercentage: 0.85 }]
+          },
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: {
+              x: { ticks: { maxTicksLimit: 6, font: { size: 9, family: 'var(--mono)' } },
+                    grid: { display: false } },
+              y: { ticks: { callback: v => {
+                       const a = Math.abs(v);
+                       if (a>=1e6) return (v/1e6).toFixed(0)+'M';
+                       if (a>=1e3) return (v/1e3).toFixed(0)+'k';
+                       return Math.round(v);
+                     }, font: { size: 9, family: 'var(--mono)' } },
+                    grid: { color: 'rgba(128,128,128,0.12)' } }
+            }
+          }
+        });
+        window.__painCharts[3] = { mp: mpChart, gex: gexChart };
+        window.__painDone[3] = true;
+      };
+      </script>
+    </div>
+
+    <div class="exp-card exp-panel" id="exp4" data-exp-panel="4">
+      <div class="exp-header">
+        <div>
+          <h2>15 Jan — Mensal</h2>
+          <span class="exp-type-badge monthly">Mensal</span>
+          <span class="dte-badge">30 DTE</span>
+          <span class="dte-badge">15/01/2027</span>
+        </div>
+        <div class="exp-score" style="--sc-color:#6B9E1D">
+          <div class="score-pts"><strong>41/70</strong><span>pontos</span></div>
+          <span class="verdict-label">Sinais moderados · heurística</span>
+        </div>
+      </div>
+
+      <div class="key-metrics">
+        <div class="km"><span class="km-l">Preço de menor desembolso</span><span class="km-v">R$ 169</span><span class="km-s">Max Pain do vencimento</span></div>
+        <div class="km"><span class="km-l">Spot</span><span class="km-v">R$ 161.05</span></div>
+        <div class="km"><span class="km-l">Distância</span><span class="km-v" style="color:#6B9E1D">+4.94%</span><span class="km-s">para cima do spot</span></div>
+        <div class="km"><span class="km-l">Prazo</span><span class="km-v">30 DTE</span><span class="km-s">vence em 15/01/2027</span></div>
+        <div class="km"><span class="km-l">PCR (OI)</span><span class="km-v">0.91</span></div>
+        <div class="km"><span class="km-l">GEX líquido</span><span class="km-v">15.6M</span></div>
+      </div>
+
+      <div class="criteria-box">
+        <h3>Critérios descritivos — 41/70 pontos (não é probabilidade)</h3>
+        
+        <div class="cr">
+          <span class="cr-name">Distância spot → max pain</span>
+          <span class="cr-det">4.94%</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:20.0%;background:#C9403B"></div></div>
+          <span class="cr-sc" style="color:#C9403B">2/10 pts</span>
+        </div>
+        <div class="cr">
+          <span class="cr-name">Dias até expiração (DTE)</span>
+          <span class="cr-det">30 DTE</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:20.0%;background:#C9403B"></div></div>
+          <span class="cr-sc" style="color:#C9403B">2/10 pts</span>
+        </div>
+        <div class="cr">
+          <span class="cr-name">Curvatura do vale</span>
+          <span class="cr-det">3.1%</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:40.0%;background:#D4870E"></div></div>
+          <span class="cr-sc" style="color:#D4870E">4/10 pts</span>
+        </div>
+        <div class="cr">
+          <span class="cr-name">Regime de GEX</span>
+          <span class="cr-det">Positivo — estabilização</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:100.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">10/10 pts</span>
+        </div>
+        <div class="cr">
+          <span class="cr-name">Concentração de OI no max pain</span>
+          <span class="cr-det">18.9%</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:60.0%;background:#D4870E"></div></div>
+          <span class="cr-sc" style="color:#D4870E">6/10 pts</span>
+        </div>
+        <div class="cr">
+          <span class="cr-name">Put/Call Ratio (OI)</span>
+          <span class="cr-det">0.91</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:80.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">8/10 pts</span>
+        </div>
+        <div class="cr">
+          <span class="cr-name">Atividade de volume vs OI</span>
+          <span class="cr-det">171.26%</span>
+          <div class="bar-track" aria-hidden="true"><div class="bar-fill" style="width:90.0%;background:#1D9E75"></div></div>
+          <span class="cr-sc" style="color:#1D9E75">9/10 pts</span>
+        </div>
+      </div>
+
+      <div class="charts-row">
+        <div class="mini-chart">
+          <h4>Curva de desembolso no vencimento</h4>
+          <canvas id="mp_4" aria-label="Curva de perda total por strike no vencimento 15 Jan — Mensal"></canvas>
+          <div class="chart-fallback">Mínimo de perda total em R$ 169 (desembolso agregado na curva: 163.0M).</div>
+        </div>
+        <div class="mini-chart">
+          <h4>GEX líquido por strike</h4>
+          <canvas id="gex_4" aria-label="GEX líquido por strike no vencimento 15 Jan — Mensal"></canvas>
+          <div class="chart-fallback">Maior exposição líquida em R$ 170: 6.2M; GEX líquido do vencimento: 15.6M.</div>
+        </div>
+      </div>
+
+      <script type="application/json" class="exp-json">{"gex": [{"strike": 141.0, "call_gex": 139593.485655, "put_gex": -627159.1384500001, "net_gex": -487565.6527950001}, {"strike": 142.0, "call_gex": 187291.8171525, "put_gex": -491923.086015, "net_gex": -304631.2688625}, {"strike": 143.0, "call_gex": 322035.06464000006, "put_gex": -568593.1610050001, "net_gex": -246558.09636500006}, {"strike": 144.0, "call_gex": 249774.29707500004, "put_gex": -566155.07337, "net_gex": -316380.776295}, {"strike": 145.0, "call_gex": 719209.9152225001, "put_gex": -2455024.5629325006, "net_gex": -1735814.6477100006}, {"strike": 146.0, "call_gex": 272235.82784000004, "put_gex": -1507256.9004800003, "net_gex": -1235021.0726400004}, {"strike": 147.0, "call_gex": 227131.2065925, "put_gex": -883288.0256375001, "net_gex": -656156.8190450001}, {"strike": 148.0, "call_gex": 447415.01812500006, "put_gex": -817018.7287500001, "net_gex": -369603.71062500007}, {"strike": 149.0, "call_gex": 396707.98273750005, "put_gex": -1520017.95491, "net_gex": -1123309.9721725}, {"strike": 150.0, "call_gex": 3381575.6755400007, "put_gex": -4461181.630000001, "net_gex": -1079605.9544600002}, {"strike": 151.0, "call_gex": 579071.750415, "put_gex": -1889102.9234850004, "net_gex": -1310031.1730700005}, {"strike": 152.0, "call_gex": 1686975.0837025002, "put_gex": -1872191.9326550004, "net_gex": -185216.84895250015}, {"strike": 153.0, "call_gex": 1411082.1244100002, "put_gex": -2348293.386145, "net_gex": -937211.2617349997}, {"strike": 154.0, "call_gex": 1447445.942115, "put_gex": -2635235.5511025004, "net_gex": -1187789.6089875004}, {"strike": 155.0, "call_gex": 2689003.1645850004, "put_gex": -4497026.705655001, "net_gex": -1808023.5410700007}, {"strike": 156.0, "call_gex": 2278833.8256500005, "put_gex": -3292974.5334000005, "net_gex": -1014140.7077500001}, {"strike": 157.0, "call_gex": 1069594.2328950001, "put_gex": -4862350.794367501, "net_gex": -3792756.5614725007}, {"strike": 158.0, "call_gex": 1386597.4996500001, "put_gex": -6302715.907500001, "net_gex": -4916118.407850001}, {"strike": 159.0, "call_gex": 997022.2201000002, "put_gex": -4605599.41672, "net_gex": -3608577.19662}, {"strike": 160.0, "call_gex": 6109302.934157501, "put_gex": -6562086.932500001, "net_gex": -452783.99834250007}, {"strike": 161.0, "call_gex": 2881715.8361600004, "put_gex": -2775477.4643200007, "net_gex": 106238.37183999969}, {"strike": 162.0, "call_gex": 4824767.932845, "put_gex": -4349652.08925, "net_gex": 475115.843595}, {"strike": 163.0, "call_gex": 3835812.1516225003, "put_gex": -5199507.189765001, "net_gex": -1363695.0381425004}, {"strike": 164.0, "call_gex": 4010472.5998575003, "put_gex": -5421191.6048325, "net_gex": -1410719.004975}, {"strike": 165.0, "call_gex": 6691772.445000001, "put_gex": -5801766.709815, "net_gex": 890005.735185001}, {"strike": 166.0, "call_gex": 4229615.1788800005, "put_gex": -3153951.6640000003, "net_gex": 1075663.5148800001}, {"strike": 167.0, "call_gex": 6266793.020537501, "put_gex": -1962063.9928175001, "net_gex": 4304729.027720001}, {"strike": 168.0, "call_gex": 4126878.3158775, "put_gex": -4733962.136992501, "net_gex": -607083.8211150011}, {"strike": 169.0, "call_gex": 5986023.885975, "put_gex": -2522772.2746625002, "net_gex": 3463251.6113125}, {"strike": 170.0, "call_gex": 18596902.492500003, "put_gex": -12397934.995000001, "net_gex": 6198967.497500002}, {"strike": 171.0, "call_gex": 6043344.8825, "put_gex": -4417685.1091075, "net_gex": 1625659.7733925004}, {"strike": 172.0, "call_gex": 5861785.165000001, "put_gex": -3341217.5440500006, "net_gex": 2520567.6209500004}, {"strike": 173.0, "call_gex": 5654288.345000001, "put_gex": -2900649.920985, "net_gex": 2753638.4240150005}, {"strike": 174.0, "call_gex": 4983814.245375001, "put_gex": -2723395.7625, "net_gex": 2260418.4828750007}, {"strike": 175.0, "call_gex": 26196473.525000002, "put_gex": -20957178.820000004, "net_gex": 5239294.704999998}, {"strike": 176.0, "call_gex": 4640432.945377501, "put_gex": -2142508.4149100003, "net_gex": 2497924.5304675004}, {"strike": 177.0, "call_gex": 4772426.86, "put_gex": -2825276.7011200003, "net_gex": 1947150.15888}, {"strike": 178.0, "call_gex": 4121405.587250001, "put_gex": -2101553.7300625006, "net_gex": 2019851.8571875002}, {"strike": 179.0, "call_gex": 3509030.5972250006, "put_gex": -572639.3489950001, "net_gex": 2936391.2482300005}, {"strike": 180.0, "call_gex": 8144250.185, "put_gex": -4072125.0925, "net_gex": 4072125.0925}, {"strike": 181.0, "call_gex": 2065215.8494600004, "put_gex": -690964.4106000001, "net_gex": 1374251.4388600003}], "coverage": {"gamma_coverage": 1.0, "partial_net_gex": 15612449.793337498}, "score_points": 41, "max_points": 70}</script>
+      <script>
+      window.__painInit = window.__painInit || {};
+      window.__painDone = window.__painDone || {};
+      window.__painCharts = window.__painCharts || {};
+      window.__painInit[4] = function() {
+        if (window.__painDone[4]) return;
+        if (!window.Chart) { document.documentElement.classList.add('no-chart'); return; }
+        const MP = [{"strike": 141.0, "call_loss": 0.0, "put_loss": 622201000.0, "total_loss": 622201000.0}, {"strike": 142.0, "call_loss": 69000.0, "put_loss": 595406000.0, "total_loss": 595475000.0}, {"strike": 143.0, "call_loss": 221000.0, "put_loss": 568829000.0, "total_loss": 569050000.0}, {"strike": 144.0, "call_loss": 501000.0, "put_loss": 542478000.0, "total_loss": 542979000.0}, {"strike": 145.0, "call_loss": 871000.0, "put_loss": 516331000.0, "total_loss": 517202000.0}, {"strike": 146.0, "call_loss": 1478000.0, "put_loss": 490993000.0, "total_loss": 492471000.0}, {"strike": 147.0, "call_loss": 2167000.0, "put_loss": 466109000.0, "total_loss": 468276000.0}, {"strike": 148.0, "call_loss": 2919000.0, "put_loss": 441470000.0, "total_loss": 444389000.0}, {"strike": 149.0, "call_loss": 3786000.0, "put_loss": 417041000.0, "total_loss": 420827000.0}, {"strike": 150.0, "call_loss": 4748000.0, "put_loss": 392976000.0, "total_loss": 397724000.0}, {"strike": 151.0, "call_loss": 6468000.0, "put_loss": 369911000.0, "total_loss": 376379000.0}, {"strike": 152.0, "call_loss": 8310000.0, "put_loss": 347244000.0, "total_loss": 355554000.0}, {"strike": 153.0, "call_loss": 10489000.0, "put_loss": 324951000.0, "total_loss": 335440000.0}, {"strike": 154.0, "call_loss": 12936000.0, "put_loss": 303104000.0, "total_loss": 316040000.0}, {"strike": 155.0, "call_loss": 15645000.0, "put_loss": 281734000.0, "total_loss": 297379000.0}, {"strike": 156.0, "call_loss": 18821000.0, "put_loss": 261145000.0, "total_loss": 279966000.0}, {"strike": 157.0, "call_loss": 22379000.0, "put_loss": 241108000.0, "total_loss": 263487000.0}, {"strike": 158.0, "call_loss": 26111000.0, "put_loss": 221862000.0, "total_loss": 247973000.0}, {"strike": 159.0, "call_loss": 30063000.0, "put_loss": 203616000.0, "total_loss": 233679000.0}, {"strike": 160.0, "call_loss": 34170000.0, "put_loss": 186086000.0, "total_loss": 220256000.0}, {"strike": 161.0, "call_loss": 39208000.0, "put_loss": 169556000.0, "total_loss": 208764000.0}, {"strike": 162.0, "call_loss": 44680000.0, "put_loss": 153444000.0, "total_loss": 198124000.0}, {"strike": 163.0, "call_loss": 50873000.0, "put_loss": 137982000.0, "total_loss": 188855000.0}, {"strike": 164.0, "call_loss": 57637000.0, "put_loss": 123294000.0, "total_loss": 180931000.0}, {"strike": 165.0, "call_loss": 64998000.0, "put_loss": 109413000.0, "total_loss": 174411000.0}, {"strike": 166.0, "call_loss": 73359000.0, "put_loss": 96399000.0, "total_loss": 169758000.0}, {"strike": 167.0, "call_loss": 82357000.0, "put_loss": 83860000.0, "total_loss": 166217000.0}, {"strike": 168.0, "call_loss": 92310000.0, "put_loss": 71620000.0, "total_loss": 163930000.0}, {"strike": 169.0, "call_loss": 102902000.0, "put_loss": 60113000.0, "total_loss": 163015000.0}, {"strike": 170.0, "call_loss": 114436000.0, "put_loss": 49003000.0, "total_loss": 163439000.0}, {"strike": 171.0, "call_loss": 128970000.0, "put_loss": 39893000.0, "total_loss": 168863000.0}, {"strike": 172.0, "call_loss": 144504000.0, "put_loss": 31514000.0, "total_loss": 176018000.0}, {"strike": 173.0, "call_loss": 161038000.0, "put_loss": 23705000.0, "total_loss": 184743000.0}, {"strike": 174.0, "call_loss": 178572000.0, "put_loss": 16409000.0, "total_loss": 194981000.0}, {"strike": 175.0, "call_loss": 197021000.0, "put_loss": 9613000.0, "total_loss": 206634000.0}, {"strike": 176.0, "call_loss": 220470000.0, "put_loss": 6817000.0, "total_loss": 227287000.0}, {"strike": 177.0, "call_loss": 244846000.0, "put_loss": 4449000.0, "total_loss": 249295000.0}, {"strike": 178.0, "call_loss": 270222000.0, "put_loss": 2673000.0, "total_loss": 272895000.0}, {"strike": 179.0, "call_loss": 296506000.0, "put_loss": 1360000.0, "total_loss": 297866000.0}, {"strike": 180.0, "call_loss": 323605000.0, "put_loss": 180000.0, "total_loss": 323785000.0}, {"strike": 181.0, "call_loss": 352704000.0, "put_loss": 0.0, "total_loss": 352704000.0}];
+        const GEX = [{"strike": 141.0, "call_gex": 139593.485655, "put_gex": -627159.1384500001, "net_gex": -487565.6527950001}, {"strike": 142.0, "call_gex": 187291.8171525, "put_gex": -491923.086015, "net_gex": -304631.2688625}, {"strike": 143.0, "call_gex": 322035.06464000006, "put_gex": -568593.1610050001, "net_gex": -246558.09636500006}, {"strike": 144.0, "call_gex": 249774.29707500004, "put_gex": -566155.07337, "net_gex": -316380.776295}, {"strike": 145.0, "call_gex": 719209.9152225001, "put_gex": -2455024.5629325006, "net_gex": -1735814.6477100006}, {"strike": 146.0, "call_gex": 272235.82784000004, "put_gex": -1507256.9004800003, "net_gex": -1235021.0726400004}, {"strike": 147.0, "call_gex": 227131.2065925, "put_gex": -883288.0256375001, "net_gex": -656156.8190450001}, {"strike": 148.0, "call_gex": 447415.01812500006, "put_gex": -817018.7287500001, "net_gex": -369603.71062500007}, {"strike": 149.0, "call_gex": 396707.98273750005, "put_gex": -1520017.95491, "net_gex": -1123309.9721725}, {"strike": 150.0, "call_gex": 3381575.6755400007, "put_gex": -4461181.630000001, "net_gex": -1079605.9544600002}, {"strike": 151.0, "call_gex": 579071.750415, "put_gex": -1889102.9234850004, "net_gex": -1310031.1730700005}, {"strike": 152.0, "call_gex": 1686975.0837025002, "put_gex": -1872191.9326550004, "net_gex": -185216.84895250015}, {"strike": 153.0, "call_gex": 1411082.1244100002, "put_gex": -2348293.386145, "net_gex": -937211.2617349997}, {"strike": 154.0, "call_gex": 1447445.942115, "put_gex": -2635235.5511025004, "net_gex": -1187789.6089875004}, {"strike": 155.0, "call_gex": 2689003.1645850004, "put_gex": -4497026.705655001, "net_gex": -1808023.5410700007}, {"strike": 156.0, "call_gex": 2278833.8256500005, "put_gex": -3292974.5334000005, "net_gex": -1014140.7077500001}, {"strike": 157.0, "call_gex": 1069594.2328950001, "put_gex": -4862350.794367501, "net_gex": -3792756.5614725007}, {"strike": 158.0, "call_gex": 1386597.4996500001, "put_gex": -6302715.907500001, "net_gex": -4916118.407850001}, {"strike": 159.0, "call_gex": 997022.2201000002, "put_gex": -4605599.41672, "net_gex": -3608577.19662}, {"strike": 160.0, "call_gex": 6109302.934157501, "put_gex": -6562086.932500001, "net_gex": -452783.99834250007}, {"strike": 161.0, "call_gex": 2881715.8361600004, "put_gex": -2775477.4643200007, "net_gex": 106238.37183999969}, {"strike": 162.0, "call_gex": 4824767.932845, "put_gex": -4349652.08925, "net_gex": 475115.843595}, {"strike": 163.0, "call_gex": 3835812.1516225003, "put_gex": -5199507.189765001, "net_gex": -1363695.0381425004}, {"strike": 164.0, "call_gex": 4010472.5998575003, "put_gex": -5421191.6048325, "net_gex": -1410719.004975}, {"strike": 165.0, "call_gex": 6691772.445000001, "put_gex": -5801766.709815, "net_gex": 890005.735185001}, {"strike": 166.0, "call_gex": 4229615.1788800005, "put_gex": -3153951.6640000003, "net_gex": 1075663.5148800001}, {"strike": 167.0, "call_gex": 6266793.020537501, "put_gex": -1962063.9928175001, "net_gex": 4304729.027720001}, {"strike": 168.0, "call_gex": 4126878.3158775, "put_gex": -4733962.136992501, "net_gex": -607083.8211150011}, {"strike": 169.0, "call_gex": 5986023.885975, "put_gex": -2522772.2746625002, "net_gex": 3463251.6113125}, {"strike": 170.0, "call_gex": 18596902.492500003, "put_gex": -12397934.995000001, "net_gex": 6198967.497500002}, {"strike": 171.0, "call_gex": 6043344.8825, "put_gex": -4417685.1091075, "net_gex": 1625659.7733925004}, {"strike": 172.0, "call_gex": 5861785.165000001, "put_gex": -3341217.5440500006, "net_gex": 2520567.6209500004}, {"strike": 173.0, "call_gex": 5654288.345000001, "put_gex": -2900649.920985, "net_gex": 2753638.4240150005}, {"strike": 174.0, "call_gex": 4983814.245375001, "put_gex": -2723395.7625, "net_gex": 2260418.4828750007}, {"strike": 175.0, "call_gex": 26196473.525000002, "put_gex": -20957178.820000004, "net_gex": 5239294.704999998}, {"strike": 176.0, "call_gex": 4640432.945377501, "put_gex": -2142508.4149100003, "net_gex": 2497924.5304675004}, {"strike": 177.0, "call_gex": 4772426.86, "put_gex": -2825276.7011200003, "net_gex": 1947150.15888}, {"strike": 178.0, "call_gex": 4121405.587250001, "put_gex": -2101553.7300625006, "net_gex": 2019851.8571875002}, {"strike": 179.0, "call_gex": 3509030.5972250006, "put_gex": -572639.3489950001, "net_gex": 2936391.2482300005}, {"strike": 180.0, "call_gex": 8144250.185, "put_gex": -4072125.0925, "net_gex": 4072125.0925}, {"strike": 181.0, "call_gex": 2065215.8494600004, "put_gex": -690964.4106000001, "net_gex": 1374251.4388600003}];
+        const MP_S = 169.0;
+        const SPOT = 161.05;
+        const VC = '#6B9E1D';
+
+        const mpChart = new Chart(document.getElementById('mp_4'), {
+          type: 'line',
+          data: {
+            labels: MP.map(d => d.strike),
+            datasets: [
+              { label:'Total', data: MP.map(d => d.total_loss), borderColor: VC,
+                 backgroundColor: VC + '18', borderWidth: 1.8, fill: true, tension: 0.3,
+                 pointRadius: 0, pointHoverRadius: 3 },
+              { label:'Call', data: MP.map(d => d.call_loss), borderColor: '#1D9E75',
+                 borderWidth: 1, borderDash:[3,2], fill: false, tension: 0.3, pointRadius: 0 },
+              { label:'Put', data: MP.map(d => d.put_loss), borderColor: '#C9403B',
+                 borderWidth: 1, borderDash:[3,2], fill: false, tension: 0.3, pointRadius: 0 },
+            ]
+          },
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            plugins: { legend: { display: true, position: 'top',
+                         labels: { boxWidth: 8, padding: 8, font: { size: 9 } } } },
+            scales: {
+              x: { ticks: { maxTicksLimit: 6, font: { size: 9, family: 'var(--mono)' } },
+                    grid: { display: false } },
+              y: { ticks: { callback: v => (v/1e6).toFixed(1)+'M',
+                             font: { size: 9, family: 'var(--mono)' } },
+                    grid: { color: 'rgba(128,128,128,0.12)' } }
+            }
+          },
+          plugins: [{
+            afterDraw(chart) {
+              const xS = chart.scales.x, yS = chart.scales.y, ctx = chart.ctx;
+              [{ val: MP_S, color: VC, lbl: 'MP' },
+               { val: SPOT, color: '#3B7DD8', lbl: 'SPOT' }].forEach(m => {
+                const i = MP.findIndex(d => d.strike >= m.val);
+                if (i < 0) return;
+                const x = xS.getPixelForValue(i);
+                ctx.save(); ctx.strokeStyle = m.color; ctx.lineWidth = 1;
+                ctx.setLineDash([3,2]); ctx.beginPath();
+                ctx.moveTo(x, yS.top); ctx.lineTo(x, yS.bottom); ctx.stroke();
+                ctx.fillStyle = m.color; ctx.font = "600 8px 'JetBrains Mono'";
+                ctx.textAlign = 'center'; ctx.fillText(m.lbl, x, yS.top - 3);
+                ctx.restore();
+              });
+            }
+          }]
+        });
+
+        const gexColors = GEX.map(d => d.net_gex >= 0 ? 'rgba(29,158,117,0.7)' : 'rgba(201,64,59,0.7)');
+        const gexChart = new Chart(document.getElementById('gex_4'), {
+          type: 'bar',
+          data: {
+            labels: GEX.map(d => d.strike),
+            datasets: [{ label:'Net GEX', data: GEX.map(d => d.net_gex),
+                          backgroundColor: gexColors, borderRadius: 2, barPercentage: 0.85 }]
+          },
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: {
+              x: { ticks: { maxTicksLimit: 6, font: { size: 9, family: 'var(--mono)' } },
+                    grid: { display: false } },
+              y: { ticks: { callback: v => {
+                       const a = Math.abs(v);
+                       if (a>=1e6) return (v/1e6).toFixed(0)+'M';
+                       if (a>=1e3) return (v/1e3).toFixed(0)+'k';
+                       return Math.round(v);
+                     }, font: { size: 9, family: 'var(--mono)' } },
+                    grid: { color: 'rgba(128,128,128,0.12)' } }
+            }
+          }
+        });
+        window.__painCharts[4] = { mp: mpChart, gex: gexChart };
+        window.__painDone[4] = true;
+      };
       </script>
     </div>
 
   <div class="footer">
-    BOVA11 Max Pain Relevance Indicator — Análise quantitativa de opções B3<br>
-    Não constitui recomendação de investimento.
+    BOVA11 Max Pain Relevance Indicator — Análise descritiva de opções B3<br>
+    Pontuação heurística em pontos; não é probabilidade nem constitui recomendação de investimento.
   </div>
 </div>
 
 <script>
-// Summary chips
-const SUM = [{"label": "18 Dez \u2014 Mensal", "mp": 170.0, "spot": 161.05, "dist": -5.56, "dte": 2, "score": 56, "verdict": "Atra\u00e7\u00e3o moderada", "color": "#6B9E1D", "direction": "para cima"}, {"label": "23 Dez \u2014 W4", "mp": 165.0, "spot": 161.05, "dist": -2.45, "dte": 7, "score": 57, "verdict": "Atra\u00e7\u00e3o moderada", "color": "#6B9E1D", "direction": "para cima"}, {"label": "30 Dez \u2014 W5", "mp": 165.0, "spot": 161.05, "dist": -2.45, "dte": 14, "score": 73, "verdict": "Atra\u00e7\u00e3o moderada", "color": "#6B9E1D", "direction": "para cima"}];
-const strip = document.getElementById('summaryStrip');
-SUM.forEach((s,i) => {
-  const chip = document.createElement('a');
-  chip.href = '#';
-  chip.className = 'sum-chip';
-  chip.onclick = e => {
-    e.preventDefault();
-    document.querySelectorAll('.exp-card')[i].scrollIntoView({ behavior:'smooth', block:'start' });
-  };
-  chip.innerHTML = `
-    <div class="sc-label">${s.label}</div>
-    <div class="sc-row">
-      <span class="sc-score" style="color:${s.color}">${s.score}%</span>
-      <span class="sc-verdict" style="color:${s.color}">${s.verdict}</span>
-    </div>
-    <div class="sc-mp">MP ${s.mp == null ? 'N/A' : 'R$' + s.mp} · ${s.dte} DTE · ${s.direction}</div>`;
-  strip.appendChild(chip);
-});
+(function() {
+  const tabs = Array.from(document.querySelectorAll('[data-exp-tab]'));
+  const panels = Array.from(document.querySelectorAll('[data-exp-panel]'));
+  let active = 0;
 
-// Chart.js defaults
-Chart.defaults.color = 'var(--t3)';
-Chart.defaults.borderColor = 'var(--border)';
-Chart.defaults.font.family = "'Instrument Sans', sans-serif";
-Chart.defaults.font.size = 10;
+  function activate(idx, focusTab) {
+    if (!panels.length) return;
+    idx = Math.max(0, Math.min(panels.length - 1, idx));
+    active = idx;
+    panels.forEach((panel, i) => {
+      const on = i === idx;
+      panel.hidden = !on;
+      panel.classList.toggle('is-active', on);
+    });
+    tabs.forEach((tab, i) => {
+      const on = i === idx;
+      tab.classList.toggle('is-active', on);
+      tab.setAttribute('aria-selected', on ? 'true' : 'false');
+      tab.tabIndex = on ? 0 : -1;
+      if (on && focusTab) tab.focus();
+    });
+    if (window.__painInit && window.__painInit[idx]) window.__painInit[idx]();
+    if (!window.Chart) document.documentElement.classList.add('no-chart');
+    window.requestAnimationFrame(() => {
+      const charts = (window.__painCharts || {})[idx];
+      if (charts) Object.values(charts).forEach(chart => { try { chart.resize(); } catch (e) {} });
+    });
+  }
+
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => activate(i, false));
+    tab.addEventListener('keydown', ev => {
+      if (ev.key === 'ArrowRight') { ev.preventDefault(); activate((i + 1) % tabs.length, true); }
+      else if (ev.key === 'ArrowLeft') { ev.preventDefault(); activate((i - 1 + tabs.length) % tabs.length, true); }
+      else if (ev.key === 'Home') { ev.preventDefault(); activate(0, true); }
+      else if (ev.key === 'End') { ev.preventDefault(); activate(tabs.length - 1, true); }
+    });
+  });
+
+  if (!window.Chart) document.documentElement.classList.add('no-chart');
+  activate(0, false);
+})();
 </script>
 </body>
 </html>

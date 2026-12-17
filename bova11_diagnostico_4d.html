@@ -1,10 +1,10 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
-<head>
+<head><meta name="bova11-ref-date" content="2026-12-16">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>BOVA11 Diagnóstico 4D — 2026-12-16</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<title>BOVA11 Diagnóstico 4D — 16/12/2026</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js" onerror="window.__chartFailed = true"></script>
 <script src="shared.js"></script>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
@@ -25,177 +25,211 @@
   }
 
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { -webkit-text-size-adjust: 100%; }
   body {
     font-family: var(--font);
     background: var(--bg);
     color: var(--t1);
     min-height: 100vh;
-    padding-bottom: 60px;
+    padding-bottom: 40px;
+    max-width: 100%;
+    overflow-x: hidden;
   }
+  canvas, img, svg { max-width: 100%; }
 
-  /* ── Header ── */
   .page-header {
     background: var(--bg2);
     border-bottom: 1px solid var(--border2);
-    padding: 18px 32px;
+    padding: 14px clamp(12px, 3vw, 32px);
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 12px;
+    gap: 10px;
     position: sticky;
     top: 0;
     z-index: 100;
+    max-width: 100%;
   }
+  .header-left { min-width: 0; flex: 1 1 220px; }
   .header-left h1 {
-    font-size: 1.25rem;
+    font-size: clamp(1.02rem, 2.4vw, 1.25rem);
     font-weight: 700;
     color: var(--t1);
     letter-spacing: -0.02em;
+    overflow-wrap: anywhere;
   }
   .header-left .subtitle {
-    font-size: 0.8rem;
+    font-size: 0.78rem;
     color: var(--t3);
     font-family: var(--mono);
     margin-top: 2px;
+    overflow-wrap: anywhere;
   }
   .theme-btn {
     background: var(--bg3);
     border: 1px solid var(--border2);
     border-radius: 8px;
-    padding: 7px 14px;
+    padding: 8px 12px;
+    min-width: 44px;
+    min-height: 44px;
     font-size: 0.82rem;
     color: var(--t2);
     cursor: pointer;
     font-family: var(--font);
     transition: all 0.2s;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
   }
   .theme-btn:hover { color: var(--t1); border-color: var(--blue); }
+  .theme-btn:focus-visible, summary:focus-visible, .table-scroll:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
 
-  /* ── Container ── */
   .container {
+    width: 100%;
     max-width: 1400px;
     margin: 0 auto;
-    padding: 24px 32px;
+    padding: 18px clamp(12px, 3vw, 32px);
+  }
+  .method-note {
+    font-size: 0.82rem;
+    color: var(--t2);
+    line-height: 1.55;
+    margin-bottom: 16px;
+    padding: 10px 12px;
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
   }
 
-  /* ── Stat strip ── */
   .stats-strip {
     display: grid;
-    grid-template-columns: repeat(6, 1fr);
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 12px;
-    margin-bottom: 24px;
+    margin-bottom: 20px;
   }
-  @media (max-width: 1100px) { .stats-strip { grid-template-columns: repeat(3, 1fr); } }
-  @media (max-width: 600px)  { .stats-strip { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 1100px) { .stats-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 600px)  { .stats-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } }
 
   .stat-card {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 14px 16px;
+    padding: 12px clamp(10px, 1.5vw, 16px);
+    min-width: 0;
   }
   .stat-card .label {
-    font-size: 0.72rem;
-    font-weight: 600;
+    font-size: 0.68rem;
+    font-weight: 700;
     color: var(--t3);
     text-transform: uppercase;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.05em;
     margin-bottom: 6px;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
   }
   .stat-card .value {
-    font-size: 1.3rem;
+    font-size: clamp(0.98rem, 3.2vw, 1.3rem);
     font-weight: 700;
     font-family: var(--mono);
     color: var(--t1);
-    line-height: 1.1;
+    line-height: 1.15;
+    overflow-wrap: anywhere;
   }
   .stat-card .value.green { color: var(--green); }
   .stat-card .value.red   { color: var(--red); }
   .stat-card .value.amber { color: var(--amber); }
   .stat-card .value.blue  { color: var(--blue); }
   .stat-card .sub {
-    font-size: 0.72rem;
+    font-size: 0.68rem;
     color: var(--t3);
-    margin-top: 3px;
+    margin-top: 4px;
     font-family: var(--mono);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
   }
 
-  /* ── Main row ── */
   .main-row {
     display: grid;
-    grid-template-columns: 60fr 40fr;
+    grid-template-columns: minmax(0, 60fr) minmax(0, 40fr);
     gap: 16px;
-    margin-bottom: 20px;
+    margin-bottom: 16px;
   }
-  @media (max-width: 900px) { .main-row { grid-template-columns: 1fr; } }
+  @media (max-width: 900px) { .main-row { grid-template-columns: minmax(0, 1fr); } }
 
-  /* ── Card ── */
-  .card {
+  .card, .coverage-card, .research-detail {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 14px;
-    padding: 22px 24px;
+    padding: 18px clamp(12px, 2vw, 24px);
+    min-width: 0;
   }
   .card-title {
     font-size: 0.72rem;
     font-weight: 700;
     color: var(--t3);
     text-transform: uppercase;
-    letter-spacing: 0.08em;
-    margin-bottom: 16px;
+    letter-spacing: 0.07em;
+    margin-bottom: 12px;
   }
 
-  /* ── Scenario heading ── */
   .scenario-name-large {
-    font-size: 1.7rem;
+    font-size: clamp(1.08rem, 2.6vw, 1.45rem);
     font-weight: 800;
     color: var(--t1);
-    letter-spacing: -0.03em;
-    line-height: 1.1;
+    letter-spacing: -0.02em;
+    line-height: 1.25;
     margin-bottom: 4px;
+    overflow-wrap: anywhere;
   }
   .scenario-num {
-    font-size: 0.8rem;
+    font-size: 0.75rem;
     font-family: var(--mono);
     color: var(--t3);
-    margin-bottom: 20px;
+    margin-bottom: 14px;
+    overflow-wrap: anywhere;
   }
 
-  /* ── Signal 2x2 grid ── */
   .signals-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-    margin-bottom: 20px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
   }
   .signal-block {
     background: var(--bg2);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 10px 14px;
+    padding: 8px 10px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
   }
   .signal-label {
-    font-size: 0.72rem;
+    font-size: 0.7rem;
     font-weight: 700;
     color: var(--t3);
     text-transform: uppercase;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.05em;
   }
 
-  /* ── Badges ── */
   .badge {
     display: inline-block;
-    padding: 4px 12px;
+    padding: 4px 10px;
     border-radius: 20px;
-    font-size: 0.78rem;
+    font-size: 0.74rem;
     font-weight: 700;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.02em;
     font-family: var(--mono);
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
   .badge.green { background: rgba(63,185,80,0.15);  color: var(--green); border: 1px solid rgba(63,185,80,0.3); }
   .badge.red   { background: rgba(248,81,73,0.15);   color: var(--red);   border: 1px solid rgba(248,81,73,0.3); }
@@ -204,238 +238,212 @@
 
   .badge-sm {
     display: inline-block;
-    padding: 2px 8px;
+    padding: 2px 7px;
     border-radius: 12px;
-    font-size: 0.7rem;
+    font-size: 0.68rem;
     font-weight: 700;
     font-family: var(--mono);
+    white-space: nowrap;
   }
   .badge-sm.green { background: rgba(63,185,80,0.15);  color: var(--green); }
   .badge-sm.red   { background: rgba(248,81,73,0.15);   color: var(--red); }
   .badge-sm.amber { background: rgba(210,153,34,0.15);  color: var(--amber); }
   .badge-sm.blue  { background: rgba(88,166,255,0.15);  color: var(--blue); }
 
-  /* ── Interpretation ── */
   .interpretacao {
-    font-size: 0.9rem;
+    font-size: 0.87rem;
     color: var(--t2);
-    line-height: 1.6;
-    margin-bottom: 18px;
-    padding: 12px 14px;
+    line-height: 1.55;
+    margin-bottom: 12px;
+    padding: 10px 12px;
     background: var(--bg2);
     border: 1px solid var(--border);
     border-left: 3px solid var(--blue);
     border-radius: 8px;
+    overflow-wrap: anywhere;
   }
-
-  .force-row {
-    display: flex;
-    gap: 10px;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-  .label-small {
-    font-size: 0.74rem;
+  .caveat {
+    font-size: 0.8rem;
     color: var(--t3);
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-  }
-
-  /* ── Strategies ── */
-  .strategy-section { margin-bottom: 16px; }
-  .strategy-section:last-child { margin-bottom: 0; }
-  .strategy-heading {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 8px;
-  }
-  .strategy-text {
-    font-size: 0.93rem;
-    color: var(--t1);
-    font-weight: 500;
     line-height: 1.5;
+    overflow-wrap: anywhere;
   }
-  .red-text { color: var(--red) !important; }
 
-  /* ── Strike Suggestions ── */
-  .suggestions-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-    margin-bottom: 20px;
-  }
-  @media (max-width: 900px) { .suggestions-grid { grid-template-columns: 1fr; } }
-  .suggest-card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 18px 20px;
-  }
-  .suggest-top {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 10px;
-  }
-  .suggest-name {
-    font-size: 1rem;
+  .method-list { display: grid; gap: 10px; }
+  .method-list div { min-width: 0; }
+  .method-list dt {
+    font-size: 0.72rem;
     font-weight: 700;
     color: var(--t1);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 2px;
   }
-  .suggest-meta {
-    font-size: 0.75rem;
-    color: var(--t3);
-    font-family: var(--mono);
-    margin-top: 3px;
-  }
-  .suggest-model,
-  .suggest-why,
-  .suggest-risk {
-    font-size: 0.84rem;
+  .method-list dd {
+    font-size: 0.8rem;
     color: var(--t2);
-    line-height: 1.55;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
   }
-  .suggest-model {
-    background: var(--bg2);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 10px 12px;
+
+  .coverage-card { margin-bottom: 16px; }
+  .coverage-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 8px;
     margin-bottom: 12px;
   }
-  .suggest-legs {
-    list-style: none;
-    display: grid;
-    gap: 8px;
-    margin-bottom: 14px;
-  }
-  .suggest-legs li {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    padding: 10px 12px;
+  @media (max-width: 800px) { .coverage-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .coverage-item {
     background: var(--bg2);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: 8px;
+    padding: 8px 10px;
+    min-width: 0;
   }
-  .suggest-legs li strong {
-    color: var(--t1);
-    font-size: 0.88rem;
-  }
-  .suggest-legs li span {
+  .coverage-label {
+    font-size: 0.67rem;
     color: var(--t3);
-    font-size: 0.76rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    overflow-wrap: anywhere;
+  }
+  .coverage-value {
     font-family: var(--mono);
-    line-height: 1.5;
-    word-break: break-word;
-  }
-  .suggest-premium {
-    font-size: 0.86rem;
+    font-size: 0.92rem;
     font-weight: 700;
-    padding: 10px 12px;
-    border-radius: 10px;
-    margin-bottom: 10px;
-    border: 1px solid transparent;
+    color: var(--t1);
+    margin-top: 2px;
   }
-  .suggest-premium.credit {
-    color: var(--green);
-    background: rgba(63,185,80,0.10);
-    border-color: rgba(63,185,80,0.18);
+  .coverage-notes {
+    list-style: disc;
+    padding-left: 18px;
+    color: var(--t2);
+    font-size: 0.8rem;
+    line-height: 1.5;
   }
-  .suggest-premium.debit {
-    color: var(--amber);
-    background: rgba(210,153,34,0.10);
-    border-color: rgba(210,153,34,0.18);
-  }
-  .suggest-risk {
-    margin-top: 8px;
-    color: var(--red);
-  }
+  .coverage-notes li { overflow-wrap: anywhere; }
 
-  /* ── Alert card ── */
-  .alert-card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 20px 24px;
-    margin-bottom: 20px;
-  }
-  .alert-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
-    gap: 16px;
-    margin-top: 14px;
-  }
-  @media (max-width: 800px) { .alert-grid { grid-template-columns: 1fr; } }
-  .al-title {
+  .section-title {
     font-size: 0.72rem;
     font-weight: 700;
     color: var(--t3);
     text-transform: uppercase;
-    letter-spacing: 0.06em;
-    margin-bottom: 6px;
-  }
-  .al-text {
-    font-size: 0.87rem;
-    color: var(--t2);
-    line-height: 1.55;
+    letter-spacing: 0.07em;
+    margin-bottom: 10px;
+    margin-top: 20px;
   }
 
-  /* ── Charts 2x2 ── */
   .charts-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 16px;
-    margin-bottom: 24px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 18px;
   }
-  @media (max-width: 800px) { .charts-grid { grid-template-columns: 1fr; } }
+  @media (max-width: 800px) { .charts-grid { grid-template-columns: minmax(0, 1fr); } }
   .chart-card {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 14px;
-    padding: 18px 20px;
+    padding: 14px clamp(12px, 1.5vw, 18px);
+    min-width: 0;
+    overflow: hidden;
   }
   .chart-card .chart-title {
-    font-size: 0.75rem;
+    font-size: 0.72rem;
     font-weight: 700;
     color: var(--t3);
     text-transform: uppercase;
-    letter-spacing: 0.07em;
-    margin-bottom: 14px;
+    letter-spacing: 0.05em;
+    margin-bottom: 10px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
   }
-  .chart-wrap { position: relative; height: 200px; }
-
-  /* ── Matrix table ── */
-  .matrix-card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 20px 24px;
-    overflow-x: auto;
-  }
-  .matrix-card .card-title { margin-bottom: 14px; }
-  table.matrix {
+  .chart-wrap {
+    position: relative;
+    height: 200px;
     width: 100%;
-    border-collapse: collapse;
-    font-size: 0.83rem;
+    min-width: 0;
   }
-  table.matrix th {
-    text-align: left;
-    padding: 8px 10px;
+  .chart-wrap canvas { max-width: 100% !important; }
+  .chart-fallback { display: none; }
+  .no-chart .chart-wrap { display: none; }
+  .no-chart .chart-fallback { display: block; }
+  .fallback-title {
     font-size: 0.7rem;
     font-weight: 700;
     color: var(--t3);
     text-transform: uppercase;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.05em;
+    margin-bottom: 4px;
+  }
+  .chart-fallback p {
+    font-size: 0.8rem;
+    line-height: 1.5;
+    color: var(--t2);
+    overflow-wrap: anywhere;
+  }
+
+  .research-detail { padding: 0; }
+  .research-detail summary {
+    min-height: 44px;
+    padding: 12px 16px;
+    cursor: pointer;
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--t1);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    list-style: none;
+  }
+  .research-detail summary::-webkit-details-marker { display: none; }
+  .research-detail summary::before {
+    content: "▸";
+    color: var(--t3);
+    font-size: 0.8rem;
+  }
+  .research-detail[open] summary::before { content: "▾"; }
+  .research-body {
+    border-top: 1px solid var(--border);
+    padding: 14px 16px 16px;
+    min-width: 0;
+  }
+  .research-note {
+    font-size: 0.8rem;
+    color: var(--t2);
+    line-height: 1.5;
+    margin-bottom: 12px;
+    overflow-wrap: anywhere;
+  }
+  .table-scroll {
+    overflow-x: auto;
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  table.matrix {
+    width: 100%;
+    min-width: 820px;
+    border-collapse: collapse;
+    font-size: 0.8rem;
+  }
+  table.matrix th {
+    text-align: left;
+    padding: 8px 10px;
+    font-size: 0.66rem;
+    font-weight: 700;
+    color: var(--t3);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
     border-bottom: 1px solid var(--border2);
     white-space: nowrap;
   }
   table.matrix td {
     padding: 8px 10px;
     border-bottom: 1px solid var(--border);
-    vertical-align: middle;
+    vertical-align: top;
     color: var(--t2);
   }
   table.matrix tr:last-child td { border-bottom: none; }
@@ -447,248 +455,225 @@
     color: var(--blue);
     font-weight: 700;
   }
-  table.matrix .mono { font-family: var(--mono); color: var(--t3); font-size: 0.75rem; }
-  table.matrix .scenario-name { font-weight: 600; white-space: nowrap; }
-  table.matrix .small-text { font-size: 0.78rem; max-width: 200px; }
+  table.matrix .mono { font-family: var(--mono); color: var(--t3); font-size: 0.72rem; }
+  table.matrix .scenario-name { font-weight: 600; min-width: 180px; white-space: normal; }
+  table.matrix .small-text { font-size: 0.75rem; min-width: 180px; line-height: 1.45; }
   table.matrix tr:hover td { background: var(--bg2); }
   table.matrix tr.active-row:hover td { background: rgba(88,166,255,0.12); }
 
-  /* ── Section title ── */
-  .section-title {
-    font-size: 0.72rem;
-    font-weight: 700;
-    color: var(--t3);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    margin-bottom: 12px;
-    margin-top: 28px;
-  }
-  hr.divider {
-    border: none;
-    border-top: 1px solid var(--border);
-    margin: 18px 0;
+  @media (max-width: 480px) {
+    .signals-grid { grid-template-columns: minmax(0, 1fr); }
+    .coverage-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .card, .coverage-card { padding: 14px 12px; }
+    .signal-block { padding: 8px; }
   }
 </style>
 </head>
 <body>
 
-<!-- ── Header ── -->
 <header class="page-header">
   <div class="header-left">
     <h1>BOVA11 Diagnóstico 4D</h1>
-    <div class="subtitle">GEX &middot; DEX &middot; VEX &middot; TEX &nbsp;|&nbsp; Ref: 2026-12-16 (16dez)</div>
+    <div class="subtitle">Data-base 16/12/2026 (16dez) &middot; Spot D R$ 161,05 &middot; variação +0,47% vs D-1 R$ 160,30</div>
   </div>
-  <button class="theme-btn" id="theme-btn" onclick="toggleTheme()">◐</button>
+  <button class="theme-btn" id="theme-btn" type="button" onclick="toggleTheme()" aria-label="Alternar tema claro e escuro">◐ Tema</button>
 </header>
 
-<div class="container">
+<main class="container">
 
-  <p class="subtitle">Convenção estimada de dealers: calls + / puts − para GEX; não representa posição observada. GEX: R$/1%; DEX: R$; VEX: R$/ponto de IV; TEX: R$/dia. Cobertura por OI. IV incompleta → flip indisponível.</p>
-  <!-- ── Stat Cards ── -->
+  <p class="method-note">Leitura descritiva e condicional dos sinais agregados, não previsão de direção, força ou probabilidade. Convenção modelada call+/put− (não representa posição observada de participantes); valores em R$ com multiplicador 1. GEX: R$ mi por movimento de 1% no spot. DEX: R$ em delta financeiro. VEX: Σ vega × OI, escala do provedor não confirmada. TEX: Σ theta × OI sob base diária do arquivo.</p>
+
   <div class="stats-strip">
     <div class="stat-card">
       <div class="label">Spot D</div>
-      <div class="value mono">R$ 161.05</div>
-      <div class="sub" style="color:var(--green);">+0.47% vs D-1</div>
+      <div class="value mono">R$ 161,05</div>
+      <div class="sub" style="color:var(--green);">Variação +0,47% vs D-1</div>
     </div>
     <div class="stat-card">
       <div class="label">Gamma Flip</div>
-      <div class="value mono">—</div>
-      <div class="sub">Spot de inversão da curva GEX modelada</div>
+      <div class="value mono">N/A</div>
+      <div class="sub">Indisponível: cobertura de IV 78,0% (requer 100%); não preencher com o GEX estático.</div>
     </div>
     <div class="stat-card">
-      <div class="label">GEX Total</div>
-      <div class="value mono red">-31.06M</div>
-      <div class="sub">Short Gamma · Gamma 100.0%</div>
+      <div class="label">GEX (R$ mi / 1%)</div>
+      <div class="value mono red">-31,06 mi</div>
+      <div class="sub">Sinal negativo · cobertura OI 100,0%</div>
     </div>
     <div class="stat-card">
-      <div class="label">DEX Total</div>
-      <div class="value mono red">-4.09B</div>
-      <div class="sub">Pressão Vendedora · Delta 100.0%</div>
+      <div class="label">DEX (R$)</div>
+      <div class="value mono red">-4,09 bi</div>
+      <div class="sub">Sinal negativo · cobertura OI 100,0%</div>
     </div>
     <div class="stat-card">
-      <div class="label">VEX Total</div>
-      <div class="value mono amber">1.85B</div>
-      <div class="sub">Exposição Vega Alta · Vega 100.0%</div>
+      <div class="label">VEX (vega × OI)</div>
+      <div class="value mono amber">+1,85 bi</div>
+      <div class="sub">Σ vega × OI · cobertura OI 100,0% · escala do provedor não confirmada</div>
     </div>
     <div class="stat-card">
-      <div class="label">TEX Total</div>
-      <div class="value mono amber">-25.46M</div>
-      <div class="sub">Decay Alto · Theta 100.0%</div>
+      <div class="label">TEX (theta × OI)</div>
+      <div class="value mono amber">-25,46 mi</div>
+      <div class="sub">Σ theta × OI (base diária) · cobertura OI 100,0%</div>
     </div>
   </div>
 
-  <!-- ── Main Row: Diagnostic + Strategy ── -->
   <div class="main-row">
 
-    <!-- Diagnostic card -->
-    <div class="card">
-      <div class="card-title">Cenário Identificado</div>
-      <div class="scenario-name-large">Crash Iminente</div>
-      <div class="scenario-num">Cenário #5 &mdash; Matriz 4D de 16 Cenários</div>
+    <section class="card" aria-labelledby="scenario-heading">
+      <div class="card-title" id="scenario-heading">Cenário condicional observado</div>
+      <div class="scenario-name-large">GEX negativo · DEX negativo · VEX acima do corte · TEX acima do corte</div>
+      <div class="scenario-num">Combinação #5 da matriz descritiva de 16 sinais</div>
 
       <div class="signals-grid">
         <div class="signal-block">
           <span class="signal-label">GEX</span>
-          <span class="badge red">SHORT</span>
+          <span class="badge red">Negativo (−)</span>
         </div>
         <div class="signal-block">
           <span class="signal-label">DEX</span>
-          <span class="badge red">NEG</span>
+          <span class="badge red">Negativo (−)</span>
         </div>
         <div class="signal-block">
           <span class="signal-label">VEX</span>
-          <span class="badge amber">ALTO</span>
+          <span class="badge amber">Acima do corte</span>
         </div>
         <div class="signal-block">
           <span class="signal-label">TEX</span>
-          <span class="badge amber">ALTO</span>
+          <span class="badge amber">Acima do corte</span>
         </div>
       </div>
 
-      <div class="interpretacao">Mercado em short gamma com forte pressão vendedora e volatilidade elevada. Dealers amplificam queda. Risco de crash sistêmico.</div>
+      <div class="interpretacao">Combinação descritiva dos quatro sinais observados nos gregos agregados. Não constitui previsão de direção, faixa ou recomendação automática; unidades, cobertura e cortes devem ser conferidos antes de qualquer leitura. A auditoria de 17/12/2026 registrou esta combinação em 22 de 52 reconstruções restritas (15 quedas, 7 altas, nenhuma queda ≥ 2%); não há base para tratá-la como alerta de queda extrema.</div>
+      <p class="caveat">Sinais acima são cortes descritivos das somas observadas. Não há direção, força ou probabilidade validadas, nem recomendação automática de operações.</p>
+    </section>
 
-      <div class="force-row">
-        <span class="label-small">Força do Sinal:</span>
-        <span class="badge green">FORTE</span>
-        <span class="label-small" style="margin-left:8px;">Direção Provável:</span>
-        <span class="badge red">QUEDA</span>
-      </div>
-    </div>
-
-    <!-- Strategy card -->
-    <div class="card">
-      <div class="card-title">Estratégias</div>
-
-      <div class="strategy-section">
-        <div class="strategy-heading">
-          <span class="label-small">Estrutura Ideal</span>
-          <span class="badge green">PRINCIPAL</span>
+    <section class="card" aria-labelledby="method-heading">
+      <div class="card-title" id="method-heading">Método, unidades e limites</div>
+      <dl class="method-list">
+        <div>
+          <dt>GEX estático</dt>
+          <dd>R$ mi por movimento de 1% no spot: 0,01 × spot² × Σ(gamma_call × OI_call − gamma_put × OI_put), multiplicador 1. Convenção modelada call+/put−, não posição observada.</dd>
         </div>
-        <div class="strategy-text">Compra de Put, Broken Wing Butterfly</div>
-      </div>
-
-      <hr class="divider">
-
-      <div class="strategy-section">
-        <div class="strategy-heading">
-          <span class="label-small">O Que Evitar</span>
-          <span class="badge red">RISCO</span>
+        <div>
+          <dt>DEX estático</dt>
+          <dd>R$ em delta financeiro: spot × Σ(delta assinado × OI), multiplicador 1 — não é delta em cotas. O sinal descreve a soma modelada, não uma direção futura.</dd>
         </div>
-        <div class="strategy-text red-text">Posições compradas, Venda de Put</div>
-      </div>
-    </div>
+        <div>
+          <dt>VEX</dt>
+          <dd>Σ(vega × OI) em unidades do arquivo — vega, não vanna; escala do provedor não confirmada. Se a IV vier em unidade decimal, +1 ponto percentual equivale a 0,01 e a exposição desta fotografia seria +18,47 mi. O corte fixo de 5,00 mi na unidade bruta é mantido até confirmação da escala.</dd>
+        </div>
+        <div>
+          <dt>TEX</dt>
+          <dd>Σ(theta × OI) em R$ mi sob a base diária do arquivo, multiplicador 1. O corte fixo de 2,00 mi é descritivo e não tem probabilidade validada.</dd>
+        </div>
+        <div>
+          <dt>Gamma flip</dt>
+          <dd>Cruzamento de sinal zero na curva GEX(spot) modelada com IV observada; exige cobertura de IV 100%. É independente do GEX estático e não deve ser preenchido por ele.</dd>
+        </div>
+      </dl>
+    </section>
   </div>
 
-  <!-- ── Alertas ── -->
-  <div class="alert-card">
-    <div class="card-title">Alertas de Mudança de Cenário</div>
-    <div class="alert-grid">
-      <div>
-        <div class="al-title">Regime Atual</div>
-        <div class="al-text">Dealers estão em short gamma — amplificam movimentos do mercado em ambas as direções.</div>
-      </div>
-      <div>
-        <div class="al-title">Gatilho de Mudança</div>
-        <div class="al-text">Mudança para LONG gamma ocorre quando dealers acumulam posições compradas em gamma, geralmente após grande queda ou expiração de opções.</div>
-      </div>
-      <div>
-        <div class="al-title">Fluxo de Hedge</div>
-        <div class="al-text">Pressão <strong>vendedora</strong> líquida identificada. DEX negativo indica dealers com viés de venda no spot para hedge.</div>
-      </div>
-    </div>
-  </div>
+  <section class="coverage-card" aria-labelledby="coverage-heading">
+    <div class="card-title" id="coverage-heading">Cobertura e ressalvas</div>
+    <div class="coverage-grid"><div class="coverage-item"><div class="coverage-label">Gamma</div><div class="coverage-value">100,0%</div></div><div class="coverage-item"><div class="coverage-label">Delta</div><div class="coverage-value">100,0%</div></div><div class="coverage-item"><div class="coverage-label">Vega</div><div class="coverage-value">100,0%</div></div><div class="coverage-item"><div class="coverage-label">Theta</div><div class="coverage-value">100,0%</div></div><div class="coverage-item"><div class="coverage-label">IV na curva modelada</div><div class="coverage-value">78,0%</div></div></div>
+    <ul class="coverage-notes"><li>Nenhuma ressalva de vencimentos reportada para esta fotografia.</li></ul>
+  </section>
 
-  <!-- ── Charts 2x2 ── -->
-  <div class="section-title">Gráficos Principais</div>
+  <div class="section-title">Séries por strike</div>
   <div class="charts-grid">
     <div class="chart-card">
-      <div class="chart-title">GEX por Strike (M)</div>
-      <div class="chart-wrap"><canvas id="chartGex"></canvas></div>
+      <div class="chart-title">GEX estático por strike — R$ mi por 1% no spot</div>
+      <div class="chart-wrap"><canvas id="chartGex" role="img" aria-label="Gráfico de GEX estático por strike"></canvas></div>
+      <div class="chart-fallback"><div class="fallback-title">Resumo textual</div><p>53 de 53 strikes com valor válido. Mínimo -18,48 em 157; máximo +13,84 em 169; maior magnitude -18,48 em 157. Unidade: R$ mi por movimento de 1% no spot.</p></div>
     </div>
     <div class="chart-card">
-      <div class="chart-title">DEX Momentum (M)</div>
-      <div class="chart-wrap"><canvas id="chartDex"></canvas></div>
+      <div class="chart-title">DEX estático por strike — R$ mi (Δ × OI × spot)</div>
+      <div class="chart-wrap"><canvas id="chartDex" role="img" aria-label="Gráfico de DEX estático por strike"></canvas></div>
+      <div class="chart-fallback"><div class="fallback-title">Resumo textual</div><p>53 de 53 strikes com valor válido. Mínimo -943,34 em 175; máximo +164,47 em 150; maior magnitude -943,34 em 175. Unidade: R$ mi em delta financeiro (Δ × OI × spot).</p></div>
     </div>
     <div class="chart-card">
-      <div class="chart-title">VEX por Strike (M)</div>
-      <div class="chart-wrap"><canvas id="chartVex"></canvas></div>
+      <div class="chart-title">VEX por strike — R$ mi em vega × OI (escala não confirmada)</div>
+      <div class="chart-wrap"><canvas id="chartVex" role="img" aria-label="Gráfico de VEX por strike"></canvas></div>
+      <div class="chart-fallback"><div class="fallback-title">Resumo textual</div><p>53 de 53 strikes com valor válido. Mínimo 0,00 em 136; máximo +388,08 em 165; maior magnitude +388,08 em 165. Unidade: R$ mi em vega × OI (escala do provedor não confirmada).</p></div>
     </div>
     <div class="chart-card">
-      <div class="chart-title">TEX Cumulativo (M)</div>
-      <div class="chart-wrap"><canvas id="chartTex"></canvas></div>
+      <div class="chart-title">TEX acumulado por strike — R$ mi (theta × OI, base diária)</div>
+      <div class="chart-wrap"><canvas id="chartTex" role="img" aria-label="Gráfico de TEX acumulado por strike"></canvas></div>
+      <div class="chart-fallback"><div class="fallback-title">Resumo textual</div><p>53 de 53 strikes com valor válido. Mínimo -25,57 em 179; máximo 0,00 em 136; maior magnitude -25,57 em 179. Unidade: R$ mi acumulado em theta × OI (base diária do arquivo).</p></div>
     </div>
   </div>
 
-  <!-- ── Decision Matrix ── -->
-  <div class="section-title">Matriz de Decisão 4D &mdash; 16 Cenários</div>
-  <div class="matrix-card">
-    <table class="matrix">
-      <thead>
-        <tr>
-          <th>#</th>
-          <th>GEX</th>
-          <th>DEX</th>
-          <th>VEX</th>
-          <th>TEX</th>
-          <th>Cenário</th>
-          <th>Estrutura Ideal</th>
-          <th>Evitar</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr><td class="mono">#1</td><td><span class="badge-sm red">SHORT</span></td><td><span class="badge-sm green">POS</span></td><td><span class="badge-sm amber">ALTO</span></td><td><span class="badge-sm amber">ALTO</span></td><td class="scenario-name">Gamma Squeeze Iminente</td><td class="small-text">Compra de Call, Broken Wing Butterfly</td><td class="small-text red-text">Venda descoberta, Posições vendidas</td></tr>
-<tr><td class="mono">#2</td><td><span class="badge-sm red">SHORT</span></td><td><span class="badge-sm green">POS</span></td><td><span class="badge-sm amber">ALTO</span></td><td><span class="badge-sm blue">BAIXO</span></td><td class="scenario-name">Rally Explosivo</td><td class="small-text">Compra de Call, Compra de Straddle</td><td class="small-text red-text">Venda de volatilidade</td></tr>
-<tr><td class="mono">#3</td><td><span class="badge-sm red">SHORT</span></td><td><span class="badge-sm green">POS</span></td><td><span class="badge-sm blue">BAIXO</span></td><td><span class="badge-sm amber">ALTO</span></td><td class="scenario-name">Squeeze Técnico</td><td class="small-text">Compra de Call</td><td class="small-text red-text">Compra de volatilidade</td></tr>
-<tr><td class="mono">#4</td><td><span class="badge-sm red">SHORT</span></td><td><span class="badge-sm green">POS</span></td><td><span class="badge-sm blue">BAIXO</span></td><td><span class="badge-sm blue">BAIXO</span></td><td class="scenario-name">Alta Técnica</td><td class="small-text">Compra de Call</td><td class="small-text red-text">Posições de volatilidade</td></tr>
-<tr class="active-row"><td class="mono">#5</td><td><span class="badge-sm red">SHORT</span></td><td><span class="badge-sm red">NEG</span></td><td><span class="badge-sm amber">ALTO</span></td><td><span class="badge-sm amber">ALTO</span></td><td class="scenario-name">&#9654; Crash Iminente</td><td class="small-text">Compra de Put, Broken Wing Butterfly</td><td class="small-text red-text">Posições compradas, Venda de Put</td></tr>
-<tr><td class="mono">#6</td><td><span class="badge-sm red">SHORT</span></td><td><span class="badge-sm red">NEG</span></td><td><span class="badge-sm amber">ALTO</span></td><td><span class="badge-sm blue">BAIXO</span></td><td class="scenario-name">Queda Explosiva</td><td class="small-text">Compra de Put, Compra de Straddle</td><td class="small-text red-text">Calls, Posições de alta</td></tr>
-<tr><td class="mono">#7</td><td><span class="badge-sm red">SHORT</span></td><td><span class="badge-sm red">NEG</span></td><td><span class="badge-sm blue">BAIXO</span></td><td><span class="badge-sm amber">ALTO</span></td><td class="scenario-name">Correção Rápida</td><td class="small-text">Compra de Put</td><td class="small-text red-text">Posições de alta</td></tr>
-<tr><td class="mono">#8</td><td><span class="badge-sm red">SHORT</span></td><td><span class="badge-sm red">NEG</span></td><td><span class="badge-sm blue">BAIXO</span></td><td><span class="badge-sm blue">BAIXO</span></td><td class="scenario-name">Correção Lenta</td><td class="small-text">Compra de Put</td><td class="small-text red-text">Posições agressivas</td></tr>
-<tr><td class="mono">#9</td><td><span class="badge-sm green">LONG</span></td><td><span class="badge-sm green">POS</span></td><td><span class="badge-sm amber">ALTO</span></td><td><span class="badge-sm amber">ALTO</span></td><td class="scenario-name">Alta com IV Elevada</td><td class="small-text">Box de 3 Pontas, Broken Wing Butterfly</td><td class="small-text red-text">Compra de volatilidade, Long Straddles</td></tr>
-<tr><td class="mono">#10</td><td><span class="badge-sm green">LONG</span></td><td><span class="badge-sm green">POS</span></td><td><span class="badge-sm amber">ALTO</span></td><td><span class="badge-sm blue">BAIXO</span></td><td class="scenario-name">Alta Sustentada</td><td class="small-text">Box de 3 Pontas, Venda de Put</td><td class="small-text red-text">Compra de volatilidade</td></tr>
-<tr><td class="mono">#11</td><td><span class="badge-sm green">LONG</span></td><td><span class="badge-sm green">POS</span></td><td><span class="badge-sm blue">BAIXO</span></td><td><span class="badge-sm amber">ALTO</span></td><td class="scenario-name">Alta Acelerada</td><td class="small-text">Venda de Put, Collar de Alta</td><td class="small-text red-text">Compra de opções caras</td></tr>
-<tr><td class="mono">#12</td><td><span class="badge-sm green">LONG</span></td><td><span class="badge-sm green">POS</span></td><td><span class="badge-sm blue">BAIXO</span></td><td><span class="badge-sm blue">BAIXO</span></td><td class="scenario-name">Tendência de Alta</td><td class="small-text">Venda de Put, Venda Coberta</td><td class="small-text red-text">Posições de volatilidade</td></tr>
-<tr><td class="mono">#13</td><td><span class="badge-sm green">LONG</span></td><td><span class="badge-sm red">NEG</span></td><td><span class="badge-sm amber">ALTO</span></td><td><span class="badge-sm amber">ALTO</span></td><td class="scenario-name">Correção com IV Elevada</td><td class="small-text">Broken Wing Butterfly, Collar de Baixa</td><td class="small-text red-text">Posições de alta, Calls descobertas</td></tr>
-<tr><td class="mono">#14</td><td><span class="badge-sm green">LONG</span></td><td><span class="badge-sm red">NEG</span></td><td><span class="badge-sm amber">ALTO</span></td><td><span class="badge-sm blue">BAIXO</span></td><td class="scenario-name">Recuo Controlado</td><td class="small-text">Collar de Baixa</td><td class="small-text red-text">Calls</td></tr>
-<tr><td class="mono">#15</td><td><span class="badge-sm green">LONG</span></td><td><span class="badge-sm red">NEG</span></td><td><span class="badge-sm blue">BAIXO</span></td><td><span class="badge-sm amber">ALTO</span></td><td class="scenario-name">Queda Acelerada</td><td class="small-text">Collar de Baixa</td><td class="small-text red-text">Posições de alta</td></tr>
-<tr><td class="mono">#16</td><td><span class="badge-sm green">LONG</span></td><td><span class="badge-sm red">NEG</span></td><td><span class="badge-sm blue">BAIXO</span></td><td><span class="badge-sm blue">BAIXO</span></td><td class="scenario-name">Tendência de Baixa</td><td class="small-text">Collar de Baixa</td><td class="small-text red-text">Posições agressivas</td></tr>
+  <details class="research-detail">
+    <summary>Matriz de pesquisa 4D — 16 combinações (detalhe descritivo)</summary>
+    <div class="research-body">
+      <p class="research-note">Mapa descritivo das 16 combinações dos quatro sinais observados; não é tabela de probabilidades nem recomendação. Cobertura desta fotografia: Gamma 100,0%, Delta 100,0%, Vega 100,0%, Theta 100,0%, IV na curva modelada 78,0%. Frequência histórica só é exibida quando documentada na auditoria de 17/12/2026, que tratou reconstruções restritas e amplas sem validar direção, força ou alerta extremo.</p>
+      <div class="table-scroll" role="region" aria-label="Matriz descritiva 4D" tabindex="0">
+        <table class="matrix">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>GEX</th>
+              <th>DEX</th>
+              <th>VEX</th>
+              <th>TEX</th>
+              <th>Leitura descritiva</th>
+              <th>Frequência histórica documentada</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td class="mono">#1</td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm amber">≥ corte</span></td><td><span class="badge-sm amber">≥ corte</span></td><td class="scenario-name">GEX negativo · DEX positivo · VEX acima do corte · TEX acima do corte</td><td class="small-text">Sinais observados: gex negativo, dex positivo, vex acima do corte e tex acima do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
+<tr><td class="mono">#2</td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm amber">≥ corte</span></td><td><span class="badge-sm blue">< corte</span></td><td class="scenario-name">GEX negativo · DEX positivo · VEX acima do corte · TEX abaixo do corte</td><td class="small-text">Sinais observados: gex negativo, dex positivo, vex acima do corte e tex abaixo do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
+<tr><td class="mono">#3</td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm blue">< corte</span></td><td><span class="badge-sm amber">≥ corte</span></td><td class="scenario-name">GEX negativo · DEX positivo · VEX abaixo do corte · TEX acima do corte</td><td class="small-text">Sinais observados: gex negativo, dex positivo, vex abaixo do corte e tex acima do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
+<tr><td class="mono">#4</td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm blue">< corte</span></td><td><span class="badge-sm blue">< corte</span></td><td class="scenario-name">GEX negativo · DEX positivo · VEX abaixo do corte · TEX abaixo do corte</td><td class="small-text">Sinais observados: gex negativo, dex positivo, vex abaixo do corte e tex abaixo do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
+<tr class="active-row"><td class="mono">#5</td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm amber">≥ corte</span></td><td><span class="badge-sm amber">≥ corte</span></td><td class="scenario-name">Atual: GEX negativo · DEX negativo · VEX acima do corte · TEX acima do corte</td><td class="small-text">Sinais observados: gex negativo, dex negativo, vex acima do corte e tex acima do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">22/52 reconstruções restritas (15 quedas, 7 altas; nenhuma queda ≥ 2%); 26 alertas na amostra ampla (15 quedas).</td></tr>
+<tr><td class="mono">#6</td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm amber">≥ corte</span></td><td><span class="badge-sm blue">< corte</span></td><td class="scenario-name">GEX negativo · DEX negativo · VEX acima do corte · TEX abaixo do corte</td><td class="small-text">Sinais observados: gex negativo, dex negativo, vex acima do corte e tex abaixo do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
+<tr><td class="mono">#7</td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm blue">< corte</span></td><td><span class="badge-sm amber">≥ corte</span></td><td class="scenario-name">GEX negativo · DEX negativo · VEX abaixo do corte · TEX acima do corte</td><td class="small-text">Sinais observados: gex negativo, dex negativo, vex abaixo do corte e tex acima do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
+<tr><td class="mono">#8</td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm blue">< corte</span></td><td><span class="badge-sm blue">< corte</span></td><td class="scenario-name">GEX negativo · DEX negativo · VEX abaixo do corte · TEX abaixo do corte</td><td class="small-text">Sinais observados: gex negativo, dex negativo, vex abaixo do corte e tex abaixo do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
+<tr><td class="mono">#9</td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm amber">≥ corte</span></td><td><span class="badge-sm amber">≥ corte</span></td><td class="scenario-name">GEX positivo · DEX positivo · VEX acima do corte · TEX acima do corte</td><td class="small-text">Sinais observados: gex positivo, dex positivo, vex acima do corte e tex acima do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
+<tr><td class="mono">#10</td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm amber">≥ corte</span></td><td><span class="badge-sm blue">< corte</span></td><td class="scenario-name">GEX positivo · DEX positivo · VEX acima do corte · TEX abaixo do corte</td><td class="small-text">Sinais observados: gex positivo, dex positivo, vex acima do corte e tex abaixo do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
+<tr><td class="mono">#11</td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm blue">< corte</span></td><td><span class="badge-sm amber">≥ corte</span></td><td class="scenario-name">GEX positivo · DEX positivo · VEX abaixo do corte · TEX acima do corte</td><td class="small-text">Sinais observados: gex positivo, dex positivo, vex abaixo do corte e tex acima do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
+<tr><td class="mono">#12</td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm blue">< corte</span></td><td><span class="badge-sm blue">< corte</span></td><td class="scenario-name">GEX positivo · DEX positivo · VEX abaixo do corte · TEX abaixo do corte</td><td class="small-text">Sinais observados: gex positivo, dex positivo, vex abaixo do corte e tex abaixo do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
+<tr><td class="mono">#13</td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm amber">≥ corte</span></td><td><span class="badge-sm amber">≥ corte</span></td><td class="scenario-name">GEX positivo · DEX negativo · VEX acima do corte · TEX acima do corte</td><td class="small-text">Sinais observados: gex positivo, dex negativo, vex acima do corte e tex acima do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
+<tr><td class="mono">#14</td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm amber">≥ corte</span></td><td><span class="badge-sm blue">< corte</span></td><td class="scenario-name">GEX positivo · DEX negativo · VEX acima do corte · TEX abaixo do corte</td><td class="small-text">Sinais observados: gex positivo, dex negativo, vex acima do corte e tex abaixo do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
+<tr><td class="mono">#15</td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm blue">< corte</span></td><td><span class="badge-sm amber">≥ corte</span></td><td class="scenario-name">GEX positivo · DEX negativo · VEX abaixo do corte · TEX acima do corte</td><td class="small-text">Sinais observados: gex positivo, dex negativo, vex abaixo do corte e tex acima do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
+<tr><td class="mono">#16</td><td><span class="badge-sm green">Positivo (+)</span></td><td><span class="badge-sm red">Negativo (−)</span></td><td><span class="badge-sm blue">< corte</span></td><td><span class="badge-sm blue">< corte</span></td><td class="scenario-name">GEX positivo · DEX negativo · VEX abaixo do corte · TEX abaixo do corte</td><td class="small-text">Sinais observados: gex positivo, dex negativo, vex abaixo do corte e tex abaixo do corte. Leitura condicional da exposição agregada modelada; não atribui direção, força, probabilidade nem posição de participantes.</td><td class="small-text">Não documentada na auditoria de 17/12/2026.</td></tr>
 
-      </tbody>
-    </table>
-  </div>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </details>
 
-  
-
-</div><!-- /container -->
+</main>
 
 <script>
-  // Override toggleTheme to re-render charts on theme change
-  var _baseToggle = toggleTheme;
+  var ChartReady = function() {
+    return !window.__chartFailed && typeof Chart !== 'undefined';
+  };
+  var _baseToggle = (typeof toggleTheme === 'function') ? toggleTheme : function() {};
   toggleTheme = function() {
     _baseToggle();
     initCharts();
-  }
+  };
 
-  // ── Chart data ──
-  var labels   = [136.0, 137.0, 139.0, 141.0, 142.0, 143.0, 144.0, 145.0, 146.0, 147.0, 148.0, 149.0, 150.0, 151.0, 152.0, 153.0, 154.0, 155.0, 156.0, 157.0, 158.0, 159.0, 160.0, 161.0, 162.0, 163.0, 164.0, 165.0, 166.0, 167.0, 168.0, 169.0, 170.0, 171.0, 172.0, 173.0, 174.0, 175.0, 176.0, 177.0, 178.0, 179.0, 180.0, 181.0, 183.0, 185.0, 187.0, 189.0, 191.0, 193.0, 195.0, 197.0, 198.0];
-  var gexNet   = [-0.0, -0.0001, -0.0006, -0.5067, -0.3046, -0.2572, -0.3164, -2.2526, -1.2989, -0.9182, -0.6815, -1.6164, -3.4149, -2.6615, -2.3468, -5.3303, -7.0922, -7.6588, -11.5837, -18.4763, -14.2085, -8.4094, -1.8568, -6.6685, -3.4839, -12.1743, -5.5895, -0.2896, 3.0983, 13.1785, 8.1201, 13.8434, 7.906, 3.7715, 8.1558, 3.798, 2.3017, 6.7432, 2.9605, 2.8893, 2.2268, 3.1373, 4.1289, 1.5072, 0.4931, 0.0295, 0.0028, 0.0083, 0.0365, -0.0, 0.0015, 0.0, 0.0];
-  var dexNet   = [0.0043, 0.0, -0.0016, 21.9286, 20.7642, 72.8783, 42.8554, 54.7554, 22.0123, 20.971, 16.6284, 68.0098, 164.4661, 23.5713, 45.5933, 24.646, 26.9892, 65.0739, 11.1497, -39.5539, -15.3198, -24.0902, 51.4474, -10.4264, -22.9335, -103.7259, -103.2524, -321.5379, -100.2923, -311.2275, -160.2431, -102.9062, -343.3457, -332.2268, -162.5156, -173.2157, -182.125, -943.3399, -143.5181, -207.1693, -160.7376, -100.93, -728.0571, -54.5793, 2.0276, 0.0496, 0.0056, -0.0256, 0.1298, -0.0039, 0.0032, 0.0, 0.0];
-  var vexNet   = [0.0, 0.0, 0.0007, 2.0678, 1.8222, 2.3958, 2.308, 9.1979, 4.8051, 3.1936, 3.4937, 5.4958, 22.7022, 7.1814, 11.2452, 11.7175, 13.473, 23.9624, 18.9959, 23.325, 29.4302, 19.9463, 47.2829, 27.4141, 36.7134, 287.1419, 37.6318, 388.0828, 31.2327, 269.6508, 33.3715, 32.3255, 91.3581, 34.3719, 28.0296, 25.5625, 21.3851, 129.3443, 18.673, 21.341, 16.8756, 11.189, 32.8861, 7.4944, 0.9901, 0.056, 0.0035, 0.0109, 0.074, 0.0, 0.0029, 0.0, 0.0];
-  var texNet   = [-0.0, -0.0, -0.0, -0.0278, -0.025, -0.0551, -0.0431, -0.109, -0.0523, -0.0419, -0.044, -0.0997, -0.3443, -0.1104, -0.1747, -0.2181, -0.2922, -0.5125, -0.4432, -0.5891, -0.8163, -0.4959, -1.3069, -0.9113, -1.0516, -3.7541, -0.9836, -4.7593, -0.8259, -3.1305, -0.7534, -0.6727, -0.9827, -0.4093, -0.3418, -0.1887, -0.1108, -0.6399, -0.0889, -0.0798, -0.051, -0.0377, 0.162, -0.0314, -0.0123, -0.0007, -0.0001, -0.0002, -0.0009, 0.0, -0.0, 0.0, 0.0];
+  var labels = [136.0, 137.0, 139.0, 141.0, 142.0, 143.0, 144.0, 145.0, 146.0, 147.0, 148.0, 149.0, 150.0, 151.0, 152.0, 153.0, 154.0, 155.0, 156.0, 157.0, 158.0, 159.0, 160.0, 161.0, 162.0, 163.0, 164.0, 165.0, 166.0, 167.0, 168.0, 169.0, 170.0, 171.0, 172.0, 173.0, 174.0, 175.0, 176.0, 177.0, 178.0, 179.0, 180.0, 181.0, 183.0, 185.0, 187.0, 189.0, 191.0, 193.0, 195.0, 197.0, 198.0];
+  var gexNet = [-0.0, -0.0001, -0.0006, -0.5067, -0.3046, -0.2572, -0.3164, -2.2526, -1.2989, -0.9182, -0.6815, -1.6164, -3.4149, -2.6615, -2.3468, -5.3303, -7.0922, -7.6588, -11.5837, -18.4763, -14.2085, -8.4094, -1.8568, -6.6685, -3.4839, -12.1743, -5.5895, -0.2896, 3.0983, 13.1785, 8.1201, 13.8434, 7.906, 3.7715, 8.1558, 3.798, 2.3017, 6.7432, 2.9605, 2.8893, 2.2268, 3.1373, 4.1289, 1.5072, 0.4931, 0.0295, 0.0028, 0.0083, 0.0365, -0.0, 0.0015, 0.0, 0.0];
+  var dexNet = [0.0043, 0.0, -0.0016, 21.9286, 20.7642, 72.8783, 42.8554, 54.7554, 22.0123, 20.971, 16.6284, 68.0098, 164.4661, 23.5713, 45.5933, 24.646, 26.9892, 65.0739, 11.1497, -39.5539, -15.3198, -24.0902, 51.4474, -10.4264, -22.9335, -103.7259, -103.2524, -321.5379, -100.2923, -311.2275, -160.2431, -102.9062, -343.3457, -332.2268, -162.5156, -173.2157, -182.125, -943.3399, -143.5181, -207.1693, -160.7376, -100.93, -728.0571, -54.5793, 2.0276, 0.0496, 0.0056, -0.0256, 0.1298, -0.0039, 0.0032, 0.0, 0.0];
+  var vexNet = [0.0, 0.0, 0.0007, 2.0678, 1.8222, 2.3958, 2.308, 9.1979, 4.8051, 3.1936, 3.4937, 5.4958, 22.7022, 7.1814, 11.2452, 11.7175, 13.473, 23.9624, 18.9959, 23.325, 29.4302, 19.9463, 47.2829, 27.4141, 36.7134, 287.1419, 37.6318, 388.0828, 31.2327, 269.6508, 33.3715, 32.3255, 91.3581, 34.3719, 28.0296, 25.5625, 21.3851, 129.3443, 18.673, 21.341, 16.8756, 11.189, 32.8861, 7.4944, 0.9901, 0.056, 0.0035, 0.0109, 0.074, 0.0, 0.0029, 0.0, 0.0];
+  var texNet = [-0.0, -0.0, -0.0, -0.0278, -0.025, -0.0551, -0.0431, -0.109, -0.0523, -0.0419, -0.044, -0.0997, -0.3443, -0.1104, -0.1747, -0.2181, -0.2922, -0.5125, -0.4432, -0.5891, -0.8163, -0.4959, -1.3069, -0.9113, -1.0516, -3.7541, -0.9836, -4.7593, -0.8259, -3.1305, -0.7534, -0.6727, -0.9827, -0.4093, -0.3418, -0.1887, -0.1108, -0.6399, -0.0889, -0.0798, -0.051, -0.0377, 0.162, -0.0314, -0.0123, -0.0007, -0.0001, -0.0002, -0.0009, 0.0, -0.0, 0.0, 0.0];
 
   function isDark() { return document.documentElement.getAttribute('data-theme') === 'dark'; }
 
   function palette() {
     var d = isDark();
     return {
-      grid:  d ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)',
-      tick:  d ? '#636c76' : '#9C9A91',
+      grid:  d ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
+      tick:  d ? '#8b949e' : '#6B6960',
       green: d ? '#3fb950' : '#148A63',
       red:   d ? '#f85149' : '#B33530',
       blue:  d ? '#58a6ff' : '#2E6BBF',
       amber: d ? '#d29922' : '#B8720A',
-      gold:  '#f0c040',
+      gold:  d ? '#d29922' : '#B8720A'
     };
   }
 
@@ -699,82 +684,93 @@
     return {
       responsive: true,
       maintainAspectRatio: false,
-      animation: { duration: 300 },
+      animation: { duration: 250 },
       plugins: { legend: { display: false }, tooltip: { mode: 'index', intersect: false } },
       scales: {
-        x: { ticks: { color: p.tick, font: { size: 10 } }, grid: { color: p.grid } },
+        x: { ticks: { color: p.tick, font: { size: 10 }, maxRotation: 45, minRotation: 0 }, grid: { color: p.grid } },
         y: { ticks: { color: p.tick, font: { size: 10 } }, grid: { color: p.grid } }
       }
     };
   }
 
   function buildChart(id, cfg) {
+    var element = document.getElementById(id);
+    if (!element || !ChartReady()) { return; }
     if (charts[id]) { charts[id].destroy(); }
-    charts[id] = new Chart(document.getElementById(id).getContext('2d'), cfg);
+    charts[id] = new Chart(element.getContext('2d'), cfg);
   }
 
   function initCharts() {
+    if (!ChartReady()) {
+      document.body.classList.add('no-chart');
+      return;
+    }
+    document.body.classList.remove('no-chart');
     var p = palette();
 
-    // GEX
     buildChart('chartGex', {
       type: 'bar',
       data: { labels: labels, datasets: [{
-        label: 'GEX Net',
+        label: 'GEX estático (R$ mi por 1%)',
         data: gexNet,
-        backgroundColor: gexNet.map(function(v) { return v >= 0 ? 'rgba(63,185,80,0.7)' : 'rgba(248,81,73,0.7)'; }),
-        borderColor:     gexNet.map(function(v) { return v >= 0 ? p.green : p.red; }),
+        backgroundColor: gexNet.map(function(v) { return v === null ? 'rgba(140,140,140,0.3)' : (v >= 0 ? 'rgba(20,138,99,0.65)' : 'rgba(179,53,48,0.65)'); }),
+        borderColor: gexNet.map(function(v) { return v === null ? p.tick : (v >= 0 ? p.green : p.red); }),
         borderWidth: 1
       }] },
       options: makeOpts()
     });
 
-    // DEX
     buildChart('chartDex', {
       type: 'bar',
       data: { labels: labels, datasets: [{
-        label: 'DEX Net',
+        label: 'DEX estático (R$ mi)',
         data: dexNet,
-        backgroundColor: dexNet.map(function(v) { return v >= 0 ? 'rgba(63,185,80,0.6)' : 'rgba(248,81,73,0.6)'; }),
-        borderColor:     dexNet.map(function(v) { return v >= 0 ? p.green : p.red; }),
+        backgroundColor: dexNet.map(function(v) { return v === null ? 'rgba(140,140,140,0.3)' : (v >= 0 ? 'rgba(20,138,99,0.55)' : 'rgba(179,53,48,0.55)'); }),
+        borderColor: dexNet.map(function(v) { return v === null ? p.tick : (v >= 0 ? p.green : p.red); }),
         borderWidth: 1
       }] },
       options: makeOpts()
     });
 
-    // VEX
     buildChart('chartVex', {
       type: 'bar',
       data: { labels: labels, datasets: [{
-        label: 'VEX Net',
+        label: 'VEX (vega × OI, R$ mi; escala não confirmada)',
         data: vexNet,
-        backgroundColor: vexNet.map(function(v) { return v >= 0 ? 'rgba(88,166,255,0.6)' : 'rgba(210,153,34,0.6)'; }),
-        borderColor:     vexNet.map(function(v) { return v >= 0 ? p.blue : p.amber; }),
+        backgroundColor: vexNet.map(function(v) { return v === null ? 'rgba(140,140,140,0.3)' : (v >= 0 ? 'rgba(46,107,191,0.55)' : 'rgba(184,114,10,0.55)'); }),
+        borderColor: vexNet.map(function(v) { return v === null ? p.tick : (v >= 0 ? p.blue : p.amber); }),
         borderWidth: 1
       }] },
       options: makeOpts()
     });
 
-    // TEX cumulative line
     var acc = 0;
-    var texCum = texNet.map(function(v) { acc = acc === null || v === null ? null : acc + v; return acc === null ? null : Math.round(acc * 100) / 100; });
+    var texCum = texNet.map(function(v) {
+      if (acc === null || v === null) { acc = null; return null; }
+      acc = acc + v;
+      return Math.round(acc * 100) / 100;
+    });
     buildChart('chartTex', {
       type: 'line',
       data: { labels: labels, datasets: [{
-        label: 'TEX Acumulado',
+        label: 'TEX acumulado (R$ mi; theta × OI, base diária)',
         data: texCum,
         borderColor: p.gold,
-        backgroundColor: 'rgba(240,192,64,0.1)',
+        backgroundColor: 'rgba(184,114,10,0.12)',
         borderWidth: 2,
         pointRadius: 2,
         fill: true,
-        tension: 0.35
+        tension: 0.3
       }] },
       options: makeOpts()
     });
   }
 
-  initCharts();
+  if (ChartReady()) {
+    initCharts();
+  } else {
+    document.body.classList.add('no-chart');
+  }
 </script>
 </body>
 </html>

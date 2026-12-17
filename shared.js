@@ -102,11 +102,15 @@ if (typeof Chart !== 'undefined') {
 (function() {
   try {
     if (window.self !== window.top) {
-      var btn = document.getElementById('theme-toggle')
-            || document.getElementById('theme-btn');
-      if (btn) btn.style.display = 'none';
+      // O script é carregado no head, antes de os botões existirem.
+      document.addEventListener('DOMContentLoaded', function() {
+        document.querySelectorAll('#theme-toggle, #theme-btn').forEach(function(btn) {
+          btn.style.display = 'none';
+        });
+      });
 
       window.addEventListener('message', function(e) {
+        if (e.source !== window.parent || e.origin !== location.origin) return;
         if (e.data && e.data.type === 'bova11-theme') {
           if (e.data.dark) {
             document.documentElement.setAttribute('data-theme', 'dark');
