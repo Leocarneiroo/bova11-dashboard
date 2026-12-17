@@ -34,10 +34,6 @@ _DESTINATION_IDS = {
     "Placar": "placar",
 }
 
-# Destinos visíveis diretamente na barra inferior móvel; os demais ficam em "Mais".
-_MOBILE_DIRECT = ("Hoje", "Próximo pregão", "Posições", "Placar")
-
-
 def _clean_tag(value):
     return "" if value is None else str(value)
 
@@ -331,7 +327,7 @@ def _render_nav(modules, unavailable_set, initial_file):
         )
 
     return (
-        '<nav class="sidebar" id="sidebar" aria-label="Destinos e detalhes dos módulos">'
+        '<nav class="sidebar" id="sidebar" inert aria-label="Destinos e detalhes dos módulos">'
         '<div class="sidebar-head"><span class="nav-kicker">Navegação</span>'
         '<button type="button" class="sidebar-close" id="sidebar-close" '
         'onclick="closeSidebar()" aria-label="Fechar navegação">Fechar</button></div>'
@@ -344,37 +340,6 @@ def _render_nav(modules, unavailable_set, initial_file):
             shortcuts="".join(shortcuts),
             groups="".join(groups_html),
         )
-    )
-
-
-def _render_bottom_nav():
-    labels = {
-        "Hoje": "Hoje",
-        "Próximo pregão": "Próximo",
-        "Posições": "Posições",
-        "Placar": "Placar",
-    }
-    buttons = []
-    for destination in _MOBILE_DIRECT:
-        shortened = labels[destination]
-        buttons.append(
-            '<button type="button" class="bottom-btn" data-bottom-destination="{dest}" '
-            'onclick="openDestination(this.dataset.bottomDestination)" '
-            'aria-label="{full}">{short}</button>'.format(
-                dest=_escape(destination),
-                full=_escape(destination if destination != "Próximo pregão" else "Próximo pregão"),
-                short=_escape(shortened),
-            )
-        )
-    buttons.append(
-        '<button type="button" class="bottom-btn" id="bottom-more" '
-        'onclick="toggleSidebar()" aria-controls="sidebar" aria-expanded="false" '
-        'aria-label="Mais destinos e detalhes">Mais</button>'
-    )
-    return (
-        '<nav class="bottom-nav" aria-label="Navegação rápida">'
-        + "".join(buttons)
-        + "</nav>"
     )
 
 
@@ -394,7 +359,6 @@ _CSS = r"""
     --danger: #b33530;
     --focus: #1d4ed8;
     --shadow: 0 14px 36px rgba(20, 20, 18, 0.10);
-    --bottom-h: 56px;
     --font: 'Instrument Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -570,8 +534,14 @@ button:focus-visible, a:focus-visible, iframe:focus-visible {
     overflow: hidden;
 }
 .sidebar {
-    width: 272px;
-    flex: 0 0 272px;
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(88vw, 320px);
+    z-index: 70;
+    visibility: hidden;
+    transform: translateX(-105%);
+    transition: transform 0.22s ease, visibility 0.22s ease;
+    box-shadow: var(--shadow);
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -579,6 +549,7 @@ button:focus-visible, a:focus-visible, iframe:focus-visible {
     background: var(--surface);
     border-right: 1px solid var(--border);
 }
+.sidebar.open { transition-property: transform; visibility: visible; transform: translateX(0); }
 .sidebar-head {
     display: flex;
     align-items: center;
@@ -594,7 +565,6 @@ button:focus-visible, a:focus-visible, iframe:focus-visible {
     color: var(--soft);
 }
 .sidebar-close {
-    display: none;
     min-height: 44px;
     min-width: 44px;
     padding: 0 12px;
@@ -712,8 +682,8 @@ button:focus-visible, a:focus-visible, iframe:focus-visible {
 }
 .badge-shortcut { color: var(--accent); border-color: var(--accent); }
 .badge-unavailable { color: var(--danger); border-color: var(--danger); }
+.overlay.open { opacity: 1; visibility: visible; }
 .overlay {
-    display: none;
     position: fixed;
     inset: 0;
     z-index: 60;
@@ -778,14 +748,22 @@ button:focus-visible, a:focus-visible, iframe:focus-visible {
     font-weight: 700;
     font-size: 0.82rem;
 }
-.bottom-nav { display: none; }
+#menu-toggle {
+    flex: 0 0 48px;
+    min-height: 48px;
+    font-size: 1.4rem;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+}
+#menu-toggle:hover { background: var(--accent-soft); }
 
 @media (max-width: 899px) {
-    .app { padding-bottom: calc(var(--bottom-h) + env(safe-area-inset-bottom, 0px)); }
+    .theme-text { display: none; }
+    .theme-toggle { min-width: 44px; justify-content: center; }
     .app-header { padding: 8px 10px; gap: 6px 10px; }
     .brand-block { flex-direction: row; align-items: baseline; gap: 6px; }
     .brand-sub { display: none; }
-    .current-block { flex: 1 1 150px; }
+    .current-block { flex: 1 1 90px; }
     .current-desc { display: none; }
     .context-grid {
         order: 5;
@@ -803,61 +781,13 @@ button:focus-visible, a:focus-visible, iframe:focus-visible {
         font-size: 0.72rem;
     }
     .meta-sub { display: none; }
-    .sidebar {
-        position: fixed;
-        top: 0;
-        left: 0;
-        bottom: calc(var(--bottom-h) + env(safe-area-inset-bottom, 0px));
-        width: min(88vw, 320px);
-        max-width: 320px;
-        transform: translateX(-105%);
-        transition: transform 0.22s ease;
-        z-index: 70;
-        border-right: 1px solid var(--border);
-        border-top-right-radius: 16px;
-        box-shadow: var(--shadow);
-    }
-    .sidebar.open { transform: translateX(0); }
-    .sidebar-close { display: inline-flex; align-items: center; justify-content: center; }
-    .overlay { display: block; }
-    .overlay.open { opacity: 1; visibility: visible; }
     .main-content { padding: 8px; }
-    .bottom-nav {
-        display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
-        gap: 2px;
-        position: fixed;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        z-index: 80;
-        padding: 4px 4px calc(4px + env(safe-area-inset-bottom, 0px));
-        background: var(--surface);
-        border-top: 1px solid var(--border);
-    }
-    .bottom-btn {
-        min-width: 0;
-        min-height: 48px;
-        padding: 4px 1px;
-        border-radius: 10px;
-        font-size: 0.72rem;
-        font-weight: 700;
-        line-height: 1.1;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .bottom-btn.active, .bottom-btn[aria-current="true"] {
-        background: var(--accent-soft);
-        color: var(--accent);
-    }
 }
 
 @media (max-width: 340px) {
     .app-header { padding: 7px 8px; }
     .theme-toggle { padding: 0 9px; font-size: 0.72rem; }
     .context-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-    .bottom-btn { font-size: 0.68rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -930,15 +860,6 @@ _JS_TEMPLATE = r"""
                 if (active) button.setAttribute('aria-current', 'true');
                 else button.removeAttribute('aria-current');
             });
-            const direct = ['Hoje', 'Próximo pregão', 'Posições', 'Placar'];
-            document.querySelectorAll('[data-bottom-destination]').forEach(button => {
-                const active = activeGroup !== null && button.dataset.bottomDestination === activeGroup;
-                button.classList.toggle('active', active);
-                if (active) button.setAttribute('aria-current', 'true');
-                else button.removeAttribute('aria-current');
-            });
-            const more = document.getElementById('bottom-more');
-            if (more) more.classList.toggle('active', activeGroup !== null && direct.indexOf(activeGroup) === -1);
         }
 
         function updateContext(url) {
@@ -1083,35 +1004,23 @@ _JS_TEMPLATE = r"""
             else showFallback('');
         }
 
-        function toggleSidebar(force) {
+        function toggleSidebar(open = true) {
             const sidebar = document.getElementById('sidebar');
-            const overlay = document.getElementById('overlay');
-            const more = document.getElementById('bottom-more');
-            if (!sidebar) return;
-            const open = typeof force === 'boolean' ? force : !sidebar.classList.contains('open');
+            const button = document.getElementById('menu-toggle');
+            if (open === sidebar.classList.contains('open')) return;
+            sidebar.inert = !open;
             sidebar.classList.toggle('open', open);
-            if (overlay) overlay.classList.toggle('open', open);
-            document.body.classList.toggle('nav-open', open);
-            if (more) more.setAttribute('aria-expanded', open ? 'true' : 'false');
-            if (open) {
-                const first = sidebar.querySelector('button');
-                if (first) first.focus();
-            } else if (more) {
-                more.focus();
-            }
+            document.getElementById('overlay').classList.toggle('open', open);
+            button.setAttribute('aria-expanded', String(open));
+            document.querySelectorAll('.app-header, .skip-link, .main-content').forEach(el => {
+                el.inert = open;
+            });
+            if (open) document.getElementById('sidebar-close').focus();
+            else button.focus();
         }
 
         function closeSidebar() {
-            const sidebar = document.getElementById('sidebar');
-            if (!sidebar) return;
-            const wasOpen = sidebar.classList.contains('open');
-            sidebar.classList.remove('open');
-            const overlay = document.getElementById('overlay');
-            if (overlay) overlay.classList.remove('open');
-            document.body.classList.remove('nav-open');
-            const more = document.getElementById('bottom-more');
-            if (more) more.setAttribute('aria-expanded', 'false');
-            if (wasOpen && more) more.focus();
+            toggleSidebar(false);
         }
 
         window.addEventListener('storage', function(event) {
@@ -1209,6 +1118,8 @@ __CSS__
     <a class="skip-link" href="#main-content">Pular para o conteúdo</a>
     <div class="app">
         <header class="app-header">
+            <button id="menu-toggle" type="button" aria-label="Abrir menu" title="Abrir menu"
+                    aria-controls="sidebar" aria-expanded="false" onclick="toggleSidebar()">☰</button>
             <div class="brand-block">
                 <span class="brand-mark">BOVA11</span>
                 <span class="brand-sub">Painel unificado</span>
@@ -1243,7 +1154,6 @@ __NAV__
                 </section>
             </main>
         </div>
-__BOTTOM_NAV__
     </div>
     <script>
 __JS__
@@ -1290,7 +1200,6 @@ __JS__
         "__FALLBACK_TITLE__": _escape(fallback_title),
         "__FALLBACK_MESSAGE__": _escape(fallback_message),
         "__FALLBACK_ACTION_HIDDEN__": action_hidden,
-        "__BOTTOM_NAV__": _render_bottom_nav(),
         "__JS__": js,
     }
     body = re.sub(

@@ -152,7 +152,7 @@ class IndexGenerationTests(unittest.TestCase):
         self.assertIn("const MODULE_MAP = ", html)
         self.assertIn("const DASHBOARD_VERSION = ", html)
 
-    def test_six_destinations_shortcuts_details_and_mobile_more(self):
+    def test_six_destinations_shortcuts_and_collapsed_menu(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = nav.gerar_index_html(
                 "27mai", "28mai", "27/Mai", "28/Mai", "teste", output_dir=tmpdir
@@ -169,13 +169,12 @@ class IndexGenerationTests(unittest.TestCase):
         for detail_file in BASE_FILES:
             self.assertIn('data-file="{}"'.format(detail_file), html)
 
-        bottom_nav = html.split('<nav class="bottom-nav"', 1)[1].split("</nav>", 1)[0]
-        for label in ("Hoje", "Próximo", "Posições", "Placar", "Mais"):
-            self.assertIn(">{}<".format(label), bottom_nav)
-        self.assertIn('id="bottom-more"', bottom_nav)
-        self.assertIn('aria-controls="sidebar"', bottom_nav)
-        self.assertIn('aria-expanded="false"', html)
-        # "Mais" abre a navegação lateral, que contém os dois destinos extras.
+        self.assertNotIn('class="bottom-nav"', html)
+        self.assertIn('id="menu-toggle"', html)
+        self.assertIn('aria-controls="sidebar" aria-expanded="false"', html)
+        self.assertIn('id="sidebar" inert', html)
+        self.assertIn('sidebar.inert = !open', html)
+        self.assertIn('button.focus()', html)
         sidebar = html.split('<nav class="sidebar"', 1)[1].split("</nav>", 1)[0]
         self.assertIn("Exposições", sidebar)
         self.assertIn("Volatilidade", sidebar)
@@ -341,7 +340,7 @@ class IndexGenerationTests(unittest.TestCase):
         self.assertIn('class="skip-link"', html)
         self.assertIn('href="#main-content"', html)
         self.assertIn('aria-label="Destinos e detalhes dos módulos"', html)
-        self.assertIn('aria-label="Navegação rápida"', html)
+        self.assertIn('aria-label="Abrir menu"', html)
         self.assertIn('role="alert"', html)
         self.assertIn('aria-live="assertive"', html)
         self.assertIn('aria-current="page"', html)
