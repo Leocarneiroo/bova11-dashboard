@@ -708,7 +708,7 @@ def change_format(value):
 
 def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi, total_vol, DATA_D1, DATA_D,
                   missing_expiries=None, aggregate_flips=None, aggregate_model_regime="Indisponível",
-                  reference_date=None, aggregate_iv_coverage=None, aggregate_gamma_coverage=None, data_year=None):
+                  reference_date=None, aggregate_iv_coverage=None, aggregate_gamma_coverage=None, data_year=None, technical_html=""):
     """Gera HTML completo de insights."""
     COLORS = {
         'red': ('var(--red)', 'rgba(207,34,46,.08)'),
@@ -1123,12 +1123,11 @@ th:first-child,td:first-child{text-align:left}
     <div class="page-copy">
       <div class="page-kicker">Hoje / Insights</div>
       <h1>Insights analíticos</h1>
-      <p class="page-desc">__DATA_D1__ → __DATA_D__/__ANO__ · Spot __SPOT__ · resumo, cobertura e participação primeiro.</p>
+      <p class="page-desc">__DATA_D1__ → __DATA_D__/__ANO__ · Spot __SPOT__ · análise técnica e estrutura de opções.</p>
     </div>
     <div><button id="theme-toggle" class="theme-toggle" aria-label="Alternar tema claro e escuro" onclick="toggleTheme()">Tema</button></div>
   </header>
 
-  <section class="summary-grid">__SUMMARY_CARDS__</section>
 
   <section class="conclusion-box">
     <div class="conclusion-head">
@@ -1138,6 +1137,8 @@ th:first-child,td:first-child{text-align:left}
     <ul class="conclusion-list">__CONCLUSION_LIST__</ul>
   </section>
 
+  __TECHNICAL__
+  <section class="summary-grid">__SUMMARY_CARDS__</section>
   __SUMMARY_TABLE__
 
   <section class="selector-wrap">
@@ -1175,6 +1176,7 @@ document.querySelectorAll('.exp-chip').forEach(chip => {
         "__SPOT__": f"{spot:.2f}",
         "__SUMMARY_CARDS__": summary_cards_html,
         "__CONCLUSION_LIST__": conclusion_html,
+        "__TECHNICAL__": technical_html,
         "__SUMMARY_TABLE__": summary_table_html,
         "__SELECTOR_HTML__": selector_html,
         "__EXP_PANELS__": exp_html,
@@ -1315,10 +1317,12 @@ def main():
     if missing_expiries:
         total_oi = total_vol = None
     # Generate HTML
+    from bova11_technical import daily_chart
     generate_html(insights, SPOT, gt_all, agg_flip, agg_regime, total_oi, total_vol, DATA_D1, DATA_D,
                   missing_expiries=missing_expiries, aggregate_flips=roots, aggregate_model_regime=aggregate_model_regime,
                   reference_date=reference_iso, aggregate_iv_coverage=aggregate_iv_coverage,
-                  aggregate_gamma_coverage=aggregate_gamma_coverage, data_year=reference_year)
+                  aggregate_gamma_coverage=aggregate_gamma_coverage, data_year=reference_year,
+                  technical_html=daily_chart(reference_iso, SPOT))
     print("\n  CONCLUÍDO ✅")
 
 

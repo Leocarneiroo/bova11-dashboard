@@ -61,7 +61,7 @@ def build_dashboard_modules(tag_d1, tag_d, data_d1, data_d):
             "file": "bova11_insights_{}_vs_{}.html".format(str_d1, str_d),
             "group": "Hoje",
             "priority": 2,
-            "description": "Leitura por vencimento com os dados e a cobertura que sustentam cada conclusão.",
+            "description": "Gráfico diário, semanal e mensal, indicadores técnicos e análise por vencimento.",
             "quick": True,
         },
         {

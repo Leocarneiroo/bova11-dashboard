@@ -1,0 +1,509 @@
+<style>
+  #ta {
+    --up: #008273;
+    --dn: #c4423b;
+    --gold: #ab6100;
+    --violet: #935bc7;
+    --blue: #2364cd;
+    color: var(--text);
+    background: var(--surface);
+    padding: 16px;
+    border-radius: 12px;
+    margin: 16px 0;
+    font: 14px var(--font);
+    font-variant-numeric: tabular-nums;
+    min-width: 0;
+  }
+  [data-theme="dark"] #ta {
+    --up: #35d0b3;
+    --dn: #ff8076;
+    --gold: #ffc056;
+    --violet: #cc99ff;
+    --blue: #73afff;
+  }
+  #ta header,
+  #ta footer,
+  #ta .controls,
+  #ta .group {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  #ta header,
+  #ta footer {
+    justify-content: space-between;
+  }
+  #ta h2 {
+    font-size: 18px;
+    letter-spacing: -0.5px;
+  }
+  #ta button {
+    font: 600 12px var(--font);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    min-height: 40px;
+    padding: 0 9px;
+    background: none;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  #ta button[aria-pressed="true"] {
+    color: var(--text);
+    background: var(--surface-3);
+  }
+  #ta header button[aria-pressed="true"] {
+    color: var(--up);
+    border-color: currentColor;
+  }
+  #ta button:hover {
+    border-color: var(--muted);
+  }
+  #ta button:disabled {
+    opacity: 0.45;
+  }
+  #ta i {
+    display: inline-block;
+    width: 11px;
+    border-top: 3px solid;
+    margin-right: 5px;
+    vertical-align: middle;
+  }
+  #ta [aria-pressed="false"] i {
+    opacity: 0.25;
+  }
+  #ta canvas {
+    display: block;
+    width: 100%;
+    height: 540px;
+    touch-action: pan-y;
+    cursor: crosshair;
+  }
+  #ta .prices,
+  #ta .stats,
+  #ta .caption,
+  #ta footer {
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.65;
+  }
+  #ta .prices {
+    padding: 8px 0;
+  }
+  #ta .stats {
+    padding: 7px 0;
+    border-block: 1px solid var(--border);
+  }
+  #ta .stats span,
+  #ta .prices span {
+    display: inline-block;
+    margin-right: 12px;
+  }
+  #ta footer {
+    margin-top: 6px;
+  }
+  #ta footer button {
+    font-size: 18px;
+    width: 40px;
+  }
+  #ta .reading {
+    margin: 8px 0;
+    line-height: 1.5;
+  }
+  #ta .averages {
+    min-height: 28px;
+    padding: 5px 0;
+  }
+  #ta .caption {
+    margin-top: 6px;
+  }
+  @media (max-width: 600px) {
+    #ta {
+      padding: 9px;
+    }
+    #ta canvas {
+      height: 470px;
+    }
+    #ta button {
+      padding: 0 6px;
+      min-height: 44px;
+    }
+    #ta .prices span {
+      margin-right: 7px;
+    }
+    #ta .prices,
+    #ta .stats {
+      font-size: 11px;
+    }
+  }
+</style>
+<section id="ta" aria-label="Gráfico técnico do BOVA11">
+  <header>
+    <h2>Análise técnica</h2>
+    <div class="group horizons"></div>
+  </header>
+  <div class="prices quote"></div>
+  <div class="controls"></div>
+  <div class="prices averages"></div>
+  <canvas
+    tabindex="0"
+    aria-label="Preço, volume em cotas, MACD e IFR. Use as setas para percorrer os candles."
+  ></canvas>
+  <div class="stats"></div>
+  <footer>
+    <span>Toque ou passe o mouse no gráfico</span>
+    <div class="group">
+      <button aria-label="Mostrar mais períodos">−</button><span></span
+      ><button aria-label="Mostrar menos períodos">+</button>
+    </div>
+  </footer>
+  <p class="reading"></p>
+  <p class="caption">
+    Yahoo Finance · BOVA11.SA · Preço sem ajuste de dividendos · Volume em
+    cotas. __EXCLUDED__ registros excluídos por inconsistência ou ausência de
+    negociação. O último candle semanal ou mensal pode estar em formação.
+  </p>
+</section>
+<script>
+  (() => {
+    const series = __SERIES__;
+    const root = document.querySelector("#ta"),
+      $ = (s) => root.querySelector(s),
+      canvas = $("canvas"),
+      ctx = canvas.getContext("2d");
+    const keys = ["ema8", "ema21", "ema50", "ema100", "ema200", "bb", "kc"],
+      names = [
+        "EMA 8",
+        "EMA 21",
+        "EMA 50",
+        "EMA 100",
+        "EMA 200",
+        "Bollinger",
+        "Keltner",
+      ],
+      colors = [
+        "--gold",
+        "--blue",
+        "--violet",
+        "--dn",
+        "--up",
+        "--blue",
+        "--gold",
+      ],
+      active = [true, true, true, false, false, true, false];
+    const periods = ["Diário", "Semanal", "Mensal"];
+    const fmt = (x) => (x == null ? "—" : x.toFixed(2).replace(".", ",")),
+      date = (d) => d.split("-").reverse().join("/"),
+      vol = (x) => (x >= 1e6 ? fmt(x / 1e6) + " M" : fmt(x / 1e3) + " mil");
+    let horizon = 0,
+      limit = root.clientWidth < 520 ? 32 : 64,
+      cursor = null,
+      step;
+    function buttons(target, labels, handler) {
+      labels.forEach((name, i) => {
+        const b = document.createElement("button");
+        b.textContent = name;
+        b.onclick = () => {
+          handler(i);
+          cursor = null;
+          draw();
+        };
+        $(target).append(b);
+      });
+    }
+    buttons(".horizons", periods, (i) => (horizon = i));
+    buttons(".controls", names, (i) => (active[i] = !active[i]));
+    function draw() {
+      const style = getComputedStyle(root),
+        color = (k) => style.getPropertyValue(k).trim(),
+        up = color("--up"),
+        dn = color("--dn"),
+        muted = color("--muted"),
+        ink = color("--text"),
+        grid = color("--border");
+      const w = canvas.clientWidth,
+        h = canvas.clientHeight,
+        dpr = window.devicePixelRatio || 1;
+      if (!w) return;
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      ctx.scale(dpr, dpr);
+      const rows = series[horizon].slice(-limit),
+        n = rows.length,
+        last = rows[n - 1],
+        r = rows[cursor] || last;
+      const left = 5,
+        right = w - 52,
+        top = 13,
+        bottom = h - 281;
+      step = (right - left) / n;
+      const X = (i) => left + step * (i + 0.5),
+        bw = step * 0.63;
+      const samples = rows.flatMap((d) => [d.Low, d.High]);
+      keys.forEach((k, i) => {
+        const b = $(".controls").children[i],
+          c = color(colors[i]);
+        b.setAttribute("aria-pressed", active[i]);
+        b.innerHTML = '<i style="color:' + c + '"></i>' + names[i];
+        if (active[i])
+          for (const d of rows)
+            if (d[k] != null)
+              samples.push(...(i < 5 ? [d[k]] : [d[k + "Lo"], d[k + "Hi"]]));
+      });
+      periods.forEach((_, i) =>
+        $(".horizons").children[i].setAttribute("aria-pressed", i === horizon),
+      );
+      const max = Math.max(...samples),
+        min = Math.min(...samples),
+        Y = (p) => top + ((max - p) / (max - min || 1)) * (bottom - top);
+      function text(t, x, y, c = muted, align = "left") {
+        ctx.font = "11px Arial";
+        ctx.textAlign = align;
+        ctx.fillStyle = c;
+        ctx.fillText(t, x, y);
+      }
+      function line(points, c, width = 1, dash = []) {
+        ctx.beginPath();
+        for (const [x, y] of points) ctx.lineTo(x, y);
+        ctx.strokeStyle = c;
+        ctx.lineWidth = width;
+        ctx.setLineDash(dash);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      function rule(y, c = grid, dash = []) {
+        line(
+          [
+            [left, y],
+            [right, y],
+          ],
+          c,
+          1,
+          dash,
+        );
+      }
+      function points(key, scale) {
+        return rows.flatMap((d, i) =>
+          d[key] == null ? [] : [[X(i), scale(d[key])]],
+        );
+      }
+      for (let j = 0; j <= 5; j++) {
+        let p = max - ((max - min) * j) / 5;
+        rule(Y(p));
+        if (Math.abs(Y(p) - Y(last.Close)) > 16)
+          text(fmt(p), right + 4, Y(p) + 4);
+      }
+      for (const i of [5, 6]) {
+        if (!active[i]) continue;
+        const k = keys[i],
+          a = points(k + "Hi", Y),
+          b = points(k + "Lo", Y),
+          c = color(colors[i]);
+        ctx.beginPath();
+        for (const [x, y] of a.concat(b.slice().reverse())) ctx.lineTo(x, y);
+        ctx.globalAlpha = 0.07;
+        ctx.fillStyle = c;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        for (const p of [a, b]) line(p, c, 1, i === 6 ? [4, 3] : []);
+        line(points(k, Y), c, 1, [2, 4]);
+      }
+      const maxV = Math.max(...rows.map((d) => d.Volume)),
+        vBase = bottom + 77;
+      rows.forEach((d, i) => {
+        const x = X(i),
+          c = d.Close >= d.Open ? up : dn;
+        line(
+          [
+            [x, Y(d.High)],
+            [x, Y(d.Low)],
+          ],
+          c,
+        );
+        ctx.fillStyle = c;
+        ctx.fillRect(
+          x - bw / 2,
+          Y(Math.max(d.Open, d.Close)),
+          bw,
+          Math.max(1, Math.abs(Y(d.Open) - Y(d.Close))),
+        );
+        ctx.globalAlpha = 0.7;
+        ctx.fillRect(x - bw / 2, vBase, bw, (-42 * d.Volume) / maxV);
+        ctx.globalAlpha = 1;
+      });
+      keys.slice(0, 5).forEach((k, i) => {
+        if (active[i]) line(points(k, Y), color(colors[i]), 1.55);
+      });
+      const closeY = Y(last.Close),
+        closeColor = last.Close >= last.Open ? up : dn;
+      rule(closeY, closeColor, [3, 4]);
+      ctx.fillStyle = closeColor;
+      ctx.fillRect(right, closeY - 9, 52, 18);
+      text(
+        fmt(last.Close),
+        right + 26,
+        closeY + 4,
+        color("--surface"),
+        "center",
+      );
+      text("Volume · " + vol(r.Volume) + " cotas", left, bottom + 25, ink);
+      rule(vBase);
+      const origin = vBase + 65,
+        extent = Math.max(
+          0.001,
+          ...rows.flatMap((d) => [
+            Math.abs(d.macd),
+            Math.abs(d.signal),
+            Math.abs(d.hist),
+          ]),
+        ),
+        M = (x) => origin - (x / extent) * 36;
+      text("MACD " + fmt(r.macd), left, vBase + 17, color("--blue"));
+      text(
+        "Sinal " + fmt(r.signal),
+        w < 350 ? 86 : 105,
+        vBase + 17,
+        color("--gold"),
+      );
+      text(
+        "Hist. " + fmt(r.hist),
+        w < 350 ? 165 : 198,
+        vBase + 17,
+        r.hist >= 0 ? up : dn,
+      );
+      rule(origin);
+      text("0", right + 5, origin + 4);
+      rows.forEach((d, i) => {
+        if (d.hist != null) {
+          ctx.fillStyle = d.hist >= 0 ? up : dn;
+          ctx.fillRect(X(i) - bw / 2, origin, bw, M(d.hist) - origin);
+        }
+      });
+      line(points("macd", M), color("--blue"), 1.5);
+      line(points("signal", M), color("--gold"), 1.5);
+      rule(origin + 43);
+      text("IFR 14 · " + fmt(r.rsi), left, origin + 60, ink);
+      const R = (v) => h - 23 - v * 0.65;
+      for (const v of [30, 70]) {
+        rule(R(v), grid, [4, 3]);
+        text(v, right + 5, R(v) + 4);
+      }
+      line(points("rsi", R), color("--violet"), 1.6);
+      const ticks = w < 450 ? 4 : 7;
+      for (let j = 0; j < ticks; j++) {
+        let i = Math.round(((n - 1) * j) / (ticks - 1)),
+          s = date(rows[i].date);
+        text(
+          horizon ? s.slice(3) : s.slice(0, 5),
+          X(i),
+          h - 5,
+          muted,
+          j === 0 ? "left" : j === ticks - 1 ? "right" : "center",
+        );
+      }
+      if (cursor != null)
+        line(
+          [
+            [X(cursor), top],
+            [X(cursor), h - 20],
+          ],
+          muted,
+          1,
+          [3, 4],
+        );
+      $(".quote").innerHTML = [
+        date(r.date),
+        "Abert. " + fmt(r.Open),
+        "Máx. " + fmt(r.High),
+        "Mín. " + fmt(r.Low),
+        "Fech. R$ " + fmt(r.Close),
+      ]
+        .map((v) => "<span>" + v + "</span>")
+        .join("");
+      $(".averages").innerHTML = keys
+        .slice(0, 5)
+        .map((k, i) =>
+          active[i]
+            ? '<span style="color:' +
+              color(colors[i]) +
+              '">' +
+              names[i] +
+              " · " +
+              fmt(r[k]) +
+              "</span>"
+            : "",
+        )
+        .join("");
+      $(".stats").innerHTML = ["bb", "kc"]
+        .map(
+          (k, i) =>
+            "<div><span>" +
+            (i ? "Keltner (20 × 1,5)" : "Bollinger (20 × 2)") +
+            "</span><span>Inf. " +
+            fmt(r[k + "Lo"]) +
+            "</span><span>Centro " +
+            fmt(r[k]) +
+            "</span><span>Sup. " +
+            fmt(r[k + "Hi"]) +
+            "</span></div>",
+        )
+        .join("");
+      $("footer .group span").textContent = n + " períodos";
+      $("footer button").disabled = n >= series[horizon].length;
+      $("footer button:last-child").disabled = limit <= 16;
+      const averages = keys.slice(0, 5).filter(k => last[k] != null);
+      const above = averages.filter(k => last.Close > last[k]).length;
+      const belowAll = averages.every(k => last.Close < last[k]);
+      const trend = !averages.length ? "Histórico insuficiente para médias."
+        : belowAll ? "Fechamento abaixo de todas as médias disponíveis."
+        : `Fechamento acima de ${above} das ${averages.length} médias disponíveis.`;
+      const momentum = last.hist == null ? "Histórico insuficiente para MACD."
+        : `Histograma do MACD (12, 26, 9) em ${fmt(last.hist)} ante ${fmt(rows[n - 2].hist)} no período anterior.`;
+      $(".reading").textContent = `${periods[horizon]} · ${date(last.date)} — ${trend} ${momentum}`;
+    }
+    root.querySelectorAll("footer button").forEach(
+      (b, i) =>
+        (b.onclick = () => {
+          limit = Math.min(180, Math.max(16, limit + (i ? -16 : 16)));
+          cursor = null;
+          draw();
+        }),
+    );
+    canvas.onpointermove = canvas.onpointerdown = (e) => {
+      cursor = Math.min(
+        series[horizon].length - 1,
+        limit - 1,
+        Math.max(
+          0,
+          Math.floor(
+            (e.clientX - canvas.getBoundingClientRect().left - 5) / step,
+          ),
+        ),
+      );
+      draw();
+    };
+    canvas.onpointerleave = (e) => {
+      if (e.pointerType === "mouse") {
+        cursor = null;
+        draw();
+      }
+    };
+    canvas.onkeydown = (e) => {
+      if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
+        e.preventDefault();
+        let end = Math.min(limit, series[horizon].length) - 1;
+        cursor = Math.min(
+          end,
+          Math.max(0, (cursor ?? end) + (e.key === "ArrowLeft" ? -1 : 1)),
+        );
+        draw();
+      }
+    };
+    new ResizeObserver(draw).observe(canvas);
+    new MutationObserver(draw).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    draw();
+  })();
+</script>
