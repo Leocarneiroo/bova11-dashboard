@@ -48,10 +48,35 @@ from bova11_inventory import build_flow_scenario, simulate_inventory_uncertainty
 from bova11_expiry_family import matches_expiry_label
 from bova11_market_gamma import greek_is_valid, summarize_gamma_profiles, missing_previous_expiries
 import bova11_tex_dex_vex as gamma_model
+from bova11_exposure_scenarios import ESTIMATED_MIN_COVERAGE
 
 # Thresholds in millions after removal of the legacy contract multiplier.
 VEX_HIGH_THRESHOLD_M = 5.0
 TEX_HIGH_THRESHOLD_M = 2.0
+
+# Estimativa condicional: mesma convenção legada da matriz, mas separada do
+# observado. Abaixo deste piso de cobertura por OI a classificação estimada
+# fica indisponível (o valor parcial ainda pode ser exibido como parcial).
+
+_ESTIMATED_METRIC_ORDER = ("gex", "dex", "vex", "tex")
+_ESTIMATED_GREEKS = {
+    "gex": "gamma",
+    "dex": "delta",
+    "vex": "vega",
+    "tex": "theta",
+}
+_ESTIMATED_LABELS = {
+    "gex": "GEX",
+    "dex": "DEX",
+    "vex": "VEX",
+    "tex": "TEX",
+}
+_ESTIMATED_UNITS = {
+    "gex": "R$ mi por movimento de 1% no spot (call+/put−)",
+    "dex": "R$ em delta financeiro (Δ × OI × spot)",
+    "vex": "Σ vega × OI na unidade bruta legada",
+    "tex": "Σ theta × OI na unidade bruta legada",
+}
 
 # ═══════════════════════════════════════════════════════════════
 # 1. PARSER B3
@@ -1297,6 +1322,571 @@ def partial_attribution(previous, current, args, previous_day, rate):
             f"em D · R$ por 1% · {detail}. Exclui entradas, saídas e séries incompletas.")
 
 
+def _estimated_finite(value):
+    """Converte número finito sem transformar ausência/NaN em zero."""
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _estimated_legacy_contribution(metric, side, greek_value, oi, spot):
+    """Contribuição por série na convenção legada da matriz 4D."""
+    if metric == "gex":
+        if side == "call":
+            sign = 1.0
+        elif side == "put":
+            sign = -1.0
+        else:
+            return None
+        if spot is None or spot <= 0:
+            return None
+        return sign * greek_value * oi * spot * spot * 0.01
+    if metric == "dex":
+        if spot is None or spot <= 0:
+            return None
+        return greek_value * oi * spot
+    return greek_value * oi
+
+
+def _estimated_bsm_for_record(record, spot, rate):
+    iv = _estimated_finite(record.get("iv"))
+    if iv is None or iv <= 0 or spot is None or spot <= 0:
+        return None
+    return bs_greeks(spot, record.get("strike"), iv, record.get("T"),
+                     record.get("side"), rate) or None
+
+
+def _estimated_missing_reason(record, greek):
+    iv = _estimated_finite(record.get("iv"))
+    if iv is None or iv <= 0:
+        detail = record.get("iv_reason") or record.get("iv_method")
+        suffix = f" ({detail})" if detail else ""
+        return "sem IV válida na superfície" + suffix
+    return f"{greek} indisponível no BSM"
+
+
+def _estimated_add_reason(acc, reason, oi):
+    bucket = acc["leg_reasons"].setdefault(reason, {"legs": 0, "oi": 0.0})
+    bucket["legs"] += 1
+    if oi is not None:
+        bucket["oi"] += oi
+
+
+def _estimated_metric_signal(metric, value_m):
+    if value_m is None:
+        return "N/A"
+    if metric == "gex":
+        if value_m > 0:
+            return "LONG"
+        if value_m < 0:
+            return "SHORT"
+        return "N/A"
+    if metric == "dex":
+        if value_m > 0:
+            return "POS"
+        if value_m < 0:
+            return "NEG"
+        return "N/A"
+    if metric == "vex":
+        return "ALTO" if abs(value_m) > VEX_HIGH_THRESHOLD_M else "BAIXO"
+    if metric == "tex":
+        return "ALTO" if abs(value_m) > TEX_HIGH_THRESHOLD_M else "BAIXO"
+    return "N/A"
+
+
+def estimated_legacy_diagnostic(records, spot, *, rate=None, scale_hypothesis=False):
+    """Diagnóstico condicional estimado, separado do observado.
+
+    Compara dois modos na convenção legada da matriz 4D:
+
+    * ``combined``: grega informada (``greek_sources[greek] == "input"``)
+      prioritária; lacunas preenchidas por BSM uniforme com a IV da superfície.
+    * ``bsm``: todas as gregas recalculadas por BSM com a IV da superfície.
+
+    GEX usa call+/put−; DEX usa delta financeiro; VEX/TEX somam vega/theta × OI.
+    Ausências não viram zero. A classificação só é emitida com
+    ``scale_hypothesis=True`` e cobertura por OI >= ``ESTIMATED_MIN_COVERAGE``.
+    """
+    record_list = list(records or [])
+    rate_value = gamma_model.DEFAULT_RATE if rate is None else rate
+    spot_value = _estimated_finite(spot)
+    total_legs = len(record_list)
+    known_oi = 0.0
+    unknown_oi_count = 0
+
+    parsed = []
+    for record in record_list:
+        oi = _estimated_finite(record.get("oi"))
+        if oi is None or oi < 0:
+            unknown_oi_count += 1
+            oi = None
+        else:
+            known_oi += oi
+        parsed.append((record, oi))
+
+    modes = {}
+    for mode in ("combined", "bsm"):
+        accs = {
+            metric: {
+                "any": False,
+                "value": 0.0,
+                "covered_oi": 0.0,
+                "covered_legs": 0,
+                "observed_oi": 0.0,
+                "observed_legs": 0,
+                "estimated_oi": 0.0,
+                "estimated_legs": 0,
+                "zero_legs": 0,
+                "leg_reasons": {},
+            }
+            for metric in _ESTIMATED_METRIC_ORDER
+        }
+
+        for record, oi in parsed:
+            side = str(record.get("side") or "").strip().lower()
+            greeks = record.get("greeks") if isinstance(record.get("greeks"), dict) else {}
+            sources = record.get("greek_sources") if isinstance(record.get("greek_sources"), dict) else {}
+            bsm = _estimated_bsm_for_record(record, spot_value, rate_value)
+            for metric in _ESTIMATED_METRIC_ORDER:
+                acc = accs[metric]
+                greek = _ESTIMATED_GREEKS[metric]
+                if oi is None:
+                    _estimated_add_reason(acc, "OI ausente", None)
+                    continue
+                if oi == 0:
+                    # OI zero é zero observado conhecido; não exige grega.
+                    acc["zero_legs"] += 1
+                    acc["covered_legs"] += 1
+                    acc["any"] = True
+                    continue
+                value = None
+                origin = None
+                if mode == "combined":
+                    source = sources.get(greek)
+                    informed = _estimated_finite(greeks.get(greek))
+                    if source == "input" and informed is not None:
+                        value = informed
+                        origin = "observed"
+                    elif bsm is not None:
+                        candidate = _estimated_finite(bsm.get(greek))
+                        if candidate is not None:
+                            value = candidate
+                            origin = "estimated"
+                else:
+                    if bsm is not None:
+                        candidate = _estimated_finite(bsm.get(greek))
+                        if candidate is not None:
+                            value = candidate
+                            origin = "estimated"
+                if value is None:
+                    _estimated_add_reason(acc, _estimated_missing_reason(record, greek), oi)
+                    continue
+                contribution = _estimated_legacy_contribution(metric, side, value, oi, spot_value)
+                if contribution is None:
+                    reason = "lado desconhecido" if side not in ("call", "put") else "spot inválido"
+                    _estimated_add_reason(acc, reason, oi)
+                    continue
+                acc["any"] = True
+                acc["value"] += contribution
+                acc["covered_legs"] += 1
+                acc["covered_oi"] += oi
+                if origin == "observed":
+                    acc["observed_oi"] += oi
+                    acc["observed_legs"] += 1
+                else:
+                    acc["estimated_oi"] += oi
+                    acc["estimated_legs"] += 1
+
+        metrics = {}
+        for metric in _ESTIMATED_METRIC_ORDER:
+            acc = accs[metric]
+            value = acc["value"] if acc["any"] else None
+            if mode == "combined" and metric in ("vex", "tex") and not scale_hypothesis:
+                value = None
+            value_m = value / 1e6 if value is not None else None
+            if total_legs == 0:
+                coverage_oi = None
+                coverage_count = None
+            elif unknown_oi_count:
+                coverage_oi = None
+                coverage_count = acc["covered_legs"] / total_legs
+            elif known_oi > 0:
+                coverage_oi = acc["covered_oi"] / known_oi
+                coverage_count = acc["covered_legs"] / total_legs
+            else:
+                coverage_oi = 1.0 if acc["covered_legs"] == total_legs else 0.0
+                coverage_count = acc["covered_legs"] / total_legs
+            low_coverage = bool(
+                coverage_oi is not None
+                and coverage_oi + 1e-12 < ESTIMATED_MIN_COVERAGE
+            )
+            blocking_reasons = []
+            if total_legs == 0:
+                blocking_reasons.append("sem registros na superfície de IV")
+            if unknown_oi_count:
+                blocking_reasons.append("cobertura de OI desconhecida (OI ausente)")
+            if value is None:
+                blocking_reasons.append("sem contribuição válida")
+            if low_coverage:
+                blocking_reasons.append(
+                    f"cobertura baixa ({_fmt_pct_br(coverage_oi)} < "
+                    f"{_fmt_pct_br(ESTIMATED_MIN_COVERAGE)} do OI)"
+                )
+            if value is not None and metric in ("gex", "dex") and value_m == 0:
+                blocking_reasons.append("total zero: sinal neutro não classificável na matriz")
+            if mode == "combined" and metric in ("vex", "tex") and not scale_hypothesis:
+                blocking_reasons.append("hipótese explícita de escala de Vega/Theta não assumida")
+
+            available = bool(
+                value is not None
+                and coverage_oi is not None
+                and coverage_oi + 1e-12 >= ESTIMATED_MIN_COVERAGE
+                and not (mode == "combined" and metric in ("vex", "tex") and not scale_hypothesis)
+            )
+            signal = _estimated_metric_signal(metric, value_m) if available else "N/A"
+            if metric in ("gex", "dex") and value_m == 0:
+                signal = "N/A"
+            origin_shares = {}
+            for key, oi_key, legs_key in (
+                ("observed", "observed_oi", "observed_legs"),
+                ("estimated", "estimated_oi", "estimated_legs"),
+            ):
+                share = (acc[oi_key] / known_oi) if known_oi > 0 else None
+                origin_shares[key] = {
+                    "oi": acc[oi_key],
+                    "legs": acc[legs_key],
+                    "share_oi": share,
+                }
+            unavailable_share = (
+                max(known_oi - acc["covered_oi"], 0.0) / known_oi if known_oi > 0 else None
+            )
+            origin_shares["unavailable"] = {
+                "oi": max(known_oi - acc["covered_oi"], 0.0),
+                "legs": max(total_legs - acc["covered_legs"], 0),
+                "share_oi": unavailable_share,
+            }
+            leg_reasons = [
+                {"reason": reason, "legs": data["legs"], "oi": data["oi"],
+                 "share_oi": (data["oi"] / known_oi) if known_oi > 0 else None}
+                for reason, data in sorted(
+                    acc["leg_reasons"].items(),
+                    key=lambda item: (-item[1]["oi"], -item[1]["legs"], item[0]),
+                )
+            ]
+            reasons = [item["reason"] for item in leg_reasons] + blocking_reasons
+            # Preserva ordem, remove duplicatas exatas.
+            reasons = list(dict.fromkeys(reasons))
+            metrics[metric] = {
+                "metric": metric,
+                "label": _ESTIMATED_LABELS[metric],
+                "greek": _ESTIMATED_GREEKS[metric],
+                "unit": _ESTIMATED_UNITS[metric],
+                "value": value,
+                "value_m": value_m,
+                "signal": signal,
+                "available": available,
+                "low_coverage": low_coverage,
+                "coverage_oi": coverage_oi,
+                "coverage_count": coverage_count,
+                "covered_oi": acc["covered_oi"],
+                "known_oi": known_oi,
+                "covered_legs": acc["covered_legs"],
+                "total_legs": total_legs,
+                "zero_legs": acc["zero_legs"],
+                "origins": origin_shares,
+                "leg_reasons": leg_reasons,
+                "reasons": reasons,
+                "blocking_reasons": blocking_reasons,
+                "experimental_scale": metric in ("vex", "tex"),
+                "scale_hypothesis": bool(scale_hypothesis),
+                "zero_total": bool(value_m == 0 and value is not None),
+            }
+
+        signals = {metric: metrics[metric]["signal"] for metric in _ESTIMATED_METRIC_ORDER}
+        scenario_key = tuple(signals[metric] for metric in _ESTIMATED_METRIC_ORDER)
+        scenario_reasons = []
+        if not scale_hypothesis:
+            scenario_reasons.append("hipótese explícita de escala não assumida; classificação experimental bloqueada")
+        for metric in _ESTIMATED_METRIC_ORDER:
+            metric_data = metrics[metric]
+            if not metric_data["available"]:
+                first = metric_data["blocking_reasons"][0] if metric_data["blocking_reasons"] else "indisponível"
+                scenario_reasons.append(f"{metric_data['label']}: {first}")
+            elif metric_data["signal"] == "N/A":
+                if metric_data["zero_total"]:
+                    scenario_reasons.append(
+                        f"{metric_data['label']}: total zero não define sinal na matriz"
+                    )
+                else:
+                    scenario_reasons.append(f"{metric_data['label']}: sinal indisponível")
+        scenario_ready = bool(
+            scale_hypothesis
+            and not scenario_reasons
+            and all(metrics[metric]["available"] for metric in _ESTIMATED_METRIC_ORDER)
+            and all(signals[metric] != "N/A" for metric in _ESTIMATED_METRIC_ORDER)
+            and scenario_key in SCENARIOS
+        )
+        if scenario_ready:
+            scenario_num, scenario_name = SCENARIOS[scenario_key][:2]
+            scenario_readings = INTERPRETACOES.get(scenario_num, "")
+        else:
+            scenario_key = None
+            scenario_num = None
+            scenario_name = "Indisponível"
+            scenario_readings = ""
+        modes[mode] = {
+            "mode": mode,
+            "label": ("Combinado (grega informada prioritária, lacunas BSM)"
+                      if mode == "combined" else "BSM uniforme"),
+            "metrics": metrics,
+            "known_oi": known_oi,
+            "unknown_oi_count": unknown_oi_count,
+            "total_legs": total_legs,
+            "min_coverage": ESTIMATED_MIN_COVERAGE,
+            "scale_hypothesis": bool(scale_hypothesis),
+            "experimental": True,
+            "scenario_key": scenario_key,
+            "scenario_num": scenario_num,
+            "scenario_name": scenario_name,
+            "scenario_interpretation": scenario_readings,
+            "scenario_available": bool(scenario_num is not None),
+            "scenario_reasons": list(dict.fromkeys(scenario_reasons)),
+        }
+
+    combined = modes["combined"]
+    bsm = modes["bsm"]
+    per_metric_agreement = {}
+    for metric in _ESTIMATED_METRIC_ORDER:
+        left = combined["metrics"][metric]["signal"]
+        right = bsm["metrics"][metric]["signal"]
+        if left == "N/A" or right == "N/A":
+            per_metric_agreement[metric] = None
+        else:
+            per_metric_agreement[metric] = bool(left == right)
+    both_scenarios = combined["scenario_available"] and bsm["scenario_available"]
+    same_scenario = bool(
+        both_scenarios and combined["scenario_num"] == bsm["scenario_num"]
+    )
+    agreement = {
+        "both_scenarios_available": both_scenarios,
+        "same_scenario": same_scenario if both_scenarios else None,
+        "per_metric": per_metric_agreement,
+        "divergent_metrics": [m for m in _ESTIMATED_METRIC_ORDER
+                              if per_metric_agreement[m] is False],
+        "agreeing_metrics": [m for m in _ESTIMATED_METRIC_ORDER
+                             if per_metric_agreement[m] is True],
+        "unavailable_metrics": [m for m in _ESTIMATED_METRIC_ORDER
+                                if per_metric_agreement[m] is None],
+    }
+    return {
+        "spot": spot_value,
+        "rate": rate_value,
+        "min_coverage": ESTIMATED_MIN_COVERAGE,
+        "scale_hypothesis": bool(scale_hypothesis),
+        "experimental": True,
+        "total_legs": total_legs,
+        "known_oi": known_oi,
+        "unknown_oi_count": unknown_oi_count,
+        "modes": modes,
+        "combined": combined,
+        "bsm": bsm,
+        "agreement": agreement,
+    }
+
+
+def _estimated_origin_text(metric_data):
+    parts = []
+    for key, label in (("observed", "Observado"),
+                       ("estimated", "Estimado"),
+                       ("unavailable", "Indisponível")):
+        item = metric_data["origins"][key]
+        share = item["share_oi"]
+        pct = _fmt_pct_br(share) if share is not None else "N/A"
+        parts.append(f"{label} {pct} do OI ({item['legs']} séries)")
+    return " · ".join(parts)
+
+
+def _estimated_reason_text(metric_data):
+    chunks = []
+    for item in metric_data["leg_reasons"]:
+        if item["share_oi"] is not None:
+            weight = f"{_fmt_pct_br(item['share_oi'])} do OI, {item['legs']} séries"
+        else:
+            weight = f"{item['legs']} séries"
+        chunks.append(f"{item['reason']} ({weight})")
+    for reason in metric_data["blocking_reasons"]:
+        if reason not in chunks:
+            chunks.append(reason)
+    return "; ".join(chunks) if chunks else "sem lacunas bloqueantes"
+
+
+def _estimated_signals_text(metrics):
+    return ", ".join(
+        f"{metrics[m]['label']} {_signal_display(m, metrics[m]['signal'])}"
+        for m in _ESTIMATED_METRIC_ORDER
+    )
+
+
+def estimated_diagnosis_detail(surface, args, *, scale_hypothesis=True, incomplete=False):
+    """HTML do diagnóstico condicional estimado, separado do observado."""
+    if incomplete:
+        return ('<section class="coverage-card"><div class="card-title">Diagnóstico condicional estimado</div>'
+                '<p>Indisponível por vencimentos ausentes ou vazios. A cobertura total do OI é desconhecida.</p></section>')
+    records = (surface or {}).get("records") or []
+    result = estimated_legacy_diagnostic(
+        records, args.spot_d, rate=gamma_model.DEFAULT_RATE,
+        scale_hypothesis=scale_hypothesis,
+    )
+    surface_coverage = (surface or {}).get("coverage") or {}
+    combined = result["combined"]
+    bsm = result["bsm"]
+    agreement = result["agreement"]
+
+    def scenario_line(mode_result):
+        if mode_result["scenario_available"]:
+            key = mode_result["scenario_key"]
+            return (
+                f'<p><strong>{escape(mode_result["label"])}:</strong> '
+                f'cenário #{mode_result["scenario_num"]} — '
+                f'{escape(mode_result["scenario_name"])}. '
+                f'Sinais: {escape(_estimated_signals_text(mode_result["metrics"]))}.</p>'
+            )
+        reasons = "; ".join(mode_result["scenario_reasons"]) or "motivos não informados"
+        return (
+            f'<p><strong>{escape(mode_result["label"])}:</strong> '
+            f'cenário Indisponível — {escape(reasons)}. '
+            f'Sinais: {escape(_estimated_signals_text(mode_result["metrics"]))}.</p>'
+        )
+
+    labels = _ESTIMATED_LABELS
+    if agreement["both_scenarios_available"]:
+        if agreement["same_scenario"]:
+            agreement_text = (
+                f"Concordam no cenário #{combined['scenario_num']} e nos quatro sinais."
+            )
+        else:
+            divergent = ", ".join(labels[m] for m in agreement["divergent_metrics"]) or "nenhuma métrica"
+            agreeing = [labels[m] for m in agreement["agreeing_metrics"]]
+            if len(agreeing) > 1:
+                agreeing_text = ", ".join(agreeing[:-1]) + " e " + agreeing[-1]
+            else:
+                agreeing_text = agreeing[0] if agreeing else "nenhuma métrica"
+            agreement_text = (
+                f"Divergem entre si (#{combined['scenario_num']} vs #{bsm['scenario_num']}); "
+                f"divergência de sinal em {divergent}; concordância em {agreeing_text}."
+            )
+    elif agreement["unavailable_metrics"]:
+        missing = ", ".join(labels[m] for m in agreement["unavailable_metrics"])
+        agreement_text = (
+            f"Concordância indisponível para {missing} por ausência de sinal classificável."
+        )
+    else:
+        agreement_text = "Concordância indisponível: um dos modos não tem cenário classificável."
+
+    rows = []
+    for metric in _ESTIMATED_METRIC_ORDER:
+        combined_metric = combined["metrics"][metric]
+        bsm_metric = bsm["metrics"][metric]
+
+        def metric_cell(metric_data, mode):
+            value_m = metric_data["value_m"]
+            if value_m is None:
+                value_text = "Indisponível"
+            else:
+                value_text = _fmt_exposure_br(value_m)
+                if metric_data["coverage_oi"] != 1:
+                    value_text += " (parcial)"
+            signal_text = _signal_display(metric, metric_data["signal"])
+            coverage_oi = _fmt_pct_br(metric_data["coverage_oi"])
+            coverage_count = _fmt_pct_br(metric_data["coverage_count"])
+            extra = ""
+            if metric in ("vex", "tex"):
+                if mode == "combined" and not scale_hypothesis:
+                    extra = ('<div class="sub">Hipótese explícita de escala não assumida.</div>')
+                else:
+                    extra = ('<div class="sub">Escala experimental: Vega/Theta do provedor '
+                             'não confirmados; hipótese explícita aplicada ao corte legado.</div>')
+            return (
+                f'<div><strong>Valor:</strong> {value_text} · <strong>Sinal:</strong> {signal_text}</div>'
+                f'<div><strong>Cobertura OI:</strong> {coverage_oi} · '
+                f'contratos {metric_data["covered_legs"]}/{metric_data["total_legs"]} ({coverage_count}) · '
+                f'OI zero {metric_data["zero_legs"]} séries</div>'
+                f'<div><strong>Origem:</strong> {_estimated_origin_text(metric_data)}</div>'
+                f'<div><strong>Motivos:</strong> {escape(_estimated_reason_text(metric_data))}</div>'
+                f'{extra}'
+            )
+
+        agree_flag = agreement["per_metric"][metric]
+        agree_text = ("Concorda" if agree_flag is True else
+                      "Diverge" if agree_flag is False else "Indisponível")
+        rows.append(
+            f'<tr><td class="scenario-name"><strong>{labels[metric]}</strong>'
+            f'<div class="sub">{escape(_ESTIMATED_UNITS[metric])}</div></td>'
+            f'<td class="small-text">{metric_cell(combined_metric, "combined")}</td>'
+            f'<td class="small-text">{metric_cell(bsm_metric, "bsm")}</td>'
+            f'<td class="small-text">{agree_text}</td></tr>'
+        )
+
+    surface_note = (
+        f'IV por série na superfície: {surface_coverage.get("observed", 0)} observadas, '
+        f'{surface_coverage.get("recalculated", 0)} recalculadas, '
+        f'{surface_coverage.get("imputed", 0)} imputadas e '
+        f'{surface_coverage.get("missing", 0)} ausentes de '
+        f'{surface_coverage.get("total", len(records))} séries.'
+    )
+    scale_text = (
+        "Hipótese explícita de escala: a escala de Vega e Theta do arquivo não é confirmada. "
+        "No modo combinado, a grega informada tem prioridade e as lacunas são preenchidas por BSM; "
+        "para VEX/TEX isso só é permitido sob a hipótese declarada de que as origens são comparáveis "
+        "na convenção legada. O modo BSM uniforme usa Vega em R$ por 1,00 de volatilidade implícita "
+        "e Theta por dia; aplicar os cortes legados de VEX/TEX também é experimental. Nenhuma "
+        "ausência é somada como zero e as origens ficam separadas por cobertura."
+        if scale_hypothesis else
+        "Hipótese explícita de escala não assumida: a classificação experimental foi bloqueada e "
+        "VEX/TEX combinado não somam grega informada a lacunas BSM."
+    )
+    return f"""
+    <section class="coverage-card estimated-diagnostic" aria-labelledby="estimated-heading">
+      <div class="card-title" id="estimated-heading">Diagnóstico condicional estimado · experimental (separado do observado)</div>
+      <p class="method-note">Cenário condicional estimado, separado do observado e sem previsão de
+      direção, força, probabilidade ou recomendação. Convenção legada da matriz: GEX em R$ mi por 1%
+      (call+/put−, 0,01 × spot² × Σγ×OI), DEX em R$ (ΣΔ×OI×spot), VEX Σvega×OI e TEX Σtheta×OI;
+      cortes legados VEX {_fmt_br(VEX_HIGH_THRESHOLD_M)} mi e TEX {_fmt_br(TEX_HIGH_THRESHOLD_M)} mi.
+      Combinado: grega informada prioritária, lacunas BSM. BSM uniforme: todas as gregas por BSM
+      com a IV da superfície. O diagnóstico observado e seus bloqueios permanecem inalterados.</p>
+      <p class="method-note">{escape(scale_text)}</p>
+      <p class="method-note">{escape(surface_note)}</p>
+      <div class="estimated-summary">
+        {scenario_line(combined)}
+        {scenario_line(bsm)}
+        <p><strong>Concordância:</strong> {escape(agreement_text)}</p>
+        <p><strong>Motivos de indisponibilidade:</strong> cada linha abaixo resume Observado,
+        Estimado, Indisponível, cobertura por OI e por contratos, e os motivos das lacunas;
+        cobertura baixa (&lt; {_fmt_pct_br(ESTIMATED_MIN_COVERAGE)} do OI) ou total zero em GEX/DEX
+        bloqueiam a classificação. O limite é experimental e não representa confiança estatística.</p>
+      </div>
+      <div class="table-scroll" role="region" aria-label="Diagnóstico condicional estimado" tabindex="0">
+        <table class="matrix">
+          <thead>
+            <tr>
+              <th>Métrica</th>
+              <th>Combinado (informada + BSM)</th>
+              <th>BSM uniforme</th>
+              <th>Concordância</th>
+            </tr>
+          </thead>
+          <tbody>
+            {''.join(rows)}
+          </tbody>
+        </table>
+      </div>
+    </section>"""
+
+
 def research_detail(session, args, warning):
     """Cenário separado dos totais observados e da matriz histórica."""
     previous_tag = warning.get("previous_tag")
@@ -1404,6 +1994,7 @@ def research_detail(session, args, warning):
                     f"{k.upper()} R$ {_fmt_br(v)}" for k, v in roots["flip_percentiles"].items()))
     else:
         notes.append("Simulação de inventário indisponível sem IV e OI completos.")
+    estimated_html = estimated_diagnosis_detail(surface, args, scale_hypothesis=True, incomplete=incomplete)
     return f"""
     <section class="coverage-card">
       <div class="card-title">Carteira modelada · calls compradas e puts vendidas</div>
@@ -1411,7 +2002,7 @@ def research_detail(session, args, warning):
       multiplicador 1. Pesos iguais em módulo para todas as gregas. Cenário experimental separado da matriz histórica.</p>
       <div class="coverage-grid">{''.join(cards)}</div>
       <ul class="coverage-notes">{''.join('<li>' + escape(note) + '</li>' for note in notes)}</ul>
-    </section>"""
+    </section>{estimated_html}"""
 
 
 def build_html(

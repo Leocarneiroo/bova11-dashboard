@@ -915,6 +915,38 @@ def _spot_series_from_df(df, ref_date):
     return series
 
 
+def _default_prices_file_for_ref(ref_date):
+    ref = normalize_ref_date(ref_date)
+    return os.path.join(_BASEDIR, "..", "history", "prices", f"bova11_{ref.isoformat()}.csv")
+
+
+def _load_prices_csv_series(path, ref_date=None):
+    """Lê CSV `date,close` até D sem usar datas futuras; retorna {ISO: close}."""
+    if not path or not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            rows = list(reader)
+    except OSError:
+        return {}
+    ref = normalize_ref_date(ref_date) if ref_date is not None else None
+    series = {}
+    for row in rows:
+        raw_date = str((row or {}).get("date") or "").strip()
+        try:
+            day = date.fromisoformat(raw_date[:10])
+        except ValueError:
+            continue
+        if ref is not None and day > ref:
+            continue
+        close = _safe_float((row or {}).get("close"))
+        if close is None or close <= 0:
+            continue
+        series[day.isoformat()] = close
+    return series
+
+
 def _history_expiry_points(ref_date, current_term=None):
     """Lê o histórico versionado (somente leitura) como pontos de IV por prazo."""
     path = DEFAULT_SKEW_HISTORY_V2
@@ -993,12 +1025,45 @@ def build_option_analysis(
     data_dir=None,
     spot_history_file=None,
     flip_strike=None,
+    lookback_days=365,
+    target_days=30,
+    prices_file=None,
+    spot_series=None,
 ):
-    """Calcula termo, RR25/BF25, prêmios, correlação e distribuição para D."""
+    """Calcula termo, RR25/BF25, prêmios, correlação e distribuição para D.
+
+    O histórico de IV ATM a prazo constante é reconstruído a partir dos CSVs
+    de fechamento (``load_option_session`` + ``analyze_session_chain``) com os
+    spots históricos observados até D, sem lookahead nem IV imputada. Se a
+    série de spots não vier de ``df``/``spot_series``, lê o CSV de preços
+    histórico versionado de D quando existir.
+    """
     ref = normalize_ref_date(ref_date)
     data_dir = data_dir or DEFAULT_DATA_DIR
+    if spot_series is None:
+        if df is not None:
+            spot_series = _spot_series_from_df(df, ref)
+        else:
+            source_file = prices_file or _default_prices_file_for_ref(ref)
+            spot_series = _load_prices_csv_series(source_file, ref)
+    else:
+        normalized_spots = {}
+        for key, value in (spot_series or {}).items():
+            try:
+                day = normalize_ref_date(key)
+            except ValueError:
+                continue
+            if day > ref:
+                continue
+            number = _safe_float(value)
+            if number is not None and number > 0:
+                normalized_spots[day.isoformat()] = number
+        spot_series = normalized_spots
     if spot is None:
         spot = _resolve_analysis_spot(df, ref, spot_history_file)
+    if spot is None and spot_series:
+        spot = spot_series.get(ref.isoformat())
+
     expiries = volatility_term.load_option_session(data_dir, ref)
     if expiries:
         term_panel = volatility_term.analyze_session_chain(
@@ -1015,21 +1080,36 @@ def build_option_analysis(
             "warnings": ["Sem arquivos de fechamento para a data de referência."],
         }
 
-    spot_series = _spot_series_from_df(df, ref) if df is not None else {}
-    points_by_date = _history_expiry_points(ref, term_panel)
-    term_panel["historical"] = volatility_term.build_historical_volatility_panel(
-        points_by_date,
-        spot_series,
+    reconstruction = volatility_term.reconstruct_historical_expiry_points(
+        data_dir,
+        spot_series or {},
         ref_date=ref,
-        target_days=30,
+        lookback_days=int(lookback_days),
+    )
+    points_by_date = reconstruction.get("points_by_date") or {}
+    if not points_by_date and not spot_series:
+        term_panel.setdefault("warnings", []).append(
+            "Sem spots históricos até D para reconstruir IV ATM dos CSVs."
+        )
+    historical_panel = volatility_term.build_historical_volatility_panel(
+        points_by_date,
+        spot_series or {},
+        ref_date=ref,
+        target_days=target_days,
         windows=(20, 60),
     )
+    historical_panel["reconstruction"] = {
+        key: value for key, value in reconstruction.items()
+        if key != "points_by_date"
+    }
+    term_panel["historical"] = historical_panel
 
     metrics_by_label = {
         row.get("label"): row for row in (term_panel.get("expiries") or [])
     }
     best_distribution = None
     attempts = []
+    model_alternatives = []
     for entry in expiries:
         label = entry.get("label")
         t_years = entry.get("t_years")
@@ -1039,6 +1119,7 @@ def build_option_analysis(
             forward = volatility_term.infer_forward(
                 entry.get("records"), t_years, spot=spot
             )
+        atm_iv = row.get("atm_iv")
         distribution = implied_distribution.build_implied_distribution(
             entry.get("records") or [],
             spot=spot,
@@ -1049,11 +1130,54 @@ def build_option_analysis(
         )
         distribution["expiry_label"] = label
         distribution["expiry_date"] = entry.get("expiry_date")
+        alternatives = implied_distribution.build_distribution_alternatives(
+            entry.get("records") or [],
+            spot=spot,
+            forward=forward,
+            t_years=t_years,
+            rate=0.0,
+            expiry=entry.get("expiry_date"),
+            atm_iv=atm_iv,
+            flip=flip_strike,
+        )
+        for key in ("lognormal", "iv_surface"):
+            alternatives[key]["expiry_label"] = label
+            alternatives[key]["expiry_date"] = entry.get("expiry_date")
+        model_alternatives.append({
+            "label": label,
+            "expiry_date": entry.get("expiry_date"),
+            "t_years": t_years,
+            "forward": forward,
+            "atm_iv": atm_iv,
+            "lognormal": alternatives["lognormal"],
+            "iv_surface": alternatives["iv_surface"],
+        })
         attempts.append({
             "label": label,
+            "expiry_date": entry.get("expiry_date"),
+            "t_years": t_years,
+            "forward": forward,
+            "atm_iv": atm_iv,
             "available": distribution["available"],
             "reason": distribution.get("reason"),
-            "t_years": t_years,
+            "origin": distribution.get("origin"),
+            "method": distribution.get("method"),
+            "selection": distribution.get("selection"),
+            "fit": distribution.get("fit"),
+            "model_alternatives": {
+                "lognormal": {
+                    "available": alternatives["lognormal"].get("available"),
+                    "reason": alternatives["lognormal"].get("reason"),
+                    "origin": "model",
+                    "method": alternatives["lognormal"].get("method"),
+                },
+                "iv_surface": {
+                    "available": alternatives["iv_surface"].get("available"),
+                    "reason": alternatives["iv_surface"].get("reason"),
+                    "origin": "model",
+                    "method": alternatives["iv_surface"].get("method"),
+                },
+            },
         })
         if distribution["available"] and best_distribution is None:
             best_distribution = distribution
@@ -1064,6 +1188,7 @@ def build_option_analysis(
         "term": term_panel,
         "distribution": best_distribution,
         "distribution_attempts": attempts,
+        "model_alternatives": model_alternatives,
         "warnings": list(term_panel.get("warnings") or []),
     }
 
@@ -1154,7 +1279,13 @@ def _render_option_analysis_section(option_analysis):
     vp = hist.get("variance_premium_historical") or {}
     current = hist.get("current_iv_minus_realized") or {}
     rank_txt = f"{rank.get('value'):,.1f}%" if rank.get("available") else "N/D"
+    maturity = hist.get("maturity") or {}
+    maturity_label = hist.get("constant_maturity_label") or maturity.get("label")
     rank_sub = f"{rank.get('prior_count', 0)} sessões anteriores · 365 dias"
+    if maturity_label:
+        rank_sub += f" · {maturity_label}"
+    elif hist.get("target_days"):
+        rank_sub += f" · {hist.get('target_days')}d"
     if not rank.get("available") and rank.get("reason"):
         rank_sub += f" · {rank.get('reason')}"
     corr_cells = []
@@ -1192,29 +1323,53 @@ def _render_option_analysis_section(option_analysis):
         </div>
         <p class="section-meta">Prêmio histórico = variância implícita menos variância realizada subsequente, liberado só após a maturação. Diferencial corrente = IV atual menos volatilidade realizada passada; são medidas separadas.</p>
     """)
+    reconstruction = hist.get("reconstruction") or {}
+    if hist.get("constant_maturity_label") or reconstruction:
+        recon_txt = (
+            f"Origem do histórico: {html_lib.escape(str(hist.get('iv_origin') or 'observed_session_chain_atm_iv'))} · "
+            f"{hist.get('sessions', 0)} sessões com IV constante em {hist.get('effective_target_days', hist.get('target_days', 'N/D'))}d · "
+            f"sem lookahead, sem IV imputada e sem reutilizar valor antigo como atual."
+        )
+        if reconstruction:
+            recon_txt += (
+                f" Cadeias CSV analisadas: {reconstruction.get('sessions_with_atm_iv', 0)}/"
+                f"{reconstruction.get('sessions_considered', 0)} sessões consideradas."
+            )
+        parts.append(f'<p class="section-meta">{recon_txt}</p>')
 
     dist = option_analysis.get("distribution")
     parts.append("""
         <div class="section-head" style="margin-top:16px;">
             <h2>Distribuição neutra ao risco (Breeden–Litzenberger)</h2>
-            <span class="section-meta">Somente strikes observados com preços confiáveis · sem preenchimento por modelo</span>
+            <span class="section-meta">Observado: somente calls europeias confirmadas, strikes observados com preços confiáveis · sem preenchimento por modelo</span>
         </div>""")
+    attempts = option_analysis.get("distribution_attempts") or []
     if not dist or not dist.get("available"):
-        attempts = option_analysis.get("distribution_attempts") or []
         reasons = [
             f"{item.get('label')}: {item.get('reason')}"
             for item in attempts if item.get("reason")
         ]
-        reason = "; ".join(reasons[:4]) or "cadeia europeia confiável indisponível"
+        reason = "; ".join(reasons) or "cadeia europeia confiável indisponível"
         parts.append(f'<div class="note">Distribuição suprimida: {html_lib.escape(reason)}</div>')
     else:
         label = dist.get("expiry_label") or dist.get("expiry_date") or "N/D"
+        selection = dist.get("selection") or {}
+        selected_txt = selection.get("selected")
+        rejected_txt = selection.get("rejected_count")
+        sel_meta = ""
+        if selected_txt is not None or rejected_txt is not None:
+            sel_meta = (
+                f" · Origem: Observado · Filtros BL: {selected_txt if selected_txt is not None else 'N/D'} calls selecionadas, "
+                f"{rejected_txt if rejected_txt is not None else 'N/D'} rejeitadas"
+            )
+            if selection.get("rejected"):
+                sel_meta += f" ({selection.get('rejected')})"
         parts.append(f"""
         <p class="section-meta">Vencimento: <strong>{html_lib.escape(str(label))}</strong> ·
         Forward: {_fmt_indicator(dist.get('forward'), 'R$ {:,.2f}')} ·
         Massa coberta: {_fmt_indicator((dist.get('covered_mass') or 0) * 100, '{:,.2f}')}% ·
         Cauda inferior: {_fmt_indicator((dist.get('lower_tail') or 0) * 100, '{:,.2f}')}% ·
-        Cauda superior: {_fmt_indicator((dist.get('upper_tail') or 0) * 100, '{:,.2f}')}%</p>""")
+        Cauda superior: {_fmt_indicator((dist.get('upper_tail') or 0) * 100, '{:,.2f}')}%{html_lib.escape(sel_meta)}</p>""")
         parts.append("""
         <div class="table-wrap" style="margin-top:10px;">
             <table>
@@ -1243,6 +1398,98 @@ def _render_option_analysis_section(option_analysis):
         Excedência acima do flip ({html_lib.escape(str(flip if flip is not None else 'não informado'))}): <strong>{flip_txt}</strong> ·
         Soma reportada (cauda + massa + cauda): {_fmt_indicator(dist.get('accounted_total'), '{:.6f}')}</p>
         <div class="note warn">Medida neutra ao risco derivada dos preços observados; não é frequência realizada, não é intervalo garantido e percentis fora da faixa truncada ficam em N/D.</div>""")
+
+    if attempts:
+        parts.append("""
+        <div class="section-head" style="margin-top:12px;">
+            <h3>Tentativas por vencimento e filtros</h3>
+        </div>
+        <div class="table-wrap" style="margin-top:10px;">
+            <table>
+                <thead><tr><th>Vencimento</th><th>BL observado</th><th>Filtros / motivo</th><th>Modelo lognormal</th><th>Modelo superfície IV</th></tr></thead><tbody>""")
+        for item in attempts:
+            selection = item.get("selection") or {}
+            rejected = selection.get("rejected") or {}
+            filter_bits = []
+            if selection:
+                filter_bits.append(
+                    f"selecionadas={selection.get('selected', 'N/D')} rejeitadas={selection.get('rejected_count', 'N/D')}"
+                )
+                if rejected:
+                    filter_bits.append(
+                        "rejeições=" + ", ".join(
+                            f"{key}:{value}" for key, value in sorted(rejected.items())
+                        )
+                    )
+            fit = item.get("fit") or {}
+            if fit.get("reason"):
+                filter_bits.append(f"ajuste={fit.get('reason')}")
+            if item.get("reason"):
+                filter_bits.append(f"motivo={item.get('reason')}")
+            if not filter_bits and selection.get("filter_rules"):
+                filter_bits.append("calls europeias confirmadas; preços dentro das ofertas")
+            bl_txt = "disponível" if item.get("available") else f"suprimido ({item.get('reason')})"
+            model_txt = item.get("model_alternatives") or {}
+            log_txt = (
+                "disponível" if (model_txt.get("lognormal") or {}).get("available")
+                else f"N/D ({(model_txt.get('lognormal') or {}).get('reason') or 'sem dados'})"
+            )
+            surf_txt = (
+                "disponível" if (model_txt.get("iv_surface") or {}).get("available")
+                else f"N/D ({(model_txt.get('iv_surface') or {}).get('reason') or 'sem dados'})"
+            )
+            parts.append(
+                "<tr>"
+                f"<td>{html_lib.escape(str(item.get('label') or 'N/D'))}</td>"
+                f"<td>{html_lib.escape(bl_txt)}</td>"
+                f"<td>{html_lib.escape('; '.join(filter_bits) or 'N/D')}</td>"
+                f"<td>{html_lib.escape(log_txt)}</td>"
+                f"<td>{html_lib.escape(surf_txt)}</td>"
+                "</tr>"
+            )
+        parts.append("</tbody></table></div>")
+        parts.append(
+            '<p class="section-meta">Cada linha é uma tentativa independente por vencimento. '
+            'Rejeições do BL seguem os filtros de call europeia confirmada; modelos alternativos '
+            'não substituem nem corrigem preços observados.</p>'
+        )
+
+    model_items = option_analysis.get("model_alternatives") or []
+    if model_items:
+        parts.append("""
+        <div class="section-head" style="margin-top:16px;">
+            <h3>Alternativas modeladas (estimado, não observado)</h3>
+            <span class="section-meta">Modelos separados da distribuição observada · não afirmam estilo de exercício nem probabilidades reais</span>
+        </div>""")
+        for item in model_items:
+            label = item.get("label") or item.get("expiry_date") or "N/D"
+            parts.append(
+                f'<p class="section-meta" style="margin-top:8px;"><strong>{html_lib.escape(str(label))}</strong> · '
+                f'Forward {_fmt_indicator(item.get("forward"), "R$ {:,.2f}")} · '
+                f'IV ATM {_fmt_indicator((item.get("atm_iv") or 0) * 100 if item.get("atm_iv") is not None else None, "{:,.2f}")}'
+                f'{"%" if item.get("atm_iv") is not None else ""}</p>'
+            )
+            for key, title in (
+                ("lognormal", "Modelo — lognormal neutro ao risco (forward + IV ATM)"),
+                ("iv_surface", "Modelo — superfície IV ajustada a preços convexos/decrescentes sem arbitragem"),
+            ):
+                alt = item.get(key) or {}
+                if alt.get("available"):
+                    pcts = alt.get("percentiles") or {}
+                    def _fmt_pct(level):
+                        return _fmt_indicator(pcts.get(level), "R$ {:,.2f}")
+                    parts.append(
+                        f'<div class="note"><strong>{html_lib.escape(title)}</strong> '
+                        f'· Origem: Modelo (estimado) · P5 {_fmt_pct(5)} · P50 {_fmt_pct(50)} · '
+                        f'P95 {_fmt_pct(95)} · média {_fmt_indicator(alt.get("mean"), "R$ {:,.2f}")} · '
+                        f'assimetria {_fmt_indicator(alt.get("skewness"), "{:,.3f}")} · '
+                        f'{html_lib.escape(str(alt.get("note") or ""))}</div>'
+                    )
+                else:
+                    reason = alt.get("reason") or "indisponível"
+                    parts.append(
+                        f'<div class="note">{html_lib.escape(title)}: N/D ({html_lib.escape(str(reason))}).</div>'
+                    )
 
     parts.append("\n    </section>")
     return "".join(parts)

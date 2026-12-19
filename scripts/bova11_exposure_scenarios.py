@@ -36,6 +36,7 @@ from math import fsum
 
 from bova11_shared import (
     bs_delta,
+    bs_gamma,
     is_b3_business_day,
     expiry_label_to_iso_nearest,
     find_profile_roots,
@@ -184,7 +185,19 @@ def _regime(net):
 
 
 def _regime_inverted(base_regime, remaining_regime):
+    known = {"Long Gamma", "Short Gamma", "Neutro"}
+    if base_regime not in known or remaining_regime not in known:
+        return None
     return {base_regime, remaining_regime} == {"Long Gamma", "Short Gamma"}
+
+
+def _regime_inversion_reason(base_regime, remaining_regime):
+    known = {"Long Gamma", "Short Gamma", "Neutro"}
+    if base_regime not in known:
+        return "Regime base indisponível"
+    if remaining_regime not in known:
+        return "Regime remanescente indisponível"
+    return None
 
 
 def gamma_concentration_by_dte(expiry_summaries):
@@ -903,6 +916,1367 @@ def flip_sensitivity(per_exp_rows, tag, spot, *, session_iso=None, rate=None,
         },
         "inversion_vs_base_pct": inversion,
         "note": "Dispersão condicional entre modelos/choques; não é intervalo de confiança nem probabilidade.",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Cenários estimados — separados do observado, parciais com cobertura explícita
+# ---------------------------------------------------------------------------
+
+# Piso experimental comum ao Diagnóstico 4D e ao Market Gamma.
+ESTIMATED_MIN_COVERAGE = 0.80
+ESTIMATED_LABEL = "Estimado"
+ESTIMATED_MODEL_INFORMED = "informed_bsm_gaps"
+ESTIMATED_MODEL_UNIFORM = "bsm_uniform"
+ESTIMATED_MODEL_ORDER = (ESTIMATED_MODEL_INFORMED, ESTIMATED_MODEL_UNIFORM)
+ESTIMATED_ORIGIN = (
+    "Cenário estimado, separado dos totais observados; não representa posição "
+    "real de dealers nem inventário observado."
+)
+FLIP_AGREEMENT_TOLERANCE_RATIO = 0.01
+FLIP_STABILITY_RANGE_RATIO = 0.05
+
+ESTIMATED_MODEL_DEFINITIONS = {
+    ESTIMATED_MODEL_INFORMED: {
+        "title": "Gamma informado + lacunas BSM",
+        "short_label": "Informado + BSM (lacunas)",
+        "method": (
+            "Mantém o Gamma informado fixo nas simulações de preço, tempo e IV. Nas lacunas "
+            "com OI positivo usa Gamma BSM europeu com IV da superfície, q=0 e r=DEFAULT_RATE. "
+            "Ausências permanecem nulas e reduzem a cobertura; não são imputadas como zero."
+        ),
+        "assumptions": [
+            "Gamma informado mantido no valor observado em D ao simular GEX(spot).",
+            "Lacunas BSM reprecificadas por spot com a mesma IV da superfície (inclui D−1 quando disponível).",
+            "Pesos de lado call +1 / put −1 são hipótese de inventário, não posição real de dealers.",
+        ],
+    },
+    ESTIMATED_MODEL_UNIFORM: {
+        "title": "BSM uniforme (q=0)",
+        "short_label": "BSM uniforme",
+        "method": (
+            "Recalcula Gamma por Black-Scholes/Merton europeu para todos os lados "
+            "com IV da superfície, q=0 e r=DEFAULT_RATE, reprecificando por spot. "
+            "Sem IV/OI conhecidos a contribuição fica ausente, com cobertura explícita."
+        ),
+        "assumptions": [
+            "Todos os contratos são reprecificados com Gamma BSM e IV da superfície, inclusive D−1.",
+            "q=0 e r=DEFAULT_RATE; ausências não viram zero.",
+            "Pesos de lado call +1 / put −1 são hipótese de inventário, não posição real de dealers.",
+        ],
+    },
+}
+
+
+def _estimated_surface_records(surface_or_records):
+    if isinstance(surface_or_records, dict):
+        records = surface_or_records.get("records")
+        if records is None:
+            records = surface_or_records.get("contracts")
+        return list(records or [])
+    return list(surface_or_records or [])
+
+
+def _estimated_observed_gamma(record):
+    """Gamma informado do CSV B3; nunca aceita Gamma recalculado como informado."""
+    candidate = _finite(record.get("informed_gamma"))
+    if candidate is not None and candidate >= 0:
+        return candidate
+    raw = record.get("raw_greeks") if isinstance(record.get("raw_greeks"), dict) else {}
+    sources = record.get("greek_sources") if isinstance(record.get("greek_sources"), dict) else {}
+    origins = record.get("fields_origin") if isinstance(record.get("fields_origin"), dict) else {}
+    raw_gamma = _finite(raw.get("gamma"))
+    if raw_gamma is not None and raw_gamma >= 0:
+        source = sources.get("gamma")
+        origin = origins.get("gamma")
+        if (not sources and not origins) or source == "input" or origin == "observed":
+            return raw_gamma
+    direct = _finite(record.get("gamma"))
+    if direct is not None and direct >= 0:
+        source = sources.get("gamma")
+        origin = origins.get("gamma")
+        if source in (None, "input") and origin in (None, "observed"):
+            return direct
+    return None
+
+
+def _estimated_iv_decimal(record):
+    for key in ("iv", "iv_decimal"):
+        value = _finite(record.get(key))
+        if value is not None:
+            return value if value > 0 else None
+    percent = _finite(record.get("iv_percent"))
+    return percent / 100.0 if percent is not None and percent > 0 else None
+
+
+def _estimated_T(record, session_iso):
+    value = _finite(record.get("T"))
+    if value is not None:
+        return value
+    exp_date = record.get("exp_date")
+    if not exp_date or not session_iso:
+        expiry = record.get("expiry") or record.get("expiry_label")
+        if expiry and session_iso:
+            exp_date = expiry_label_to_iso_nearest(expiry, session_iso)
+    if exp_date and session_iso:
+        try:
+            return max((date.fromisoformat(str(exp_date)[:10])
+                        - date.fromisoformat(str(session_iso)[:10])).days, 0) / 365.0
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def collect_estimated_legs(surface_or_records, spot=None, *, session_iso=None):
+    """Normaliza a superfície/registros para o cenário estimado.
+
+    OI, Gamma informado e IV são lidos sem transformar ausência em zero.
+    Vencimentos não positivos são excluídos do universo ativo.
+    """
+    surface = surface_or_records if isinstance(surface_or_records, dict) else {}
+    records = _estimated_surface_records(surface_or_records)
+    session = session_iso or surface.get("session")
+    legs = []
+    expired_expiries = set()
+    invalid_count = 0
+    for position, record in enumerate(records):
+        if not isinstance(record, dict):
+            invalid_count += 1
+            continue
+        strike = _finite(record.get("strike"))
+        side = str(record.get("side") or "").strip().lower()
+        if strike is None or strike <= 0 or side not in ("call", "put"):
+            invalid_count += 1
+            continue
+        oi = _finite(record.get("oi"))
+        if oi is not None and oi < 0:
+            oi = None
+        expiry = str(record.get("expiry") or record.get("expiry_label") or "").strip()
+        exp_date = record.get("exp_date")
+        dte = _expiry_dte(expiry, session) if expiry and session else None
+        if dte is None and exp_date and session:
+            try:
+                dte = (date.fromisoformat(str(exp_date)[:10])
+                       - date.fromisoformat(str(session)[:10])).days
+            except (TypeError, ValueError):
+                dte = None
+        t_years = _estimated_T(record, session)
+        if (dte is not None and dte <= 0) or (dte is None and t_years is not None and t_years <= 0):
+            expired_expiries.add(expiry or str(exp_date or "expirado"))
+            continue
+        legs.append({
+            "index": position,
+            "expiry": expiry or (str(exp_date)[:10] if exp_date else f"exp_{position}"),
+            "exp_date": str(exp_date)[:10] if exp_date else None,
+            "expiry_dte": dte,
+            "T": t_years,
+            "strike": float(strike),
+            "side": side,
+            "oi": oi,
+            "informed_gamma": _estimated_observed_gamma(record),
+            "iv": _estimated_iv_decimal(record),
+            "ticker": record.get("ticker"),
+        })
+    return {
+        "legs": legs,
+        "expired_expiries": sorted(expired_expiries),
+        "invalid_records": invalid_count,
+        "surface_session": session,
+        "surface_coverage": surface.get("coverage"),
+    }
+
+
+def _estimated_grid(legs, spot):
+    import bova11_tex_dex_vex as tex
+
+    rows = [{"strike": leg["strike"]} for leg in legs]
+    grid = list(tex.build_spot_grid(rows, float(spot))) if rows else [float(spot)]
+    grid = sorted(set(float(value) for value in list(grid) + [float(spot)]))
+    spot_index = min(range(len(grid)), key=lambda idx: (abs(grid[idx] - float(spot)), grid[idx]))
+    return grid, spot_index
+
+
+def _prepare_estimated_panels(legs, grid, *, rate, q, iv_shift_pp=0.0,
+                              time_offset_days=0.0, oi_factors=None):
+    factors = oi_factors or {}
+    time_shift = float(time_offset_days or 0.0) / 365.0
+    panels = []
+    for idx, leg in enumerate(legs):
+        factor = float(factors.get(idx, 1.0))
+        t_orig = leg.get("T")
+        t_sim = t_orig - time_shift if t_orig is not None else None
+        expired = bool(t_sim is not None and t_sim <= 0.0)
+        unknown_oi = leg.get("oi") is None
+        informed_arr = bsm_arr = None
+        oi = leg.get("oi")
+        if not expired and not unknown_oi and oi is not None and oi > 0:
+            oi_eff = oi * factor
+            gamma_inf = leg.get("informed_gamma")
+            if gamma_inf is not None and gamma_inf >= 0 and math.isfinite(gamma_inf):
+                informed_arr = [
+                    gamma_inf * oi_eff * (spot_value * spot_value) * 0.01
+                    for spot_value in grid
+                ]
+            iv = leg.get("iv")
+            if iv is not None and iv > 0 and t_sim is not None and t_sim > 0:
+                sigma = iv + float(iv_shift_pp or 0.0) / 100.0
+                if sigma > 0:
+                    values = []
+                    valid = True
+                    for spot_value in grid:
+                        gamma = bs_gamma(spot_value, leg["strike"], sigma, t_sim,
+                                         r=rate, q=q)
+                        if gamma is None or not math.isfinite(gamma):
+                            valid = False
+                            break
+                        values.append(gamma * oi_eff * spot_value * spot_value * 0.01)
+                    if valid:
+                        bsm_arr = values
+        panels.append({
+            "leg": leg,
+            "factor": factor,
+            "t_sim": t_sim,
+            "expired": expired,
+            "unknown_oi": unknown_oi,
+            "informed_arr": informed_arr,
+            "bsm_arr": bsm_arr,
+        })
+    return panels
+
+
+def _panel_selected_array(panel, model):
+    if panel.get("expired") or panel.get("unknown_oi"):
+        return None
+    leg = panel["leg"]
+    if leg.get("oi") == 0:
+        return "zero"
+    if model == ESTIMATED_MODEL_INFORMED:
+        if panel.get("informed_arr") is not None:
+            return panel["informed_arr"]
+        if panel.get("bsm_arr") is not None:
+            return panel["bsm_arr"]
+        return None
+    if panel.get("bsm_arr") is not None:
+        return panel["bsm_arr"]
+    return None
+
+
+def _components_from_panels(panels, model, grid_len):
+    call = [0.0] * grid_len
+    put = [0.0] * grid_len
+    call_abs = [0.0] * grid_len
+    put_abs = [0.0] * grid_len
+    covered_oi = known_oi = missing_oi = 0.0
+    unknown_oi = 0
+    active_known_legs = covered_legs = missing_legs = 0
+    informed_legs = bsm_legs = zero_legs = 0
+    informed_oi = bsm_oi = 0.0
+    expired_expiries = set()
+    for panel in panels:
+        leg = panel["leg"]
+        if panel["expired"]:
+            expired_expiries.add(leg["expiry"])
+            continue
+        if panel["unknown_oi"]:
+            unknown_oi += 1
+            continue
+        oi_eff = float(leg["oi"] or 0.0) * panel["factor"]
+        active_known_legs += 1
+        known_oi += oi_eff
+        if leg["oi"] == 0:
+            covered_legs += 1
+            zero_legs += 1
+            continue
+        selected = _panel_selected_array(panel, model)
+        if selected is None:
+            missing_legs += 1
+            missing_oi += oi_eff
+            continue
+        covered_legs += 1
+        covered_oi += oi_eff
+        if selected == "zero":
+            zero_legs += 1
+            continue
+        if panel.get("informed_arr") is selected:
+            informed_legs += 1
+            informed_oi += oi_eff
+        else:
+            bsm_legs += 1
+            bsm_oi += oi_eff
+        if leg["side"] == "call":
+            for i, value in enumerate(selected):
+                call[i] += value
+                call_abs[i] += abs(value)
+        else:
+            for i, value in enumerate(selected):
+                put[i] += value
+                put_abs[i] += abs(value)
+    if unknown_oi:
+        coverage = None
+    elif known_oi > 0:
+        coverage = covered_oi / known_oi
+    elif active_known_legs > 0:
+        coverage = 1.0 if missing_legs == 0 else 0.0
+    else:
+        coverage = None
+    complete = bool(active_known_legs > 0 and missing_legs == 0 and unknown_oi == 0)
+    coverage_by_count = (covered_legs / active_known_legs) if active_known_legs else None
+    return {
+        "call": call, "put": put, "call_abs": call_abs, "put_abs": put_abs,
+        "covered_oi": covered_oi, "known_oi": known_oi, "missing_oi": missing_oi,
+        "unknown_oi_count": unknown_oi,
+        "active_known_legs": active_known_legs,
+        "covered_legs": covered_legs,
+        "missing_legs": missing_legs,
+        "informed_legs": informed_legs, "bsm_legs": bsm_legs,
+        "zero_oi_legs": zero_legs,
+        "informed_oi": informed_oi, "bsm_oi": bsm_oi,
+        "coverage": coverage,
+        "coverage_by_count": coverage_by_count,
+        "complete": complete,
+        "expired_expiries": sorted(expired_expiries),
+        "has_values": covered_legs > 0,
+    }
+
+
+def _profile_from_components(components, grid, weights=None):
+    weights = inventory.weights_for(weights)
+    call_weight, put_weight = weights.get("call"), weights.get("put")
+    rows = []
+    usable = (call_weight is not None and put_weight is not None
+              and components.get("covered_legs", 0) > 0)
+    for index, spot_value in enumerate(grid):
+        if not usable:
+            rows.append({
+                "spot": float(spot_value), "gex_net": None, "gex_gross": None,
+                "iv_coverage": components.get("coverage"),
+            })
+            continue
+        net = (call_weight * components["call"][index]
+               + put_weight * components["put"][index])
+        gross = (abs(call_weight) * components["call_abs"][index]
+                 + abs(put_weight) * components["put_abs"][index])
+        rows.append({
+            "spot": float(spot_value),
+            "gex_net": net,
+            "gex_gross": gross,
+            "iv_coverage": components.get("coverage"),
+        })
+    return rows
+
+
+def _estimated_wall(candidates):
+    if not candidates:
+        return None
+    best = max(candidates, key=lambda item: (abs(item["value"]), item["strike"]))
+    return {
+        "strike": best["strike"],
+        "value": best["value"],
+        "side": best["side"],
+    }
+
+
+def _estimated_regime(net, coverage):
+    if coverage is None or coverage < ESTIMATED_MIN_COVERAGE:
+        return "Indisponível"
+    return _regime(net)
+
+
+def _summary_at_spot(panels, model, spot_index, spot, weights=None, session_iso=None):
+    """Resumo estimado no spot; parcelas ausentes ficam nulas, nunca zero."""
+    weights = inventory.weights_for(weights)
+    call_weight, put_weight = weights.get("call"), weights.get("put")
+    groups = {}
+    net_terms = []
+    gross_terms = []
+    wall_candidates = {"call": [], "put": []}
+    covered_oi = known_oi = missing_oi = 0.0
+    unknown_oi = 0
+    active_known_legs = covered_legs = missing_legs = 0
+    informed_legs = bsm_legs = zero_legs = 0
+    informed_oi = bsm_oi = 0.0
+    expired_expiries = set()
+
+    def ensure_group(label, dte):
+        item = groups.get(label)
+        if item is None:
+            item = {
+                "label": label,
+                "dte": dte,
+                "net_terms": [], "gross_terms": [],
+                "walls_candidates": {"call": [], "put": []},
+                "covered_oi": 0.0, "known_oi": 0.0, "missing_oi": 0.0,
+                "unknown_oi_count": 0, "active_known_legs": 0,
+                "covered_legs": 0, "missing_legs": 0, "zero_oi_legs": 0,
+                "informed_legs": 0, "bsm_legs": 0,
+                "informed_oi": 0.0, "bsm_oi": 0.0,
+            }
+            groups[label] = item
+        return item
+
+    for panel in panels:
+        leg = panel["leg"]
+        group = ensure_group(leg["expiry"], leg.get("expiry_dte"))
+        if panel["expired"]:
+            expired_expiries.add(leg["expiry"])
+            continue
+        if panel["unknown_oi"]:
+            unknown_oi += 1
+            group["unknown_oi_count"] += 1
+            continue
+        oi_eff = float(leg["oi"] or 0.0) * panel["factor"]
+        active_known_legs += 1
+        known_oi += oi_eff
+        group["active_known_legs"] += 1
+        group["known_oi"] += oi_eff
+        side = leg["side"]
+        side_weight = call_weight if side == "call" else put_weight
+        if leg["oi"] == 0:
+            value = 0.0
+            source = "zero_oi"
+            covered_legs += 1
+            zero_legs += 1
+            group["covered_legs"] += 1
+            group["zero_oi_legs"] += 1
+        else:
+            selected = _panel_selected_array(panel, model)
+            if selected is None or side_weight is None:
+                missing_legs += 1
+                missing_oi += oi_eff
+                group["missing_legs"] += 1
+                group["missing_oi"] += oi_eff
+                continue
+            covered_legs += 1
+            covered_oi += oi_eff
+            group["covered_legs"] += 1
+            group["covered_oi"] += oi_eff
+            if selected == "zero":
+                value = 0.0
+                source = "zero_oi"
+                zero_legs += 1
+                group["zero_oi_legs"] += 1
+            else:
+                value = side_weight * selected[spot_index]
+                if panel.get("informed_arr") is selected:
+                    source = "informed"
+                    informed_legs += 1
+                    informed_oi += oi_eff
+                    group["informed_legs"] += 1
+                    group["informed_oi"] += oi_eff
+                else:
+                    source = "bsm"
+                    bsm_legs += 1
+                    bsm_oi += oi_eff
+                    group["bsm_legs"] += 1
+                    group["bsm_oi"] += oi_eff
+        net_terms.append(value)
+        gross_terms.append(abs(value))
+        group["net_terms"].append(value)
+        group["gross_terms"].append(abs(value))
+        candidate = {
+            "strike": leg["strike"], "value": value, "side": side,
+            "source": source, "expiry": leg["expiry"],
+        }
+        wall_candidates[side].append(candidate)
+        group["walls_candidates"][side].append(candidate)
+
+    def coverage_for(active, known, covered, missing, unknown):
+        if unknown:
+            return None
+        if known > 0:
+            return covered / known
+        if active > 0:
+            return 1.0 if missing == 0 else 0.0
+        return None
+
+    coverage = coverage_for(active_known_legs, known_oi, covered_oi,
+                            missing_legs, unknown_oi)
+    coverage_by_count = (covered_legs / active_known_legs) if active_known_legs else None
+    complete = bool(active_known_legs > 0 and missing_legs == 0 and unknown_oi == 0)
+    has_values = covered_legs > 0
+    net = fsum(net_terms) if has_values else None
+    gross = fsum(gross_terms) if has_values else None
+    compensation_value = (1.0 - abs(net) / gross) if net is not None and gross else None
+    if net is None:
+        status = "dados_insuficientes"
+    elif complete:
+        status = "completo"
+    else:
+        status = "parcial"
+
+    per_expiry = {}
+    for label in sorted(groups, key=lambda key: (
+            groups[key].get("dte") if groups[key].get("dte") is not None else 10 ** 6,
+            str(key))):
+        group = groups[label]
+        g_has = group["covered_legs"] > 0
+        g_net = fsum(group["net_terms"]) if g_has else None
+        g_gross = fsum(group["gross_terms"]) if g_has else None
+        g_cov = coverage_for(
+            group["active_known_legs"], group["known_oi"], group["covered_oi"],
+            group["missing_legs"], group["unknown_oi_count"],
+        )
+        g_complete = bool(group["active_known_legs"] > 0
+                          and group["missing_legs"] == 0
+                          and group["unknown_oi_count"] == 0)
+        dte = group.get("dte")
+        g_per_day = (g_gross / dte
+                     if g_gross is not None and dte is not None and dte > 0 else None)
+        per_expiry[label] = {
+            "label": label,
+            "estimate": True,
+            "scenario_label": ESTIMATED_LABEL,
+            "dte": dte,
+            "net": g_net,
+            "gross": g_gross,
+            "compensation": (1.0 - abs(g_net) / g_gross if g_net is not None and g_gross else None),
+            "regime": _estimated_regime(g_net, g_cov),
+            "coverage": g_cov,
+            "coverage_by_count": (group["covered_legs"] / group["active_known_legs"]
+                                  if group["active_known_legs"] else None),
+            "partial": not g_complete,
+            "complete": g_complete,
+            "status": ("dados_insuficientes" if not g_has else
+                       "completo" if g_complete else "parcial"),
+            "covered_oi": group["covered_oi"],
+            "known_oi": group["known_oi"],
+            "missing_oi": group["missing_oi"],
+            "missing_legs": group["missing_legs"],
+            "unknown_oi_count": group["unknown_oi_count"],
+            "zero_oi_legs": group["zero_oi_legs"],
+            "informed_legs": group["informed_legs"],
+            "bsm_legs": group["bsm_legs"],
+            "informed_oi": group["informed_oi"],
+            "bsm_oi": group["bsm_oi"],
+            "walls": {
+                "call": _estimated_wall(group["walls_candidates"]["call"]),
+                "put": _estimated_wall(group["walls_candidates"]["put"]),
+            },
+            "gross_gex_per_day": g_per_day,
+            "positive_tenor_only": bool(dte is not None and dte > 0),
+            "gross_participation_pct": (100.0 * g_gross / gross
+                                        if g_gross is not None and gross else None),
+            "net_contribution_pct": (100.0 * g_net / net
+                                     if g_net is not None and net not in (None, 0) else None),
+        }
+
+    summary = {
+        "label": ESTIMATED_LABEL,
+        "scenario_label": ESTIMATED_LABEL,
+        "estimate": True,
+        "is_estimate": True,
+        "spot": float(spot),
+        "net": net,
+        "gross": gross,
+        "compensation": compensation_value,
+        "compensation_pct": 100.0 * compensation_value if compensation_value is not None else None,
+        "regime": _estimated_regime(net, coverage),
+        "regime_is_estimated": True,
+        "partial": not complete,
+        "complete": complete,
+        "status": status,
+        "coverage": coverage,
+        "coverage_by_count": coverage_by_count,
+        "covered_oi": covered_oi,
+        "known_oi": known_oi,
+        "missing_oi": missing_oi,
+        "unknown_oi_count": unknown_oi,
+        "active_known_legs": active_known_legs,
+        "covered_legs": covered_legs,
+        "missing_legs": missing_legs,
+        "informed_legs": informed_legs,
+        "bsm_legs": bsm_legs,
+        "zero_oi_legs": zero_legs,
+        "informed_oi": informed_oi,
+        "bsm_oi": bsm_oi,
+        "expired_expiries": sorted(expired_expiries),
+        "walls": {
+            "call": _estimated_wall(wall_candidates["call"]),
+            "put": _estimated_wall(wall_candidates["put"]),
+        },
+        "walls_partial": not complete,
+        "per_expiry": per_expiry,
+        "gross_participation_pct": {
+            label: entry["gross_participation_pct"] for label, entry in per_expiry.items()
+        },
+        "net_contribution_pct": {
+            label: entry["net_contribution_pct"] for label, entry in per_expiry.items()
+        },
+    }
+    positive_entries = [entry for entry in per_expiry.values()
+                        if entry.get("dte") is not None and entry["dte"] > 0]
+    if positive_entries and all(entry.get("gross_gex_per_day") is not None
+                                for entry in positive_entries):
+        summary["gross_gex_per_day"] = fsum(entry["gross_gex_per_day"]
+                                            for entry in positive_entries)
+    else:
+        summary["gross_gex_per_day"] = None
+    summary["gross_gex_per_day_positive_tenor_only"] = True
+    summary["dte_buckets"] = _estimated_dte_buckets(per_expiry)
+    return summary
+
+
+def _estimated_dte_buckets(per_expiry):
+    grouped = {}
+    for label, entry in per_expiry.items():
+        bucket = _bucket_label(entry.get("dte"))
+        grouped.setdefault(bucket, []).append((label, entry))
+    order = [label for _, _, label in DTE_BUCKETS] + ["N/D"]
+    output = []
+    for bucket in order:
+        entries = grouped.get(bucket)
+        if not entries:
+            continue
+        values = [entry for _, entry in entries]
+        all_net = all(entry.get("net") is not None for entry in values)
+        all_gross = all(entry.get("gross") is not None for entry in values)
+        net = fsum(entry["net"] for entry in values) if all_net else None
+        gross = fsum(entry["gross"] for entry in values) if all_gross else None
+        known_oi = fsum(entry.get("known_oi") or 0.0 for entry in values)
+        covered_oi = fsum(entry.get("covered_oi") or 0.0 for entry in values)
+        unknown_oi = sum(entry.get("unknown_oi_count") or 0 for entry in values)
+        if unknown_oi:
+            coverage = None
+        elif known_oi > 0:
+            coverage = covered_oi / known_oi
+        else:
+            coverage = None
+        complete = all(entry.get("complete") for entry in values) and bool(values)
+        positive = bucket not in ("D0", "N/D")
+        if positive and values and all(entry.get("gross_gex_per_day") is not None
+                                       for entry in values):
+            gross_per_day = fsum(entry["gross_gex_per_day"] for entry in values)
+        else:
+            gross_per_day = None
+        output.append({
+            "bucket": bucket,
+            "expiries": [label for label, _ in entries],
+            "net": net,
+            "gross": gross,
+            "compensation": (1.0 - abs(net) / gross if net is not None and gross else None),
+            "regime": _estimated_regime(net, coverage),
+            "coverage": coverage,
+            "partial": not complete,
+            "complete": complete,
+            "status": "completo" if complete else ("dados_insuficientes" if net is None else "parcial"),
+            "gross_gex_per_day": gross_per_day,
+            "positive_tenor_only": positive,
+            "label": ESTIMATED_LABEL,
+            "estimate": True,
+        })
+    return output
+
+
+def _estimated_removal(panels, model, spot_index, spot, weights, session_iso, base_summary):
+    entries = sorted(
+        base_summary["per_expiry"].items(),
+        key=lambda item: (item[1].get("dte") if item[1].get("dte") is not None else 10 ** 6,
+                          str(item[0])),
+    )
+    def summarize_remaining(remaining_panels):
+        if not remaining_panels:
+            return dict(net=0.0, gross=0.0, regime="Neutro", complete=True,
+                        partial=False, status="carteira_vazia", missing_legs=0,
+                        unknown_oi_count=0, per_expiry={}, dte_buckets=[])
+        return _summary_at_spot(remaining_panels, model, spot_index, spot, weights, session_iso)
+
+    labels = [label for label, _ in entries]
+    individual = []
+    for label in labels:
+        remaining_panels = [panel for panel in panels if panel["leg"]["expiry"] != label]
+        remaining = summarize_remaining(remaining_panels)
+        removed = base_summary["per_expiry"].get(label) or {}
+        inverted = _regime_inverted(base_summary.get("regime"), remaining.get("regime"))
+        reason = _regime_inversion_reason(base_summary.get("regime"), remaining.get("regime"))
+        removed_gross_share = (100.0 * removed["gross"] / base_summary["gross"]
+                               if removed.get("gross") is not None and base_summary.get("gross") else None)
+        individual.append({
+            "removed": label,
+            "remaining": [other for other in labels if other != label],
+            "label": ESTIMATED_LABEL,
+            "estimate": True,
+            "net": remaining.get("net"),
+            "gross": remaining.get("gross"),
+            "compensation": remaining.get("compensation"),
+            "compensation_pct": remaining.get("compensation_pct"),
+            "regime": remaining.get("regime"),
+            "regime_inverted": inverted,
+            "regime_inversion_status": "indeterminada" if inverted is None else ("invertido" if inverted else "nao_invertido"),
+            "regime_inversion_reason": reason,
+            "removed_net": removed.get("net"),
+            "removed_gross": removed.get("gross"),
+            "removed_compensation": removed.get("compensation"),
+            "removed_regime": removed.get("regime"),
+            "removed_walls": removed.get("walls"),
+            "removed_gross_share_pct": removed_gross_share,
+            "walls": remaining.get("walls"),
+            "walls_partial": remaining.get("walls_partial"),
+            "gross_participation_pct": remaining.get("gross_participation_pct"),
+            "net_contribution_pct": remaining.get("net_contribution_pct"),
+            "per_expiry": remaining.get("per_expiry"),
+            "dte_buckets": remaining.get("dte_buckets"),
+            "coverage": remaining.get("coverage"),
+            "coverage_by_count": remaining.get("coverage_by_count"),
+            "partial": remaining.get("partial"),
+            "complete": remaining.get("complete"),
+            "status": remaining.get("status"),
+            "missing_legs": remaining.get("missing_legs"),
+            "unknown_oi_count": remaining.get("unknown_oi_count"),
+        })
+
+    sequential = []
+    remaining_panels = list(panels)
+    removed_sequence = []
+    for label in labels:
+        remaining_panels = [panel for panel in remaining_panels
+                            if panel["leg"]["expiry"] != label]
+        removed_sequence.append(label)
+        remaining = summarize_remaining(remaining_panels)
+        inverted = _regime_inverted(base_summary.get("regime"), remaining.get("regime"))
+        reason = _regime_inversion_reason(base_summary.get("regime"), remaining.get("regime"))
+        sequential.append({
+            "removed_sequence": list(removed_sequence),
+            "remaining": [other for other in labels if other not in removed_sequence],
+            "label": ESTIMATED_LABEL,
+            "estimate": True,
+            "net": remaining.get("net"),
+            "gross": remaining.get("gross"),
+            "compensation": remaining.get("compensation"),
+            "compensation_pct": remaining.get("compensation_pct"),
+            "regime": remaining.get("regime"),
+            "regime_inverted": inverted,
+            "regime_inversion_status": "indeterminada" if inverted is None else ("invertido" if inverted else "nao_invertido"),
+            "regime_inversion_reason": reason,
+            "walls": remaining.get("walls"),
+            "gross_participation_pct": remaining.get("gross_participation_pct"),
+            "coverage": remaining.get("coverage"),
+            "coverage_by_count": remaining.get("coverage_by_count"),
+            "partial": remaining.get("partial"),
+            "complete": remaining.get("complete"),
+            "status": remaining.get("status"),
+        })
+    return {
+        "label": ESTIMATED_LABEL,
+        "estimate": True,
+        "method": "Retirada estática no spot atual; hipótese exploratória, não posição real de dealers.",
+        "isolated": individual,
+        "individual": individual,
+        "sequential": sequential,
+        "base_regime": base_summary.get("regime"),
+        "effects": {
+            "static_removal": "Retirada imediata do vencimento no spot atual, sem reprecificar os demais.",
+            "time_passage": "Cenário separado em sensitivity (time_before_1d/time_after_1d).",
+            "roll_hypothesis": "Não transferida automaticamente para outro vencimento neste cenário estimado.",
+        },
+    }
+
+
+def estimated_static_removals(surface, spot, session_iso, rate):
+    """Mesmo recorte do Market Gamma sem calcular a grade de spots no GEX Pro."""
+    legs = collect_estimated_legs(surface, spot, session_iso=session_iso)["legs"]
+    if not legs:
+        return []
+    panels = _prepare_estimated_panels(legs, [spot], rate=rate, q=0.0)
+    weights = inventory.weights_for(None)
+    result = []
+    for model in ESTIMATED_MODEL_ORDER:
+        base = _summary_at_spot(panels, model, 0, spot, weights, session_iso)
+        removal = _estimated_removal(panels, model, 0, spot, weights, session_iso, base)
+        result.append({"title": ESTIMATED_MODEL_DEFINITIONS[model]["title"],
+                       "static": base, "removal": removal})
+    return result
+
+
+def _estimated_flip_result(profile, spot, gross, evaluator, summary):
+    insufficient = (summary.get("coverage") or 0) < ESTIMATED_MIN_COVERAGE
+    stability = flip_stability([] if insufficient else profile, spot, gross=gross,
+                               evaluator=evaluator, refine=evaluator is not None)
+    if insufficient:
+        stability.update(status="cobertura_insuficiente", reason="Cobertura de OI insuficiente ou desconhecida.")
+    result = dict(stability)
+    result.update({
+        "label": ESTIMATED_LABEL,
+        "scenario_label": ESTIMATED_LABEL,
+        "estimate": True,
+        "is_estimate": True,
+        "spot": float(spot),
+        "coverage": summary.get("coverage"),
+        "coverage_by_count": summary.get("coverage_by_count"),
+        "partial": summary.get("partial"),
+        "complete": summary.get("complete"),
+        "regime": summary.get("regime"),
+        "model_status": summary.get("status"),
+        "note": (
+            "Flip estimado em curva reprecificada; parcial quando a cobertura é "
+            "incompleta e nunca substitui o flip observado."
+        ),
+    })
+    if result.get("flip") is not None:
+        result["nearest_flip"] = result["flip"]
+    if result.get("flip") is None and not result.get("reason"):
+        if summary.get("status") == "dados_insuficientes":
+            result["reason"] = "Sem contribuições estimadas disponíveis para a curva GEX(S)."
+        elif result.get("status") == "sem_raiz":
+            result["reason"] = "Curva estimada não cruza zero na faixa."
+    return result
+
+
+def _make_estimated_evaluator(legs, model, weights, *, rate, q,
+                              iv_shift_pp, time_offset_days, oi_factors):
+    weights = inventory.weights_for(weights)
+
+    def evaluator(spots):
+        panels = _prepare_estimated_panels(
+            legs, list(spots), rate=rate, q=q, iv_shift_pp=iv_shift_pp,
+            time_offset_days=time_offset_days, oi_factors=oi_factors,
+        )
+        components = _components_from_panels(panels, model, len(spots))
+        return _profile_from_components(components, list(spots), weights)
+
+    return evaluator
+
+
+def _slim_estimated_scenario(name, summary, flip_result, **extra):
+    flips = list(flip_result.get("flips") or [])
+    entry = {
+        "scenario": name,
+        "label": ESTIMATED_LABEL,
+        "scenario_label": ESTIMATED_LABEL,
+        "estimate": True,
+        "is_estimate": True,
+        "status": summary.get("status"),
+        "flip_status": flip_result.get("status"),
+        "flip": flip_result.get("flip"),
+        "flips": flips,
+        "root_count": len(flips),
+        "multiple_roots": len(flips) >= 2,
+        "roots_detail": flip_result.get("roots_detail") or [],
+        "regime": summary.get("regime"),
+        "net": summary.get("net"),
+        "gross": summary.get("gross"),
+        "compensation": summary.get("compensation"),
+        "compensation_pct": summary.get("compensation_pct"),
+        "coverage": summary.get("coverage"),
+        "coverage_by_count": summary.get("coverage_by_count"),
+        "partial": summary.get("partial"),
+        "complete": summary.get("complete"),
+        "missing_legs": summary.get("missing_legs"),
+        "unknown_oi_count": summary.get("unknown_oi_count"),
+        "expired_expiries": summary.get("expired_expiries") or [],
+        "elasticity": flip_result.get("elasticity"),
+        "elasticity_suppressed": flip_result.get("elasticity_suppressed"),
+        "elasticity_suppression_reason": flip_result.get("elasticity_suppression_reason"),
+        "reason": flip_result.get("reason"),
+        "estimated_regime": summary.get("regime"),
+    }
+    entry.update(extra)
+    return entry
+
+
+def _stability_summary(entries, spot):
+    finite = [(name, entry.get("flip")) for name, entry in entries.items()
+              if entry.get("flip") is not None]
+    flips = [value for _, value in finite]
+    no_root = [name for name, entry in entries.items() if entry.get("flip") is None]
+    multiple = [name for name, entry in entries.items()
+                if len(entry.get("flips") or []) >= 2]
+    regimes = sorted({entry.get("regime") for entry in entries.values()
+                      if entry.get("regime") in ("Long Gamma", "Short Gamma", "Neutro")})
+    missing_regimes = [name for name, entry in entries.items()
+                       if entry.get("regime") not in ("Long Gamma", "Short Gamma", "Neutro")]
+    if not flips:
+        status = "indeterminada"
+    elif len(regimes) > 1 or missing_regimes or no_root:
+        status = "parcial"
+    else:
+        status = "estavel" if (max(flips) - min(flips)) <= FLIP_STABILITY_RANGE_RATIO * abs(float(spot)) else "instavel"
+    return {
+        "n_scenarios": len(entries),
+        "n_finite_flips": len(finite),
+        "flips": {name: value for name, value in finite},
+        "flip_min": min(flips) if flips else None,
+        "flip_max": max(flips) if flips else None,
+        "flip_range_brl": (max(flips) - min(flips)) if flips else None,
+        "flip_range_pct_spot": (100.0 * (max(flips) - min(flips)) / abs(float(spot))
+                                if flips and spot else None),
+        "no_root_scenarios": no_root,
+        "multiple_root_scenarios": multiple,
+        "regimes": regimes,
+        "missing_regime_scenarios": missing_regimes,
+        "regime_stable": bool(regimes) and not missing_regimes and len(regimes) == 1,
+        "flip_stable": bool(flips) and (max(flips) - min(flips))
+        <= FLIP_STABILITY_RANGE_RATIO * abs(float(spot)),
+        "status": status,
+        "tolerance_range_ratio": FLIP_STABILITY_RANGE_RATIO,
+        "note": "Estabilidade condicional entre choques e hipóteses; não é probabilidade nem posição real de dealers.",
+    }
+
+
+def _compare_estimated_models(models, spot):
+    names = list(models)
+    regimes = {name: model.get("regime") for name, model in models.items()}
+    known_regimes = {name: value for name, value in regimes.items()
+                     if value in ("Long Gamma", "Short Gamma", "Neutro")}
+    if len(known_regimes) < len(names):
+        regime_agreement = None
+    else:
+        regime_agreement = len(set(known_regimes.values())) <= 1
+    regime_divergent = bool(len(known_regimes) >= 2
+                            and len(set(known_regimes.values())) > 1)
+    flips = {name: model.get("flip") for name, model in models.items()}
+    finite_flips = {name: value for name, value in flips.items() if value is not None}
+    tolerance_brl = max(0.01, abs(float(spot)) * FLIP_AGREEMENT_TOLERANCE_RATIO) if spot else None
+    flip_diff = flip_diff_pct = flip_agreement = None
+    if len(finite_flips) == len(names) and len(finite_flips) >= 2:
+        values = list(finite_flips.values())
+        flip_diff = max(values) - min(values)
+        flip_diff_pct = 100.0 * flip_diff / abs(float(spot)) if spot else None
+        flip_agreement = flip_diff <= tolerance_brl
+    agreement = False if (regime_agreement is False or flip_agreement is False) else (
+        True if regime_agreement is True and flip_agreement is True else None)
+    highlight = ""
+    if regime_divergent:
+        highlight = (
+            "Divergência de regime entre modelos: "
+            + " vs ".join(
+                f"{ESTIMATED_MODEL_DEFINITIONS.get(name, {}).get('title', name)} "
+                f"({name})={value}"
+                for name, value in known_regimes.items()
+            )
+        )
+    if flip_agreement is False:
+        suffix = (f"flip difere em R$ {flip_diff:.2f} ({flip_diff_pct:.2f}% do spot)"
+                  if flip_diff is not None else "flip difere entre modelos")
+        highlight = (highlight + "; " + suffix) if highlight else ("Concordância de flip: " + suffix)
+    return {
+        "models": names,
+        "regimes": regimes,
+        "flips": flips,
+        "regime_agreement": regime_agreement,
+        "regime_divergent": regime_divergent,
+        "flip_agreement": flip_agreement,
+        "flip_diff_brl": flip_diff,
+        "flip_diff_pct": flip_diff_pct,
+        "flip_tolerance_brl": tolerance_brl,
+        "agreement": agreement,
+        "divergent": bool(regime_divergent or flip_agreement is False),
+        "highlight": highlight,
+        "label": ESTIMATED_LABEL,
+        "estimate": True,
+        "note": "Concordância entre cenários estimados separados; não valida posição real de dealers.",
+    }
+
+
+def oi_concentration_metrics(legs):
+    """Concentração de OI observado (por strike, vencimento e lado)."""
+    total_oi = fsum(float(leg["oi"]) for leg in legs
+                    if leg.get("oi") is not None and leg["oi"] >= 0)
+    unknown_oi_count = sum(1 for leg in legs if leg.get("oi") is None)
+    by_strike = {}
+    by_expiry = {}
+    by_side = {}
+    for leg in legs:
+        oi = leg.get("oi")
+        if oi is None or oi < 0:
+            continue
+        by_strike[leg["strike"]] = by_strike.get(leg["strike"], 0.0) + oi
+        by_expiry[leg["expiry"]] = by_expiry.get(leg["expiry"], 0.0) + oi
+        by_side[leg["side"]] = by_side.get(leg["side"], 0.0) + oi
+
+    def ranked(mapping):
+        return sorted(mapping.items(), key=lambda item: (-item[1], str(item[0])))
+
+    strike_rows = [{
+        "strike": strike, "oi": oi,
+        "share": (oi / total_oi) if total_oi else None,
+        "share_pct": (100.0 * oi / total_oi) if total_oi else None,
+    } for strike, oi in ranked(by_strike)]
+    expiry_rows = [{
+        "expiry": expiry, "oi": oi,
+        "share": (oi / total_oi) if total_oi else None,
+        "share_pct": (100.0 * oi / total_oi) if total_oi else None,
+    } for expiry, oi in ranked(by_expiry)]
+    shares = [oi / total_oi for _, oi in ranked(by_strike)] if total_oi else []
+    expiry_shares = [oi / total_oi for _, oi in ranked(by_expiry)] if total_oi else []
+    return {
+        "total_known_oi": total_oi,
+        "unknown_oi_count": unknown_oi_count,
+        "by_strike": strike_rows[:10],
+        "top_strikes": [row["strike"] for row in strike_rows[:5]],
+        "top_1_strike_share": shares[0] if shares else None,
+        "top_3_strike_share": sum(shares[:3]) if shares else None,
+        "top_5_strike_share": sum(shares[:5]) if shares else None,
+        "hhi_strike": fsum(share * share for share in shares) if shares else None,
+        "by_expiry": expiry_rows,
+        "top_expiry_share": expiry_shares[0] if expiry_shares else None,
+        "hhi_expiry": fsum(share * share for share in expiry_shares) if expiry_shares else None,
+        "by_side": {
+            side: {"oi": oi, "share": (oi / total_oi) if total_oi else None,
+                   "share_pct": (100.0 * oi / total_oi) if total_oi else None}
+            for side, oi in by_side.items()
+        },
+        "units": "OI observado em contratos; share = fração do OI conhecido (não é inventário real de dealers).",
+        "partial_known_oi": unknown_oi_count > 0,
+    }
+
+
+def _estimated_model_result(legs, model, spot, grid, spot_index, *, rate, q,
+                            session_iso, top_n, oi_shock, iv_shifts_pp,
+                            time_shifts_days):
+    definition = ESTIMATED_MODEL_DEFINITIONS[model]
+    reference_weights = inventory.weights_for(None)
+    base_panels = _prepare_estimated_panels(legs, grid, rate=rate, q=q)
+    base_components = _components_from_panels(base_panels, model, len(grid))
+    base_profile = _profile_from_components(base_components, grid, reference_weights)
+    base_summary = _summary_at_spot(base_panels, model, spot_index, spot,
+                                    reference_weights, session_iso)
+    base_evaluator = _make_estimated_evaluator(
+        legs, model, reference_weights, rate=rate, q=q,
+        iv_shift_pp=0.0, time_offset_days=0, oi_factors=None,
+    )
+    base_flip = _estimated_flip_result(
+        base_profile, spot, base_summary.get("gross"), base_evaluator, base_summary
+    )
+    removal = _estimated_removal(
+        base_panels, model, spot_index, spot, reference_weights,
+        session_iso, base_summary,
+    )
+
+    concentration = oi_concentration_metrics(legs)
+    top_strikes = set(concentration["top_strikes"][:max(int(top_n), 1)])
+    minus_factor = 1.0 - float(oi_shock)
+    plus_factor = 1.0 + float(oi_shock)
+    oi_minus = {idx: (minus_factor if leg["strike"] in top_strikes else 1.0)
+                for idx, leg in enumerate(legs)}
+    oi_plus = {idx: (plus_factor if leg["strike"] in top_strikes else 1.0)
+               for idx, leg in enumerate(legs)}
+
+    scenarios = {}
+    scenarios["base"] = _slim_estimated_scenario(
+        "base", base_summary, base_flip,
+        iv_shift_pp=0.0, time_offset_days=0, oi_factors=None,
+    )
+    for shift in iv_shifts_pp:
+        shift_value = float(shift)
+        name = f"iv_{shift_value:+.0f}pp"
+        panels = _prepare_estimated_panels(
+            legs, grid, rate=rate, q=q, iv_shift_pp=shift_value,
+        )
+        components = _components_from_panels(panels, model, len(grid))
+        summary = _summary_at_spot(panels, model, spot_index, spot,
+                                   reference_weights, session_iso)
+        profile = _profile_from_components(components, grid, reference_weights)
+        evaluator = _make_estimated_evaluator(
+            legs, model, reference_weights, rate=rate, q=q,
+            iv_shift_pp=shift_value, time_offset_days=0, oi_factors=None,
+        )
+        flip_result = _estimated_flip_result(profile, spot, summary.get("gross"),
+                                             evaluator, summary)
+        scenarios[name] = _slim_estimated_scenario(
+            name, summary, flip_result, iv_shift_pp=shift_value,
+            time_offset_days=0, oi_factors=None,
+            note=("Gamma informado fica no valor observado; o choque de IV afeta "
+                  "apenas as lacunas BSM." if model == ESTIMATED_MODEL_INFORMED else
+                  "Todos os contratos BSM reprecificados com IV deslocada em pontos percentuais."),
+        )
+    for offset in time_shifts_days:
+        offset_days = int(offset)
+        name = "time_after_1d" if offset_days > 0 else "time_before_1d"
+        panels = _prepare_estimated_panels(
+            legs, grid, rate=rate, q=q, time_offset_days=offset_days,
+        )
+        components = _components_from_panels(panels, model, len(grid))
+        summary = _summary_at_spot(panels, model, spot_index, spot,
+                                   reference_weights, session_iso)
+        profile = _profile_from_components(components, grid, reference_weights)
+        evaluator = _make_estimated_evaluator(
+            legs, model, reference_weights, rate=rate, q=q,
+            iv_shift_pp=0.0, time_offset_days=offset_days, oi_factors=None,
+        )
+        flip_result = _estimated_flip_result(profile, spot, summary.get("gross"),
+                                             evaluator, summary)
+        scenarios[name] = _slim_estimated_scenario(
+            name, summary, flip_result, iv_shift_pp=0.0,
+            time_offset_days=offset_days, oi_factors=None,
+            note=("D+1: séries com prazo esgotado são retiradas do inventário ativo; "
+                  "Gamma informado não é reavaliado pelo tempo." if offset_days > 0 else
+                  "D−1: um dia adicional de prazo nos contratos ativos; Gamma informado permanece observado em D."),
+        )
+    for direction, factors, sign_label in (
+        ("minus", oi_minus, "-"), ("plus", oi_plus, "+")
+    ):
+        name = f"oi_top_{direction}_{int(round(float(oi_shock) * 100))}pct"
+        panels = _prepare_estimated_panels(
+            legs, grid, rate=rate, q=q, oi_factors=factors,
+        )
+        components = _components_from_panels(panels, model, len(grid))
+        summary = _summary_at_spot(panels, model, spot_index, spot,
+                                   reference_weights, session_iso)
+        profile = _profile_from_components(components, grid, reference_weights)
+        evaluator = _make_estimated_evaluator(
+            legs, model, reference_weights, rate=rate, q=q,
+            iv_shift_pp=0.0, time_offset_days=0, oi_factors=factors,
+        )
+        flip_result = _estimated_flip_result(profile, spot, summary.get("gross"),
+                                             evaluator, summary)
+        scenarios[name] = _slim_estimated_scenario(
+            name, summary, flip_result, iv_shift_pp=0.0,
+            time_offset_days=0, oi_factors=factors,
+            oi_shock=float(oi_shock) * (1.0 if direction == "plus" else -1.0),
+            top_oi_strikes=sorted(top_strikes),
+            note=f"OI dos {len(top_strikes)} maiores strikes por OI multiplicado por "
+                 f"{1.0 + (float(oi_shock) if direction == 'plus' else -float(oi_shock)):.2f}.",
+        )
+
+    flips = [name for name, entry in scenarios.items() if entry.get("flip") is not None]
+    finite_flips = [scenarios[name]["flip"] for name in flips]
+    sensitivity = {
+        "label": ESTIMATED_LABEL,
+        "estimate": True,
+        "iv_shifts_pp": [float(value) for value in iv_shifts_pp],
+        "time_shifts_days": [int(value) for value in time_shifts_days],
+        "oi_shock": float(oi_shock),
+        "top_n_strikes": int(top_n),
+        "top_oi_strikes": sorted(top_strikes),
+        "scenarios": scenarios,
+        "flip_dispersion": {
+            "min": min(finite_flips) if finite_flips else None,
+            "max": max(finite_flips) if finite_flips else None,
+            "range_brl": (max(finite_flips) - min(finite_flips)) if finite_flips else None,
+            "n_finite": len(finite_flips),
+            "n_scenarios": len(scenarios),
+            "no_root_scenarios": [name for name, entry in scenarios.items()
+                                  if entry.get("flip") is None],
+            "multiple_root_scenarios": [name for name, entry in scenarios.items()
+                                        if len(entry.get("flips") or []) >= 2],
+        },
+        "note": (
+            "Dispersão condicional do flip estimado sob IV ±2 p.p., tempo D±1 e "
+            "concentração de OI dos maiores strikes; não é intervalo de confiança."
+        ),
+    }
+
+    inventory_items = {}
+    for name, definition_item in inventory.portfolios().items():
+        weights = inventory.weights_for(name)
+        if name == "reference":
+            profile = base_profile
+            summary = base_summary
+            flip_result = base_flip
+            evaluator = base_evaluator
+        else:
+            profile = _profile_from_components(base_components, grid, weights)
+            summary = _summary_at_spot(base_panels, model, spot_index, spot,
+                                       weights, session_iso)
+            evaluator = _make_estimated_evaluator(
+                legs, model, weights, rate=rate, q=q,
+                iv_shift_pp=0.0, time_offset_days=0, oi_factors=None,
+            )
+            flip_result = _estimated_flip_result(
+                profile, spot, summary.get("gross"), evaluator, summary
+            )
+        inventory_items[name] = {
+            "name": name,
+            "label": definition_item["label"],
+            "scenario_label": ESTIMATED_LABEL,
+            "note": definition_item["note"],
+            "weights": weights,
+            "estimate": True,
+            "is_hypothesis": True,
+            "origin": "Hipótese de inventário; não representa posição real de dealers.",
+            "status": summary.get("status"),
+            "flip_status": flip_result.get("status"),
+            "net": summary.get("net"),
+            "gross": summary.get("gross"),
+            "compensation": summary.get("compensation"),
+            "compensation_pct": summary.get("compensation_pct"),
+            "regime": summary.get("regime"),
+            "coverage": summary.get("coverage"),
+            "coverage_by_count": summary.get("coverage_by_count"),
+            "partial": summary.get("partial"),
+            "complete": summary.get("complete"),
+            "flip": flip_result.get("flip"),
+            "flips": list(flip_result.get("flips") or []),
+            "root_count": len(flip_result.get("flips") or []),
+            "multiple_roots": len(flip_result.get("flips") or []) >= 2,
+            "roots_detail": flip_result.get("roots_detail") or [],
+            "elasticity": flip_result.get("elasticity"),
+            "elasticity_suppressed": flip_result.get("elasticity_suppressed"),
+            "reason": flip_result.get("reason"),
+        }
+    inventory_hypotheses = {
+        "label": ESTIMATED_LABEL,
+        "estimate": True,
+        "is_hypothesis": True,
+        "origin": "Hipóteses de inventário aplicadas ao mesmo OI/Gamma estimado; não são posição real de dealers.",
+        "order": list(inventory_items),
+        "hypotheses": inventory_items,
+    }
+    inventory_for_stability = {
+        f"inventory_{name}": {
+            "flip": item.get("flip"), "flips": item.get("flips"),
+            "regime": item.get("regime"),
+        } for name, item in inventory_items.items()
+    }
+    all_stability_entries = dict(scenarios)
+    all_stability_entries.update(inventory_for_stability)
+    stability = _stability_summary(all_stability_entries, spot)
+
+    model_result = {
+        "name": model,
+        "label": ESTIMATED_LABEL,
+        "scenario_label": ESTIMATED_LABEL,
+        "title": definition["title"],
+        "short_label": definition["short_label"],
+        "estimate": True,
+        "is_estimate": True,
+        "origin": ESTIMATED_ORIGIN,
+        "method": definition["method"],
+        "assumptions": definition["assumptions"],
+        "spot": float(spot),
+        "rate": float(rate),
+        "q": float(q),
+        "units": "GEX em R$ por movimento de 1% do spot; bruto = soma dos módulos antes de agregar por strike",
+        "net": base_summary.get("net"),
+        "gross": base_summary.get("gross"),
+        "compensation": base_summary.get("compensation"),
+        "compensation_pct": base_summary.get("compensation_pct"),
+        "regime": base_summary.get("regime"),
+        "regime_is_estimated": True,
+        "partial": base_summary.get("partial"),
+        "complete": base_summary.get("complete"),
+        "status": base_summary.get("status"),
+        "coverage": base_summary.get("coverage"),
+        "coverage_by_count": base_summary.get("coverage_by_count"),
+        "covered_oi": base_summary.get("covered_oi"),
+        "known_oi": base_summary.get("known_oi"),
+        "missing_oi": base_summary.get("missing_oi"),
+        "missing_legs": base_summary.get("missing_legs"),
+        "unknown_oi_count": base_summary.get("unknown_oi_count"),
+        "informed_legs": base_summary.get("informed_legs"),
+        "bsm_legs": base_summary.get("bsm_legs"),
+        "zero_oi_legs": base_summary.get("zero_oi_legs"),
+        "informed_oi": base_summary.get("informed_oi"),
+        "bsm_oi": base_summary.get("bsm_oi"),
+        "walls": base_summary.get("walls"),
+        "walls_partial": base_summary.get("walls_partial"),
+        "per_expiry": base_summary.get("per_expiry"),
+        "dte_buckets": base_summary.get("dte_buckets"),
+        "gross_gex_per_day": base_summary.get("gross_gex_per_day"),
+        "gross_gex_per_day_positive_tenor_only": True,
+        "flip": base_flip.get("flip"),
+        "flips": list(base_flip.get("flips") or []),
+        "flip_stability": base_flip,
+        "flip_status": base_flip.get("status"),
+        "flip_unavailable_reason": base_flip.get("reason"),
+        "removal": removal,
+        "sensitivity": sensitivity,
+        "inventory_hypotheses": inventory_hypotheses,
+        "inventory_is_hypothesis": True,
+        "stability": stability,
+        "notes": [
+            "Estimado parcial com cobertura explícita; não é total observado.",
+            "Sem zero imputado: ausências de OI/IV/Gamma permanecem nulas.",
+            "Hipóteses de inventário não são posição real de dealers.",
+            "Raízes múltiplas preservadas; flip destacado é a raiz mais próxima (desempate pelo menor valor).",
+        ],
+    }
+    return model_result
+
+
+def build_estimated_scenarios(surface_or_records, spot, *, session_iso=None,
+                              rate=None, q=0.0, top_n=3, oi_shock=0.20,
+                              iv_shifts_pp=(-2.0, 2.0), time_shifts_days=(-1, 1),
+                              observed_regime=None, observed_flip=None):
+    """Compensação, retirada, flip e sensibilidade estimados separados.
+
+    Usa os registros de ``bova11_iv_surface.build_iv_surface`` (IV decimal e
+    Gamma informado por lado) e mantém dois modelos explícitos:
+    ``informed_bsm_gaps`` (Gamma informado prioritário + lacunas BSM) e
+    ``bsm_uniform`` (BSM uniforme q=0). Parcial é sempre rotulado
+    ``Estimado`` com cobertura; ausências não viram zero e inventário é
+    hipótese, nunca posição observada.
+    """
+    import bova11_tex_dex_vex as tex
+
+    rate_value = tex.DEFAULT_RATE if rate is None else float(rate)
+    spot_value = _finite(spot)
+    if spot_value is None or spot_value <= 0:
+        return {
+            "available": False, "label": ESTIMATED_LABEL, "estimate": True,
+            "reason": "Spot inválido para cenário estimado.", "models": {},
+            "agreement": None, "notes": [ESTIMATED_ORIGIN],
+        }
+    collected = collect_estimated_legs(surface_or_records, spot_value,
+                                       session_iso=session_iso)
+    legs = collected["legs"]
+    session = session_iso or collected.get("surface_session")
+    if not legs:
+        return {
+            "available": False, "label": ESTIMATED_LABEL, "estimate": True,
+            "reason": "Sem contratos válidos para cenário estimado.",
+            "models": {}, "agreement": None,
+            "expired_expiries": collected.get("expired_expiries", []),
+            "notes": [ESTIMATED_ORIGIN],
+        }
+    grid, spot_index = _estimated_grid(legs, spot_value)
+    concentration = oi_concentration_metrics(legs)
+    models = {}
+    for model in ESTIMATED_MODEL_ORDER:
+        models[model] = _estimated_model_result(
+            legs, model, spot_value, grid, spot_index, rate=rate_value,
+            q=float(q or 0.0), session_iso=session, top_n=top_n,
+            oi_shock=oi_shock, iv_shifts_pp=iv_shifts_pp,
+            time_shifts_days=time_shifts_days,
+        )
+    agreement = _compare_estimated_models(models, spot_value)
+    observed_available = observed_regime in ("Long Gamma", "Short Gamma", "Neutro") or observed_flip is not None
+    observed_comparison = {
+        "available": observed_available,
+        "observed_regime": observed_regime,
+        "observed_flip": observed_flip,
+        "reason": None if observed_available else "Totais/flip observados indisponíveis (cobertura parcial).",
+    }
+    if observed_available:
+        observed_comparison["estimated_regimes"] = {name: model["regime"] for name, model in models.items()}
+        observed_comparison["estimated_flips"] = {name: model["flip"] for name, model in models.items()}
+        observed_comparison["regime_matches"] = {
+            name: (model["regime"] == observed_regime if observed_regime else None)
+            for name, model in models.items()
+        }
+        observed_comparison["flip_matches"] = {
+            name: (abs(model["flip"] - observed_flip) <= (max(0.01, abs(spot_value) * FLIP_AGREEMENT_TOLERANCE_RATIO))
+                   if model["flip"] is not None and observed_flip is not None else None)
+            for name, model in models.items()
+        }
+    return {
+        "available": True,
+        "label": ESTIMATED_LABEL,
+        "scenario_label": ESTIMATED_LABEL,
+        "estimate": True,
+        "is_estimate": True,
+        "origin": ESTIMATED_ORIGIN,
+        "spot": spot_value,
+        "session_iso": session,
+        "rate": rate_value,
+        "q": float(q or 0.0),
+        "units": "GEX em R$ por movimento de 1% do spot; bruto antes do strike; hipótese call+/put−",
+        "model_order": list(ESTIMATED_MODEL_ORDER),
+        "models": models,
+        "agreement": agreement,
+        "observed_comparison": observed_comparison,
+        "oi_concentration": concentration,
+        "surface_coverage": collected.get("surface_coverage"),
+        "surface_session": collected.get("surface_session"),
+        "expired_expiries": collected.get("expired_expiries", []),
+        "invalid_records": collected.get("invalid_records", 0),
+        "notes": [
+            ESTIMATED_ORIGIN,
+            "Cenário parcial é exibido explicitamente como Estimado com cobertura por OI.",
+            "Sem zero imputado: OI, IV ou Gamma ausentes ficam nulos e reduzem a cobertura.",
+            "Inversão de regime é indeterminada quando falta regime base ou remanescente.",
+            "Inventário é hipótese de lado; não representa posição real de dealers.",
+        ],
     }
 
 

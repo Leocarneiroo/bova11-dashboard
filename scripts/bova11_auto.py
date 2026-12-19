@@ -17,14 +17,20 @@ O script irá:
 """
 
 import os, json, math, re, glob, sys
+from html import escape
 from datetime import datetime
 from bova11_expiry_family import matches_expiry_label, expiration_inventory
 from bova11_shared import (
     calc_gex_components, find_profile_roots, parse_br_number,
     expiry_label_to_iso_nearest, parse_b3_close_csv, tag_to_iso_nearest,
-    discover_date_tags, normalize_tag,
+    discover_date_tags, normalize_tag, build_manual_spot_map,
 )
-from bova11_tex_dex_vex import gamma_profile_summary, aggregate_spot_profiles, build_spot_grid, _resolve_session_and_expiry_t
+from bova11_tex_dex_vex import DEFAULT_RATE, gamma_profile_summary, aggregate_spot_profiles, build_spot_grid, _resolve_session_and_expiry_t
+from bova11_comparable import (
+    aggregate_comparable_summaries, build_comparable_summary, build_session_iv_estimates,
+    contract_series_from_rows, contract_series_from_session, load_session_for_scripts,
+    summarize_call_iv_origins,
+)
 
 # ═══════════════════════════════════════
 # CONFIG — Apenas ajustes finos
@@ -372,6 +378,7 @@ def safe_ratio(numerator, denominator):
         return None
     return round(numerator / max(denominator, 1), 2)
 
+
 # ═══════════════════════════════════════
 # DISCOVERY DE VENCIMENTOS
 # ═══════════════════════════════════════
@@ -436,7 +443,17 @@ def consolidate_dashboard_strikes(rows):
     return output
 
 
-def build_exp_data(vinfo, rows_d, rows_d1, volmap_d, volmap_d1, spot):
+def build_exp_data(vinfo, rows_d, rows_d1, volmap_d, volmap_d1, spot,
+                   contract_series_d=None, contract_series_d1=None, iv_estimates=None):
+    if contract_series_d is None:
+        series_d = contract_series_from_rows(rows_d, volmap_d, vinfo['name'])
+    else:
+        series_d = contract_series_d
+    if contract_series_d1 is None:
+        series_d1 = contract_series_from_rows(rows_d1, volmap_d1, vinfo['name']) if rows_d1 else {}
+    else:
+        series_d1 = contract_series_d1
+    comparable = build_comparable_summary(series_d, series_d1)
     identity = lambda row: (row['strike'], row.get('c_ticker', ''), row.get('p_ticker', ''))
     contracts_d1 = {identity(row): row for row in rows_d1}
     snapshots = {row['strike'] for row in rows_d if identity(row) not in contracts_d1}
@@ -501,9 +518,45 @@ def build_exp_data(vinfo, rows_d, rows_d1, volmap_d, volmap_d1, spot):
         tc_oi = tp_oi = tc_vol = tp_vol = tc_oi1 = tp_oi1 = tc_vol1 = tp_vol1 = None
         pcr_oi = pcr_oi1 = pcr_vol = pcr_vol1 = None
 
+    current_estimates = (iv_estimates or {}).get('current', {}).get(vinfo['name']) or {}
+    previous_estimates = (iv_estimates or {}).get('previous', {}).get(vinfo['name']) or {}
+    iv_c_estimated = current_estimates.get('value') if iv_c is None else None
+    iv_c_estimated1 = previous_estimates.get('value') if iv_c1 is None else None
+    if iv_c is not None:
+        iv_c_origin = 'observed'
+    elif iv_c_estimated is not None:
+        iv_c_origin = 'estimated'
+    else:
+        iv_c_origin = 'unavailable'
+    if iv_c1 is not None:
+        iv_c1_origin = 'observed'
+    elif iv_c_estimated1 is not None:
+        iv_c1_origin = 'estimated'
+    else:
+        iv_c1_origin = 'unavailable'
+    iv_c_label = {'observed': 'Observado', 'estimated': 'Estimado', 'unavailable': 'Indisponível'}[iv_c_origin]
+    iv_c1_label = {'observed': 'Observado', 'estimated': 'Estimado', 'unavailable': 'Indisponível'}[iv_c1_origin]
+    estimate_reason = current_estimates.get('reason') or ((iv_estimates or {}).get('reason') if iv_c_origin == 'unavailable' else None)
+    div_c_estimated = (
+        safe_diff(iv_c_estimated, iv_c_estimated1)
+        if iv_c is None and iv_c_estimated is not None and iv_c_estimated1 is not None else None
+    )
+
     return {
         'name': vinfo['name'], 'color': vinfo['color'], 'strikes': strikes_out, 'mp': mp,
         'iv_c_atm': iv_c, 'iv_c_atm1': iv_c1, 'div_c_atm': safe_diff(iv_c, iv_c1),
+        'iv_c_atm_origin': iv_c_origin, 'iv_c_atm_label': iv_c_label,
+        'iv_c_atm1_origin': iv_c1_origin, 'iv_c_atm1_label': iv_c1_label,
+        'iv_c_atm_estimated': iv_c_estimated, 'iv_c_atm_estimated1': iv_c_estimated1,
+        'div_c_atm_estimated': div_c_estimated,
+        'iv_c_atm_method': current_estimates.get('method'),
+        'iv_c_atm_methods': current_estimates.get('methods'),
+        'iv_c_atm_origins': current_estimates.get('origins'),
+        'iv_c_atm_points': current_estimates.get('points'),
+        'iv_c_atm_strikes': current_estimates.get('strikes'),
+        'iv_c_atm_radius': current_estimates.get('radius', 2.0),
+        'iv_c_atm_source': current_estimates.get('source') if iv_c_estimated is not None else None,
+        'iv_c_atm_reason': estimate_reason,
         'iv_p_atm': iv_p, 'iv_p_atm1': iv_p1, 'div_p_atm': safe_diff(iv_p, iv_p1),
         'pcr_oi': pcr_oi, 'pcr_oi1': pcr_oi1, 'dpcr_oi': safe_diff(pcr_oi, pcr_oi1),
         'pcr_vol': pcr_vol, 'pcr_vol1': pcr_vol1, 'dpcr_vol': safe_diff(pcr_vol, pcr_vol1),
@@ -512,6 +565,7 @@ def build_exp_data(vinfo, rows_d, rows_d1, volmap_d, volmap_d1, spot):
         'cvol': tc_vol, 'pvol': tp_vol, 'cvol1': tc_vol1, 'pvol1': tp_vol1,
         'd_cvol': safe_diff(tc_vol, tc_vol1), 'd_pvol': safe_diff(tp_vol, tp_vol1),
         'd_tvol': safe_diff(nullable_sum([tc_vol, tp_vol]), nullable_sum([tc_vol1, tp_vol1])),
+        'comparable': comparable,
     }
 
 # ═══════════════════════════════════════
@@ -640,10 +694,37 @@ def main():
 
     print(f"\n  Spot (fornecido): {SPOT:.2f}")
 
+    previous_iso = tag_to_iso_nearest(TAG_D1, reference_iso) if TAG_D1 else None
+    spot_map = build_manual_spot_map(os.path.join(_BASEDIR, '..', 'history', 'bova11_spot_history.json'))
+    spot_d1 = spot_map.get(previous_iso) if previous_iso else None
+    current_session = load_session_for_scripts(reference_iso, CSV_DIR)
+    previous_session = load_session_for_scripts(previous_iso, CSV_DIR) if previous_iso else None
+    series_d_by_expiry = contract_series_from_session(current_session) if current_session else {}
+    series_d1_by_expiry = contract_series_from_session(previous_session) if previous_session else {}
+    iv_estimates = build_session_iv_estimates(
+        current_session, previous_session, reference_iso, previous_iso, SPOT, spot_d1,
+    )
+
     rankings = {}
     for v in VENCIMENTOS:
         k = v['key']
-        rankings[k] = build_exp_data(v, fech_d[k], fech_d1[k], vol_d[k], vol_d1[k], SPOT)
+        rankings[k] = build_exp_data(
+            v, fech_d[k], fech_d1[k], vol_d[k], vol_d1[k], SPOT,
+            contract_series_d=(series_d_by_expiry.get(v['name'], {}) if current_session is not None else None),
+            contract_series_d1=(series_d1_by_expiry.get(v['name'], {}) if previous_session is not None else None),
+            iv_estimates=iv_estimates,
+        )
+    aggregate_comparable = aggregate_comparable_summaries(
+        [rankings[v['key']].get('comparable') for v in VENCIMENTOS]
+    )
+    iv_origin_summary = summarize_call_iv_origins(rankings)
+    print(f"  Contratos comparáveis: {aggregate_comparable.get('label')} | "
+          f"ΔOI {aggregate_comparable.get('delta_oi')} | ΔVolume {aggregate_comparable.get('delta_volume')} | "
+          f"entradas {aggregate_comparable.get('entered_series')} / saídas {aggregate_comparable.get('exited_series')}")
+    for detail in iv_origin_summary['details']:
+        if detail['origin'] == 'estimated':
+            print(f"  IV Call ATM {detail['name']}: {detail['value']:.2f}% (Estimado via superfície; "
+                  f"método {detail.get('method')})")
 
     # GEX
     gex_by_exp = {v['key']: calc_gex(SPOT, fech_d[v['key']]) for v in VENCIMENTOS}
@@ -688,8 +769,12 @@ def main():
     chains = {v['name']: fech_d[v['key']] for v in VENCIMENTOS}
     static_scenario = static_gex_scenario(chains, SPOT, session_iso=reference_iso)
     removal = removal_scenarios(chains, SPOT, session_iso=reference_iso, tag=TAG_D)
+    from bova11_exposure_scenarios import estimated_static_removals
+    estimated = []
+    if not missing_expiries and iv_estimates.get('surface') and all(chains.values()):
+        estimated = estimated_static_removals(iv_estimates['surface'], SPOT, reference_iso, DEFAULT_RATE)
     gex_scenarios_json = json.dumps(
-        {'static': static_scenario, 'removal': removal},
+        {'static': static_scenario, 'removal': removal, 'estimated': estimated},
         ensure_ascii=False, allow_nan=False,
     )
 
@@ -715,6 +800,19 @@ def main():
             'gross_share_pct': metrics.get('gross_share_pct'),
             'net_contribution_pct': metrics.get('net_contribution_pct'),
             'iv_c_atm': r['iv_c_atm'], 'div_c_atm': r['div_c_atm'],
+            'iv_c_atm_origin': r.get('iv_c_atm_origin'), 'iv_c_atm_label': r.get('iv_c_atm_label'),
+            'iv_c_atm1_origin': r.get('iv_c_atm1_origin'), 'iv_c_atm1_label': r.get('iv_c_atm1_label'),
+            'iv_c_atm_estimated': r.get('iv_c_atm_estimated'),
+            'iv_c_atm_estimated1': r.get('iv_c_atm_estimated1'),
+            'div_c_atm_estimated': r.get('div_c_atm_estimated'),
+            'iv_c_atm_method': r.get('iv_c_atm_method'),
+            'iv_c_atm_methods': r.get('iv_c_atm_methods'),
+            'iv_c_atm_origins': r.get('iv_c_atm_origins'),
+            'iv_c_atm_points': r.get('iv_c_atm_points'),
+            'iv_c_atm_strikes': r.get('iv_c_atm_strikes'),
+            'iv_c_atm_radius': r.get('iv_c_atm_radius'),
+            'iv_c_atm_source': r.get('iv_c_atm_source'),
+            'iv_c_atm_reason': r.get('iv_c_atm_reason'),
             'iv_p_atm': r['iv_p_atm'], 'div_p_atm': r['div_p_atm'],
             'mp': r['mp'],
             'pcr_oi': r['pcr_oi'], 'dpcr_oi': r['dpcr_oi'],
@@ -722,6 +820,7 @@ def main():
             'coi': r['coi'], 'poi': r['poi'], 'dcoi': r['dcoi'], 'dpoi': r['dpoi'],
             'cvol': r['cvol'], 'pvol': r['pvol'],
             'd_cvol': r['d_cvol'], 'd_pvol': r['d_pvol'], 'd_tvol': r['d_tvol'],
+            'comparable': r.get('comparable'),
         })
     exp_json = json.dumps(exp_list, ensure_ascii=False)
     agg_gex_json = json.dumps(agg_gex, ensure_ascii=False)
@@ -751,6 +850,11 @@ def main():
             'dom_n': exp_dom['n'],
             'regime': models[k]['regime'], 'iv_coverage': models[k]['iv_coverage'],
             'gamma_coverage': gamma_coverage, 'oi_total': oi_total,
+            'comparable': rankings[k].get('comparable'),
+            'iv_c_atm_origin': rankings[k].get('iv_c_atm_origin'),
+            'iv_c_atm_label': rankings[k].get('iv_c_atm_label'),
+            'iv_c_atm_estimated': rankings[k].get('iv_c_atm_estimated'),
+            'iv_c_atm_reason': rankings[k].get('iv_c_atm_reason'),
         }
     total_oi = sum(row['oi_total'] for row in gex_per_exp.values())
     gamma_coverage_total = sum(row['oi_total'] * row['gamma_coverage'] for row in gex_per_exp.values()) / total_oi if total_oi else 0
@@ -759,13 +863,17 @@ def main():
         'regime': aggregate_model['regime'],
         'missing_expiries': missing_expiries, 'flips': roots,
         'gross_total': concentration['gross_total'],
-        'net_total': concentration['net_total']}
+        'net_total': concentration['net_total'],
+        'comparable': aggregate_comparable,
+        'iv_call_atm_origins': iv_origin_summary}
     gex_per_exp_json = json.dumps(gex_per_exp, ensure_ascii=False)
     coverage = {
         'missing_expiries': missing_expiries,
         'iv_coverage': aggregate_model['iv_coverage'],
         'gamma_coverage': gamma_coverage_total,
         'expiries_present': len(VENCIMENTOS),
+        'comparable': aggregate_comparable,
+        'iv_call_atm_origins': iv_origin_summary,
     }
     coverage_json = json.dumps(coverage, ensure_ascii=False)
 
@@ -783,6 +891,49 @@ def main():
 # ═══════════════════════════════════════
 # HTML GENERATION
 # ═══════════════════════════════════════
+def _safe_coverage_dict(coverage_json):
+    try:
+        data = json.loads(coverage_json or '{}')
+        return data if isinstance(data, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def format_comparable_note(coverage_json):
+    coverage = _safe_coverage_dict(coverage_json)
+    comp = coverage.get('comparable') or {}
+    if not comp:
+        return ''
+    attrs = []
+    for field in ('delta_oi', 'delta_volume', 'comparable_series', 'd_series',
+                  'entered_series', 'exited_series', 'coverage'):
+        value = comp.get(field)
+        if value is not None:
+            attrs.append(f'data-comparable-{field}="{value}"')
+    text = (
+        f'Contratos comparáveis: {escape(str(comp.get("label") or ""))} · '
+        f'ΔOI comparável {comp.get("delta_oi") if comp.get("delta_oi") is not None else "N/A"} · '
+        f'ΔVolume comparável {comp.get("delta_volume") if comp.get("delta_volume") is not None else "N/A"} · '
+        f'entradas {comp.get("entered_series") if comp.get("entered_series") is not None else "N/A"} / '
+        f'saídas {comp.get("exited_series") if comp.get("exited_series") is not None else "N/A"} '
+        '(entradas e saídas não são fluxo; totais observados intactos; '
+        f'{"parcial" if comp.get("partial") else "completo"}).'
+    )
+    origins = coverage.get('iv_call_atm_origins') or {}
+    details = [d for d in (origins.get('details') or []) if isinstance(d, dict)]
+    if details:
+        parts = []
+        for d in details:
+            if d.get('origin') == 'estimated' and d.get('value') is not None:
+                parts.append(f'{d.get("name")}: {d["value"]:.2f}% (Estimado via superfície)')
+            elif d.get('origin') == 'observed' and d.get('value') is not None:
+                parts.append(f'{d.get("name")}: {d["value"]:.2f}% (Observado)')
+            else:
+                parts.append(f'{d.get("name")}: Indisponível')
+        text += ' IV Call ATM — ' + '; '.join(parts) + '.'
+    return f'<p class="method-note comparable-note" {" ".join(attrs)}>{text}</p>'
+
+
 def generate_html1(rankings_json, keys_js, names_js, agg_ranks_json, SPOT, TAG_D1, TAG_D, DATA_D1, DATA_D,
                    reference_year=None, coverage_json=None):
     """HTML 1: Rankings + Tabela + Gregas + Agregado."""
@@ -793,6 +944,7 @@ def generate_html1(rankings_json, keys_js, names_js, agg_ranks_json, SPOT, TAG_D
         '__RANKINGS_JSON__': rankings_json, '__KEYS_JS__': keys_js,
         '__NAMES_JS__': names_js, '__AGG_RANKS_JSON__': agg_ranks_json,
         '__COVERAGE_JSON__': coverage_json or '{}',
+        '__COMPARABLE_NOTE__': format_comparable_note(coverage_json),
     }.items():
         html = html.replace(k, str(v))
     out = os.path.join(OUTPUT_DIR, f"bova11_rankings_pro_{TAG_D1}_vs_{TAG_D}.html")
@@ -845,6 +997,7 @@ def generate_html2(exp_json, agg_gex_json, gex_per_exp_json, keys_js, names_js, 
         '__KEYS_JS__': keys_js, '__NAMES_JS__': names_js,
         '__COVERAGE_JSON__': coverage_json or '{}',
         '__CONCENTRATION_NOTE__': concentration_note,
+        '__COMPARABLE_NOTE__': format_comparable_note(coverage_json),
         '__GEX_SCENARIOS_JSON__': gex_scenarios_json or '{}',
     }.items():
         html = html.replace(k, str(v))
@@ -971,6 +1124,7 @@ tr.focus{background:var(--accent-soft)}
       <div class="page-kicker">Hoje / Rankings</div>
       <h1>Rankings & Overview</h1>
       <p class="page-desc">__DATA_D1__ → __DATA_D__/__ANO__ · Spot __SPOT__ · resumo primeiro, detalhe sob demanda.</p>
+      __COMPARABLE_NOTE__
     </div>
     <div class="page-tools">
       <button id="theme-toggle" class="theme-toggle" aria-label="Alternar tema claro e escuro" onclick="toggleTheme()">Tema</button>
@@ -1012,6 +1166,19 @@ const fPct = n => n == null ? '–' : `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`;
 const fNum = (n, d = 2) => n == null ? '–' : n.toFixed(d);
 const pc = n => n == null ? 'neut' : n >= 0 ? 'pos' : 'neg';
 const nullableSum = values => values.every(value => value != null) ? values.reduce((a, b) => a + b, 0) : null;
+const ivOrigin = e => e.iv_c_atm_origin || (e.iv_c_atm != null ? 'observed' : 'unavailable');
+const ivOriginLabel = o => o === 'observed' ? 'Observado' : o === 'estimated' ? 'Estimado' : 'Indisponível';
+const ivCallValue = e => {
+  const o = ivOrigin(e);
+  if (o === 'observed') return `${e.iv_c_atm}% <span class="badge-sm">Observado</span>`;
+  if (o === 'estimated' && e.iv_c_atm_estimated != null) return `${e.iv_c_atm_estimated}% <span class="badge-sm">Estimado</span>`;
+  return `N/A <span class="badge-sm">Indisponível</span>`;
+};
+const comparableLine = e => {
+  const c = e.comparable || {};
+  return `${c.label || 'Séries comparáveis indisponíveis'} · ΔOI comparável ${c.delta_oi == null ? 'N/A' : c.delta_oi} · ΔVolume comparável ${c.delta_volume == null ? 'N/A' : c.delta_volume} · entradas ${c.entered_series == null ? 'N/A' : c.entered_series} / saídas ${c.exited_series == null ? 'N/A' : c.exited_series} (não são fluxo)`;
+};
+const signedDelta = n => n == null ? 'N/A' : (n > 0 ? '+' : '') + n.toLocaleString('pt-BR', {maximumFractionDigits:2});
 const rowsForScope = () => cur === 'AGG' ? AGG : D[cur].strikes;
 const getCurrent = () => cur === 'AGG' ? null : D[cur];
 
@@ -1079,26 +1246,26 @@ function renderKPIs() {
   if (cur === 'AGG') {
     const sum = field => nullableSum(KEYS.map(key => D[key][field]));
     const tco = sum('coi'), tpo = sum('poi'), tcv = sum('cvol'), tpv = sum('pvol');
-    const doi = nullableSum([sum('dcoi'), sum('dpoi')]);
-    const dvol = sum('d_tvol');
+    const doi = COVERAGE.comparable?.delta_oi;
+    const dvol = COVERAGE.comparable?.delta_volume;
     const pcr = tpo == null || tco == null ? 'N/A' : (tpo / Math.max(tco, 1)).toFixed(2);
     const cov = COVERAGE || {};
     el.innerHTML = [
       ['Vencimentos', KEYS.length, `IV ${cov.iv_coverage == null ? 'N/A' : (cov.iv_coverage * 100).toFixed(1) + '%'} · Gamma ${cov.gamma_coverage == null ? 'N/A' : (cov.gamma_coverage * 100).toFixed(1) + '%'}`, 'cyn'],
       ['OI Total', fI(nullableSum([tco, tpo])), `Call ${fI(tco)} · Put ${fI(tpo)}`, ''],
-      ['ΔOI Total', fI(doi), `Call ${fI(sum('dcoi'))} · Put ${fI(sum('dpoi'))}`, pc(doi)],
+      ['ΔOI comparável', fI(doi), COVERAGE.comparable?.label || 'Sem base comparável', pc(doi)],
       ['Volume D', fI(nullableSum([tcv, tpv])), `Call ${fI(tcv)} · Put ${fI(tpv)}`, ''],
-      ['PCR OI', pcr, `ΔVolume ${dvol == null ? 'N/A' : (dvol >= 0 ? '+' : '') + fI(dvol)}`, pc(dvol)],
+      ['PCR OI', pcr, `ΔVolume comparável ${dvol == null ? 'N/A' : (dvol >= 0 ? '+' : '') + fI(dvol)}`, pc(dvol)],
     ].map(([label, value, detail, tone]) => `<div class="kpi"><div class="label">${label}</div><div class="value ${tone}">${value}</div><div class="detail">${detail}</div></div>`).join('');
     return;
   }
   const e = D[cur];
   el.innerHTML = [
     ['Max Pain', e.mp == null ? 'N/A' : `K${e.mp}`, 'Ponto de equilíbrio do vencimento', ''],
-    ['IV Call ATM', e.iv_c_atm == null ? 'N/A' : `${e.iv_c_atm}%`, `Δ ${fP(e.div_c_atm)}`, pc(e.div_c_atm)],
+    ['IV Call ATM · ' + ivOriginLabel(ivOrigin(e)), ivCallValue(e), e.iv_c_atm_origin === 'estimated' ? `Estimado via superfície · ${e.iv_c_atm_points || 0} strikes a até R$2 do spot` : `Δ ${fP(e.div_c_atm)}`, pc(e.div_c_atm)],
     ['IV Put ATM', e.iv_p_atm == null ? 'N/A' : `${e.iv_p_atm}%`, `Δ ${fP(e.div_p_atm)}`, pc(e.div_p_atm)],
     ['PCR OI', e.pcr_oi == null ? 'N/A' : e.pcr_oi, `Δ ${e.dpcr_oi == null ? 'N/A' : (e.dpcr_oi >= 0 ? '+' : '') + e.dpcr_oi.toFixed(2)}`, pc(e.dpcr_oi)],
-    ['Volume D', fI(nullableSum([e.cvol, e.pvol])), `Δ ${e.d_tvol == null ? 'N/A' : (e.d_tvol >= 0 ? '+' : '') + fI(e.d_tvol)}`, pc(e.d_tvol)],
+    ['Volume D', fI(nullableSum([e.cvol, e.pvol])), `Δ comparável ${signedDelta(e.comparable?.delta_volume)}`, pc(e.comparable?.delta_volume)],
   ].map(([label, value, detail, tone]) => `<div class="kpi"><div class="label">${label}</div><div class="value ${tone}">${value}</div><div class="detail">${detail}</div></div>`).join('');
 }
 
@@ -1156,12 +1323,13 @@ function renderSummary() {
         <td style="color:${cc(exp.color)}">${exp.name}</td>
         <td>${exp.mp == null ? 'N/A' : `K${exp.mp}`}</td>
         <td>${fI(nullableSum([exp.coi, exp.poi]))}</td>
-        <td class="${pc(nullableSum([exp.dcoi, exp.dpoi]))}">${nullableSum([exp.dcoi, exp.dpoi]) == null ? 'N/A' : (exp.dcoi + exp.dpoi >= 0 ? '+' : '') + fI(exp.dcoi + exp.dpoi)}</td>
+        <td class="${pc(exp.comparable?.delta_oi)}">${signedDelta(exp.comparable?.delta_oi)}</td>
         <td>${fI(nullableSum([exp.cvol, exp.pvol]))}</td>
-        <td class="${pc(exp.d_tvol)}">${exp.d_tvol == null ? 'N/A' : (exp.d_tvol >= 0 ? '+' : '') + fI(exp.d_tvol)}</td>
+        <td class="${pc(exp.comparable?.delta_volume)}">${signedDelta(exp.comparable?.delta_volume)}</td>
         <td>${exp.pcr_oi == null ? 'N/A' : exp.pcr_oi}</td>
-        <td>${exp.iv_c_atm == null ? 'N/A' : exp.iv_c_atm + '%'}</td>
+        <td>${ivCallValue(exp)}</td>
       </tr>`).join('');
+    const comparableRows = KEYS.map(key => D[key]).map(exp => `<div class="method-note">${exp.name}: ${comparableLine(exp)}</div>`).join('');
     summaryHtml += `
       <section class="panel">
         <div class="panel-head">
@@ -1170,10 +1338,11 @@ function renderSummary() {
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Vencimento</th><th>Max Pain</th><th>OI Total</th><th>ΔOI</th><th>Volume</th><th>ΔVolume</th><th>PCR OI</th><th>IV C ATM</th></tr></thead>
+            <thead><tr><th>Vencimento</th><th>Max Pain</th><th>OI Total</th><th>ΔOI comparável</th><th>Volume</th><th>ΔVolume comparável</th><th>PCR OI</th><th>IV C ATM</th></tr></thead>
             <tbody>${rowsByExp}</tbody>
           </table>
         </div>
+        ${comparableRows}
       </section>`;
   } else {
     const exp = D[cur];
@@ -1187,7 +1356,9 @@ function renderSummary() {
         </div>
         <div class="signal-list">
           ${signalRow('OI total', fI(nullableSum([exp.coi, exp.poi])), `Call ${fI(exp.coi)} · Put ${fI(exp.poi)}`)}
-          ${signalRow('ΔOI líquido', exp.dcoi == null || exp.dpoi == null ? 'N/A' : `${exp.dcoi + exp.dpoi >= 0 ? '+' : ''}${fI(exp.dcoi + exp.dpoi)}`, `ΔCall ${fI(exp.dcoi)} · ΔPut ${fI(exp.dpoi)}`, pc(exp.dcoi == null || exp.dpoi == null ? null : exp.dcoi + exp.dpoi))}
+          ${signalRow('ΔOI comparável', signedDelta(exp.comparable?.delta_oi), exp.comparable?.label || 'N/A', pc(exp.comparable?.delta_oi))}
+          ${signalRow('Contratos comparáveis', (exp.comparable && exp.comparable.comparable_series != null ? `${exp.comparable.comparable_series} de ${exp.comparable.d_series}` : 'N/A'), comparableLine(exp), '')}
+          ${signalRow('IV Call ATM', ivCallValue(exp), exp.iv_c_atm_origin === 'estimated' ? `Estimado via superfície · Δ observado indisponível` : `Δ ${fP(exp.div_c_atm)}`, pc(exp.div_c_atm))}
           ${signalRow('PCR volume', exp.pcr_vol, `Δ ${exp.dpcr_vol == null ? 'N/A' : exp.dpcr_vol.toFixed(2)} vs D-1`, pc(exp.dpcr_vol))}
           ${topPriceCall ? signalRow('Maior alta de call', `K${topPriceCall.s} · ${fPct(topPriceCall.cp_pct)}`, `Preço ${topPriceCall.c_last1.toFixed(2)} → ${topPriceCall.c_last2.toFixed(2)}`, pc(topPriceCall.cp_pct)) : ''}
           ${topPricePut ? signalRow('Maior alta de put', `K${topPricePut.s} · ${fPct(topPricePut.pp_pct)}`, `Preço ${topPricePut.p_last1.toFixed(2)} → ${topPricePut.p_last2.toFixed(2)}`, pc(topPricePut.pp_pct)) : ''}
@@ -1412,6 +1583,7 @@ tr.focus{background:var(--accent-soft)}
       <div class="page-kicker">Hoje / GEX</div>
       <h1>GEX & MaxPain</h1>
       <p class="page-desc">__DATA_D1__ → __DATA_D__/__ANO__ · Spot __SPOT__ · agregado primeiro; participação bruta e contribuição líquida separadas.</p>
+      __COMPARABLE_NOTE__
     </div>
     <div>
       <button id="theme-toggle" class="theme-toggle" aria-label="Alternar tema claro e escuro" onclick="toggleTheme()">Tema</button>
@@ -1452,6 +1624,18 @@ const pc = n => n == null ? 'neut' : n >= 0 ? 'pos' : 'neg';
 const nullableSum = values => values.every(value => value != null) ? values.reduce((a, b) => a + b, 0) : null;
 const fI = n => { if(n == null) return '–'; const a = Math.abs(n); return a >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : a >= 1e3 ? (n / 1e3).toFixed(0) + 'k' : String(Math.round(n)); };
 const fG = n => n == null ? '–' : `${n >= 0 ? '+' : '−'}${fI(Math.abs(n))}`;
+const ivOrigin = e => e.iv_c_atm_origin || (e.iv_c_atm != null ? 'observed' : 'unavailable');
+const ivOriginLabel = o => o === 'observed' ? 'Observado' : o === 'estimated' ? 'Estimado' : 'Indisponível';
+const ivCallValue = e => {
+  const o = ivOrigin(e);
+  if (o === 'observed') return `${e.iv_c_atm}% <span class="badge-sm">Observado</span>`;
+  if (o === 'estimated' && e.iv_c_atm_estimated != null) return `${e.iv_c_atm_estimated}% <span class="badge-sm">Estimado</span>`;
+  return `N/A <span class="badge-sm">Indisponível</span>`;
+};
+const comparableLine = e => {
+  const c = e.comparable || {};
+  return `${c.label || 'Séries comparáveis indisponíveis'} · ΔOI comparável ${c.delta_oi == null ? 'N/A' : c.delta_oi} · ΔVolume comparável ${c.delta_volume == null ? 'N/A' : c.delta_volume} · entradas ${c.entered_series == null ? 'N/A' : c.entered_series} / saídas ${c.exited_series == null ? 'N/A' : c.exited_series} (não são fluxo)`;
+};
 const fShare = (n, signed=false) => n == null ? 'N/A' : `${signed && n >= 0 ? '+' : ''}${n.toFixed(2).replace('.', ',')}%`;
 const expLabel = exp => exp.exp_date && String(exp.exp_date).slice(0, 4) !== REPORT_YEAR ? `${exp.name} (${String(exp.exp_date).slice(0, 4)})` : exp.name;
 const signalRow = (label, value, detail, tone = '') => `<div class="signal-row"><div><strong>${label}</strong><span>${detail}</span></div><div class="signal-value ${tone}">${value}</div></div>`;
@@ -1526,7 +1710,7 @@ function renderKpis() {
     ['Net GEX', fG(g.net), `Dominante K${g.dom_s} (${fG(g.dom_n)})`, pc(g.net), ''],
     ['Flip', g.flip == null ? '–' : g.flip, regime, 'warn', ''],
     ['Regime', regime, `Spot ${SPOT.toFixed(2)}`, regClass, ''],
-    ['IV Call ATM', exp.iv_c_atm == null ? 'N/A' : `${exp.iv_c_atm == null ? 'N/A' : exp.iv_c_atm + '%'}`, `Δ ${exp.div_c_atm == null ? 'N/A' : (exp.div_c_atm >= 0 ? '+' : '') + exp.div_c_atm.toFixed(2) + 'pp'}`, pc(exp.div_c_atm), ''],
+    ['IV Call ATM · ' + ivOriginLabel(ivOrigin(exp)), ivCallValue(exp), exp.iv_c_atm_origin === 'estimated' ? `Estimado via superfície · Δ observado indisponível` : `Δ ${exp.div_c_atm == null ? 'N/A' : (exp.div_c_atm >= 0 ? '+' : '') + exp.div_c_atm.toFixed(2) + 'pp'}`, pc(exp.div_c_atm), ''],
   ].map(([label, value, detail, tone, style]) => `<div class="kpi"><div class="label">${label}</div><div class="value ${tone}" style="${style}">${value}</div><div class="detail">${detail}</div></div>`).join('');
 }
 
@@ -1559,7 +1743,7 @@ function renderSummary() {
         <td class="${pc(exp.net_contribution_pct)}">${exp.net_contribution_pct == null ? 'N/A' : `<span data-contribution="${exp.net_contribution_pct.toFixed(2)}">${fShare(exp.net_contribution_pct, true)}</span>`}</td>
         <td>${g.flip == null ? '–' : g.flip}</td>
         <td>K${g.dom_s}</td>
-        <td>${exp.iv_c_atm == null ? 'N/A' : exp.iv_c_atm + '%'}</td>
+        <td>${ivCallValue(exp)}</td>
         <td class="${pc(exp.div_c_atm)}">${exp.div_c_atm == null ? 'N/A' : (exp.div_c_atm >= 0 ? '+' : '') + exp.div_c_atm.toFixed(2) + 'pp'}</td>
         <td>${exp.pcr_oi == null ? 'N/A' : exp.pcr_oi}</td>
       </tr>`;
@@ -1583,6 +1767,8 @@ function renderSummary() {
           ${topPositive ? signalRow('Maior GEX positivo', `K${topPositive.s} · ${fG(topPositive.n)}`, `Call ${fG(topPositive.c)} · Put ${fG(topPositive.p)}`, pc(topPositive.n)) : ''}
           ${topNegative ? signalRow('Maior GEX negativo', `K${topNegative.s} · ${fG(topNegative.n)}`, `Call ${fG(topNegative.c)} · Put ${fG(topNegative.p)}`, pc(topNegative.n)) : ''}
           ${signalRow('Cobertura das gregas', (100 * (currentMeta().gamma_coverage || 0)).toFixed(1) + '% gamma · ' + (100 * (currentMeta().iv_coverage || 0)).toFixed(1) + '% IV', 'Percentual do OI com dado observado; parcial não define regime.', '')}
+          ${gexCur === 'AGG' ? '' : signalRow('Contratos comparáveis', (EXP.find(item => item.key === gexCur).comparable && EXP.find(item => item.key === gexCur).comparable.comparable_series != null ? `${EXP.find(item => item.key === gexCur).comparable.comparable_series} de ${EXP.find(item => item.key === gexCur).comparable.d_series}` : 'N/A'), comparableLine(EXP.find(item => item.key === gexCur)), '')}
+          ${gexCur === 'AGG' ? '' : signalRow('IV Call ATM · ' + ivOriginLabel(ivOrigin(EXP.find(item => item.key === gexCur))), ivCallValue(EXP.find(item => item.key === gexCur)), EXP.find(item => item.key === gexCur).iv_c_atm_origin === 'estimated' ? 'Estimado via superfície · não observado' : `Δ ${EXP.find(item => item.key === gexCur).div_c_atm == null ? 'N/A' : EXP.find(item => item.key === gexCur).div_c_atm.toFixed(2) + 'pp'}`, pc(EXP.find(item => item.key === gexCur).div_c_atm))}
           ${signalRow('Hipótese de inventário', 'Call + / Put −', 'GEX estimado por 1% de movimento; posições de dealers não são observadas.', '')}
           ${gexCur === 'AGG' && (currentMeta().missing_expiries || []).length ? signalRow('Vencimentos ausentes versus D-1', currentMeta().missing_expiries.join(', '), 'Cobertura diária diferente; totais ficam indisponíveis.', 'warn') : ''}
           ${signalRow('Spot monitorado', SPOT.toFixed(2), 'Referência usada no regime', 'cyn')}
@@ -1614,20 +1800,26 @@ function renderSummary() {
 }
 
 function renderGexScenarios() {
-  const sc = GEX_SCENARIOS || {};
+  const data = GEX_SCENARIOS || {};
+  return [data, ...(data.estimated || [])].map(renderRemovalPanel).join('');
+}
+function renderRemovalPanel(sc) {
   if (!sc.static) return '';
   const base = sc.static;
   const money = v => v == null ? 'N/A' : (Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(2).replace('.', ',') + ' mi' : Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(1).replace('.', ',') + ' mil' : fI(v));
   const removal = (sc.removal && sc.removal.individual) || [];
   const seq = (sc.removal && sc.removal.sequential) || [];
   const buckets = base.dte_buckets || [];
-  const removalRows = removal.map(item => `<tr><td>${item.removed}</td><td class="${pc(item.net)}">${money(item.net)}</td><td>${money(item.gross)}</td><td>${item.compensation == null ? 'N/A' : (100 * item.compensation).toFixed(2).replace('.', ',') + '%'}</td><td>${item.regime}</td><td>${item.regime_inverted ? 'Sim' : 'Não'}</td></tr>`).join('');
-  const seqRows = seq.map(item => `<tr><td>${item.removed_sequence.join(' → ')}</td><td class="${pc(item.net)}">${money(item.net)}</td><td>${money(item.gross)}</td><td>${item.regime}${item.regime_inverted ? ' (invertido)' : ''}</td></tr>`).join('');
-  const bucketRows = buckets.map(b => `<tr><td>${b.bucket}</td><td>${(b.expiries || []).join(', ')}</td><td class="${pc(b.net)}">${money(b.net)}</td><td>${money(b.gross)}</td><td>${b.gross_gex_per_day == null ? 'N/A (prazo não positivo)' : money(b.gross_gex_per_day)}</td></tr>`).join('');
+  const coverage = row => !sc.title ? '' : row.coverage == null
+    ? (row.status === 'carteira_vazia' ? ' · sem posições' : ' · cobertura desconhecida')
+    : ' · ' + (100 * row.coverage).toLocaleString('pt-BR', {maximumFractionDigits:2}) + '% do OI';
+  const removalRows = removal.map(item => `<tr><td>${item.removed}</td><td class="${pc(item.net)}">${money(item.net)}${coverage(item)}</td><td>${money(item.gross)}</td><td>${item.compensation == null ? 'N/A' : (100 * item.compensation).toFixed(2).replace('.', ',') + '%'}</td><td>${item.regime}</td><td>${item.regime_inverted == null ? 'Indeterminada' : item.regime_inverted ? 'Sim' : 'Não'}</td></tr>`).join('');
+  const seqRows = seq.map(item => `<tr><td>${item.removed_sequence.join(' → ')}</td><td class="${pc(item.net)}">${money(item.net)}${coverage(item)}</td><td>${money(item.gross)}</td><td>${item.regime}${item.regime_inverted ? ' (invertido)' : ''}</td></tr>`).join('');
+  const bucketRows = buckets.map(b => `<tr><td>${b.bucket}</td><td>${(b.expiries || []).join(', ')}</td><td class="${pc(b.net)}">${money(b.net)}${coverage(b)}</td><td>${money(b.gross)}</td><td>${b.gross_gex_per_day == null ? 'N/A (prazo não positivo)' : money(b.gross_gex_per_day)}</td></tr>`).join('');
   return `
     <section class="panel">
       <div class="panel-head">
-        <div><div class="panel-kicker">Compensação</div><h3>Bruto antes do strike e retirada de vencimentos</h3></div>
+        <div><div class="panel-kicker">Compensação · ${sc.title ? 'Estimado' + (base.partial ? ' parcial' : '') : 'Observado'}</div><h3>${sc.title || 'Bruto antes do strike e retirada de vencimentos'}${coverage(base)}</h3></div>
         <div class="panel-sub">Hipótese estática no spot; passagem de tempo e rolagem são cenários separados no Market Gamma.</div>
       </div>
       <div class="signal-list">

@@ -28,6 +28,11 @@ from bova11_shared import (
 from bova11_tex_dex_vex import DEFAULT_RATE, gamma_profile_summary, build_spot_grid, aggregate_spot_profiles
 from bova11_attribution import attribute_daily as compute_daily_attribution
 from bova11_attribution import records_from_b3_rows as attribution_records_from_b3
+from bova11_comparable import (
+    aggregate_comparable_summaries, build_comparable_summary, build_session_iv_estimates,
+    contract_series_from_rows, contract_series_from_session, load_session_for_scripts,
+    summarize_call_iv_origins,
+)
 
 # ═══════════════════════════════════════
 # CONFIG — Apenas ajustes finos
@@ -392,6 +397,8 @@ def safe_pct(v2, v1):
     if v1 == 0: return 0.0 if v2 == 0 else 100.0
     return round(((v2 - v1) / abs(v1)) * 100, 2)
 
+
+
 def fI(n):
     """Formata inteiro grande → 1.2M / 345k / 123"""
     if n is None: return '–'
@@ -467,7 +474,17 @@ def discover_expirations(TAG_D, TAG_D1):
 # ═══════════════════════════════════════
 # BUILD DATA POR VENCIMENTO
 # ═══════════════════════════════════════
-def build_exp_data(vinfo, rows_d, rows_d1, volmap_d, volmap_d1, spot):
+def build_exp_data(vinfo, rows_d, rows_d1, volmap_d, volmap_d1, spot,
+                   contract_series_d=None, contract_series_d1=None, iv_estimates=None):
+    if contract_series_d is None:
+        series_d = contract_series_from_rows(rows_d, volmap_d, vinfo['name'])
+    else:
+        series_d = contract_series_d
+    if contract_series_d1 is None:
+        series_d1 = contract_series_from_rows(rows_d1, volmap_d1, vinfo['name']) if rows_d1 else {}
+    else:
+        series_d1 = contract_series_d1
+    comparable = build_comparable_summary(series_d, series_d1)
     rows_d = collapse_option_records_by_strike(rows_d)
     rows_d1 = collapse_option_records_by_strike(rows_d1)
     d1_map = {r['strike']: r for r in rows_d1} if rows_d1 else {}
@@ -531,9 +548,45 @@ def build_exp_data(vinfo, rows_d, rows_d1, volmap_d, volmap_d1, spot):
         tc_oi = tp_oi = tc_vol = tp_vol = tc_oi1 = tp_oi1 = tc_vol1 = tp_vol1 = None
         pcr_oi = pcr_oi1 = pcr_vol = pcr_vol1 = None
 
+    current_estimates = (iv_estimates or {}).get('current', {}).get(vinfo['name']) or {}
+    previous_estimates = (iv_estimates or {}).get('previous', {}).get(vinfo['name']) or {}
+    iv_c_estimated = current_estimates.get('value') if iv_c is None else None
+    iv_c_estimated1 = previous_estimates.get('value') if iv_c1 is None else None
+    if iv_c is not None:
+        iv_c_origin = 'observed'
+    elif iv_c_estimated is not None:
+        iv_c_origin = 'estimated'
+    else:
+        iv_c_origin = 'unavailable'
+    if iv_c1 is not None:
+        iv_c1_origin = 'observed'
+    elif iv_c_estimated1 is not None:
+        iv_c1_origin = 'estimated'
+    else:
+        iv_c1_origin = 'unavailable'
+    iv_c_label = {'observed': 'Observado', 'estimated': 'Estimado', 'unavailable': 'Indisponível'}[iv_c_origin]
+    iv_c1_label = {'observed': 'Observado', 'estimated': 'Estimado', 'unavailable': 'Indisponível'}[iv_c1_origin]
+    estimate_reason = current_estimates.get('reason') or ((iv_estimates or {}).get('reason') if iv_c_origin == 'unavailable' else None)
+    div_c_estimated = (
+        safe_diff(iv_c_estimated, iv_c_estimated1)
+        if iv_c is None and iv_c_estimated is not None and iv_c_estimated1 is not None else None
+    )
+
     return {
         'name': vinfo['name'], 'color': vinfo['color'], 'strikes': strikes_out, 'mp': mp,
         'iv_c_atm': iv_c, 'iv_c_atm1': iv_c1, 'div_c_atm': safe_diff(iv_c, iv_c1),
+        'iv_c_atm_origin': iv_c_origin, 'iv_c_atm_label': iv_c_label,
+        'iv_c_atm1_origin': iv_c1_origin, 'iv_c_atm1_label': iv_c1_label,
+        'iv_c_atm_estimated': iv_c_estimated, 'iv_c_atm_estimated1': iv_c_estimated1,
+        'div_c_atm_estimated': div_c_estimated,
+        'iv_c_atm_method': current_estimates.get('method'),
+        'iv_c_atm_methods': current_estimates.get('methods'),
+        'iv_c_atm_origins': current_estimates.get('origins'),
+        'iv_c_atm_points': current_estimates.get('points'),
+        'iv_c_atm_strikes': current_estimates.get('strikes'),
+        'iv_c_atm_radius': current_estimates.get('radius', 2.0),
+        'iv_c_atm_source': current_estimates.get('source') if iv_c_estimated is not None else None,
+        'iv_c_atm_reason': estimate_reason,
         'iv_p_atm': iv_p, 'iv_p_atm1': iv_p1, 'div_p_atm': safe_diff(iv_p, iv_p1),
         'pcr_oi': pcr_oi, 'pcr_oi1': pcr_oi1, 'dpcr_oi': safe_diff(pcr_oi, pcr_oi1),
         'pcr_vol': pcr_vol, 'pcr_vol1': pcr_vol1, 'dpcr_vol': safe_diff(pcr_vol, pcr_vol1),
@@ -542,6 +595,7 @@ def build_exp_data(vinfo, rows_d, rows_d1, volmap_d, volmap_d1, spot):
         'cvol': tc_vol, 'pvol': tp_vol, 'cvol1': tc_vol1, 'pvol1': tp_vol1,
         'd_cvol': safe_diff(tc_vol, tc_vol1), 'd_pvol': safe_diff(tp_vol, tp_vol1),
         'd_tvol': safe_diff(nullable_sum([tc_vol, tp_vol]), nullable_sum([tc_vol1, tp_vol1])),
+        'comparable': comparable,
     }
 
 # ═══════════════════════════════════════
@@ -597,6 +651,21 @@ def generate_insights(rankings, gex_data, spot, DATA_D, reference_date=None, agg
             'exp_date': expiry_iso(r['name'], reference_date),
             'gamma_coverage': g.get('gamma_coverage'),
             'iv_c_atm': r['iv_c_atm'], 'div_c_atm': r['div_c_atm'],
+            'iv_c_atm_origin': r.get('iv_c_atm_origin'),
+            'iv_c_atm_label': r.get('iv_c_atm_label'),
+            'iv_c_atm1_origin': r.get('iv_c_atm1_origin'),
+            'iv_c_atm1_label': r.get('iv_c_atm1_label'),
+            'iv_c_atm_estimated': r.get('iv_c_atm_estimated'),
+            'iv_c_atm_estimated1': r.get('iv_c_atm_estimated1'),
+            'div_c_atm_estimated': r.get('div_c_atm_estimated'),
+            'iv_c_atm_method': r.get('iv_c_atm_method'),
+            'iv_c_atm_methods': r.get('iv_c_atm_methods'),
+            'iv_c_atm_origins': r.get('iv_c_atm_origins'),
+            'iv_c_atm_points': r.get('iv_c_atm_points'),
+            'iv_c_atm_strikes': r.get('iv_c_atm_strikes'),
+            'iv_c_atm_radius': r.get('iv_c_atm_radius'),
+            'iv_c_atm_source': r.get('iv_c_atm_source'),
+            'iv_c_atm_reason': r.get('iv_c_atm_reason'),
             'iv_p_atm': r['iv_p_atm'], 'div_p_atm': r['div_p_atm'],
             'mp': r['mp'],
             'pcr_oi': r['pcr_oi'], 'dpcr_oi': r['dpcr_oi'],
@@ -619,6 +688,7 @@ def generate_insights(rankings, gex_data, spot, DATA_D, reference_date=None, agg
             'puts_up': puts_up[:2] if puts_up else [],
             'puts_down': puts_down[:2] if puts_down else [],
             'oi_combined': oi_combined,
+            'comparable': r.get('comparable'),
             'narrative': narrative,
         })
     concentration = compute_concentration({ins['key']: ins['gex_net'] for ins in insights}, agg_gex_total)
@@ -642,7 +712,13 @@ def build_narrative(r, g, spot, dte, top_vol, top_doi_c, top_doi_p,
     div = r['div_c_atm']
     put_change = r['div_p_atm']
     if div is None:
-        parts.append('com <span class="highlight">variação de IV call indisponível</span>')
+        if r.get('iv_c_atm_origin') == 'estimated' and r.get('iv_c_atm_estimated') is not None:
+            parts.append(
+                f'com <span class="highlight">IV call ATM estimada {r["iv_c_atm_estimated"]:.2f}%</span> '
+                '(superfície de IV; não observada nem misturada ao observado)'
+            )
+        else:
+            parts.append('com <span class="highlight">variação de IV call indisponível</span>')
     else:
         direction = 'aumento' if div > 0 else 'queda' if div < 0 else 'estabilidade'
         parts.append(f'<span class="highlight">{direction} de IV call ({div:+.2f}pp)</span>')
@@ -795,7 +871,7 @@ def render_attribution_html(attribution):
 def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi, total_vol, DATA_D1, DATA_D,
                   missing_expiries=None, aggregate_flips=None, aggregate_model_regime="Indisponível",
                   reference_date=None, aggregate_iv_coverage=None, aggregate_gamma_coverage=None, data_year=None, technical_html="",
-                  attribution=None):
+                  attribution=None, aggregate_comparable=None):
     """Gera HTML completo de insights."""
     COLORS = {
         'red': ('var(--red)', 'rgba(207,34,46,.08)'),
@@ -813,10 +889,6 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
 
     iv_values = [i['iv_c_atm'] for i in insights if i['iv_c_atm'] is not None]
     avg_iv = sum(iv_values) / len(iv_values) if iv_values else None
-    total_dcoi = nullable_sum(i['dcoi'] for i in insights)
-    total_dpoi = nullable_sum(i['dpoi'] for i in insights)
-    total_doi = nullable_sum([total_dcoi, total_dpoi])
-    total_dvol = nullable_sum(i['d_tvol'] for i in insights)
     regime_color = "var(--grn)" if agg_regime == "Long Gamma" else "var(--red)"
     regime_class = "pos" if agg_regime == "Long Gamma" else "neg"
 
@@ -841,6 +913,64 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
 
     def coverage_pct(value):
         return f'{value * 100:.1f}%' if value is not None else 'N/A'
+
+    if aggregate_comparable is None:
+        aggregate_comparable = aggregate_comparable_summaries([ins.get('comparable') for ins in insights])
+    aggregate_comparable = aggregate_comparable or {}
+    comparable_delta_oi = aggregate_comparable.get('delta_oi')
+    comparable_delta_vol = aggregate_comparable.get('delta_volume')
+
+    def comparable_attrs(comp):
+        if not comp:
+            return ''
+        parts = []
+        for field in ('delta_oi', 'delta_volume', 'comparable_series', 'd_series',
+                      'entered_series', 'exited_series', 'coverage'):
+            value = comp.get(field)
+            if value is not None:
+                parts.append(f'data-comparable-{field}="{value}"')
+        return ' '.join(parts)
+
+    def iv_call_html(ins):
+        origin = ins.get('iv_c_atm_origin') or ('observed' if ins.get('iv_c_atm') is not None else 'unavailable')
+        label = {'observed': 'Observado', 'estimated': 'Estimado', 'unavailable': 'Indisponível'}.get(origin, 'Indisponível')
+        if origin == 'observed':
+            value = iv_format(ins.get('iv_c_atm'))
+            detail = f'Δ {change_format(ins.get("div_c_atm"))}'
+        elif origin == 'estimated' and ins.get('iv_c_atm_estimated') is not None:
+            value = iv_format(ins.get('iv_c_atm_estimated'))
+            detail = f'Estimado via superfície · {ins.get("iv_c_atm_points") or 0} strikes a até R$2 do spot'
+            if ins.get('div_c_atm_estimated') is not None:
+                detail += f' · Δ estimada {change_format(ins.get("div_c_atm_estimated"))}'
+        else:
+            value = 'N/A'
+            detail = ins.get('iv_c_atm_reason') or 'IV call ATM indisponível nos dados observados'
+        return value, detail, label, origin
+
+    def comparable_detail_html(comp):
+        if not comp:
+            return '<p class="method-note">Séries comparáveis indisponíveis.</p>'
+        label = comp.get('label') or f"{comp.get('comparable_series', 0)} de {comp.get('d_series', 0)} séries comparáveis"
+        delta_oi = comp.get('delta_oi')
+        delta_vol = comp.get('delta_volume')
+        delta_oi_text = f'{delta_oi:+.0f}' if delta_oi is not None else 'N/A'
+        delta_vol_text = f'{delta_vol:+.1f}' if delta_vol is not None else 'N/A'
+        entries = comp.get('entered_series')
+        exits = comp.get('exited_series')
+        partial_txt = 'Parcial' if comp.get('partial') else 'Completo'
+        reason = comp.get('reason')
+        status = f'{partial_txt}' + (f' · {escape(str(reason))}' if reason else '')
+        return (
+            f'<div class="detail-row"><span>Séries comparáveis</span><strong>{escape(label)}</strong></div>'
+            f'<div class="detail-row"><span>ΔOI comparável</span><strong>{delta_oi_text}</strong></div>'
+            f'<div class="detail-row"><span>ΔVolume comparável</span><strong>{delta_vol_text}</strong></div>'
+            f'<div class="detail-row"><span>Entradas / saídas da amostra</span><strong>'
+            f'{entries if entries is not None else "N/A"} / {exits if exits is not None else "N/A"}</strong></div>'
+            f'<div class="detail-row"><span>Cobertura comparável</span><strong>{coverage_pct(comp.get("coverage"))}</strong></div>'
+            f'<div class="detail-row"><span>Dado</span><strong>{escape(status)}</strong></div>'
+            '<p class="method-note">Entradas e saídas da amostra não são fluxo; ausência não vira zero. '
+            'Totais observados permanecem intactos e separados.</p>'
+        )
 
     if aggregate_iv_coverage is None:
         iv_covs = [ins.get('iv_coverage') for ins in insights if ins.get('iv_coverage') is not None]
@@ -867,9 +997,30 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
         metric_card("Regime estático agregado", agg_regime, f"GEX fornecido · Spot {spot:.2f}", regime_class),
         metric_card("GEX agregado", gf(agg_gex_total), "Exposição líquida consolidada", css_class(agg_gex_total)),
         metric_card("OI total", fI(total_oi), f"Call {fI(nullable_sum(i['coi'] for i in insights))} · Put {fI(nullable_sum(i['poi'] for i in insights))}"),
-        metric_card("ΔOI líquido", fP(total_doi), f"ΔCall {fP(total_dcoi)} · ΔPut {fP(total_dpoi)}", css_class(total_doi)),
-        metric_card("ΔVolume", fP(total_dvol), f"Volume D {fI(total_vol)} · IV média {iv_format(avg_iv)}", css_class(total_dvol)),
+        metric_card("ΔOI comparável", fP(comparable_delta_oi), escape(aggregate_comparable.get('label') or 'N/A'), css_class(comparable_delta_oi)),
+        metric_card("ΔVolume comparável", fP(comparable_delta_vol), f"Volume D {fI(total_vol)} · IV média {iv_format(avg_iv)}", css_class(comparable_delta_vol)),
     ])
+    comparable_label = aggregate_comparable.get('label') or 'Séries comparáveis indisponíveis'
+    comparable_partial = 'Parcial' if aggregate_comparable.get('partial') else 'Completo'
+    summary_cards_html += metric_card(
+        "Contratos comparáveis",
+        f"{aggregate_comparable.get('comparable_series', 0)} de {aggregate_comparable.get('d_series', 0)}",
+        f"{escape(comparable_label)} · {comparable_partial} · "
+        f"ΔOI {comparable_delta_oi if comparable_delta_oi is not None else 'N/A'} · "
+        f"ΔVolume {comparable_delta_vol if comparable_delta_vol is not None else 'N/A'} · "
+        f"entradas {aggregate_comparable.get('entered_series') if aggregate_comparable.get('entered_series') is not None else 'N/A'} / "
+        f"saídas {aggregate_comparable.get('exited_series') if aggregate_comparable.get('exited_series') is not None else 'N/A'} "
+        "(não são fluxo)",
+    )
+    iv_estimated_count = sum(1 for ins in insights if ins.get('iv_c_atm_origin') == 'estimated')
+    iv_observed_count = sum(1 for ins in insights if (ins.get('iv_c_atm_origin') or ('observed' if ins.get('iv_c_atm') is not None else 'unavailable')) == 'observed')
+    summary_cards_html += (
+        f'<div class="summary-card" {comparable_attrs(aggregate_comparable)}>'
+        f'<div class="sc-label">Origem da IV Call ATM</div>'
+        f'<div class="sc-value">Observado {iv_observed_count} · Estimado {iv_estimated_count}</div>'
+        f'<div class="sc-detail">Observado, estimado e indisponível ficam separados; estimativa usa a superfície de IV '
+        f'(média a até R$2 do spot) e não altera totais observados.</div></div>'
+    )
 
     selector_items = []
     exp_sections = []
@@ -887,17 +1038,23 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
             f'<button class="exp-chip{" active" if idx == 0 else ""}" data-target="exp-{idx}">'
             f'<strong>{exp_head_name}</strong><span>{dte_str}</span></button>'
         )
+        comp = ins.get('comparable') or {}
+        iv_value, iv_detail, iv_label, iv_origin = iv_call_html(ins)
         summary_table_rows.append(
             f'<tr><td>{exp_head_name}</td><td>{dte_str}</td>'
             f'<td class="{css_class(ins["gex_net"])}">{gf(ins["gex_net"])}</td>'
             f'<td>{pct_cell(ins.get("gross_share_pct"))}</td>'
             f'<td class="{css_class(ins.get("net_contribution_pct"))}">{pct_cell(ins.get("net_contribution_pct"), signed=True)}</td>'
-            f'<td>{coverage_pct(ins.get("iv_coverage"))}</td></tr>'
+            f'<td>{coverage_pct(ins.get("iv_coverage"))}</td>'
+            f'<td>{fP(comp.get("delta_oi"))}</td><td>{fP(comp.get("delta_volume"))}</td>'
+            f'<td>{iv_value} · {iv_label}</td></tr>'
         )
 
         oi_rows = [
             f'<div class="detail-row"><span>OI Call</span><strong>{fI(ins["coi"])} <em class="{css_class(ins["dcoi"])}">{fP(ins["dcoi"])}</em></strong></div>',
             f'<div class="detail-row"><span>OI Put</span><strong>{fI(ins["poi"])} <em class="{css_class(ins["dpoi"])}">{fP(ins["dpoi"])}</em></strong></div>',
+            f'<div class="detail-row"><span>ΔOI comparável (séries pareadas)</span><strong>{comp.get("delta_oi") if comp.get("delta_oi") is not None else "N/A"}</strong></div>',
+            f'<div class="detail-row"><span>Séries comparáveis</span><strong>{escape(comp.get("label") or "N/A")}</strong></div>',
         ]
         if ins['top_doi_c']:
             base = ins['top_doi_c'][0]
@@ -916,6 +1073,7 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
             f'<div class="detail-row"><span>Volume total</span><strong>{fI(ins["vol_total"])} <em class="{css_class(ins["d_tvol"])}">{fP(ins["d_tvol"])}</em></strong></div>',
             f'<div class="detail-row"><span>Volume call</span><strong>{fI(ins["cvol"])} <em class="{css_class(ins["d_cvol"])}">{fP(ins["d_cvol"])}</em></strong></div>',
             f'<div class="detail-row"><span>Volume put</span><strong>{fI(ins["pvol"])} <em class="{css_class(ins["d_pvol"])}">{fP(ins["d_pvol"])}</em></strong></div>',
+            f'<div class="detail-row"><span>ΔVolume comparável (séries pareadas)</span><strong>{comp.get("delta_volume") if comp.get("delta_volume") is not None else "N/A"}</strong></div>',
         ]
         if ins['top_vol']:
             vol_rows.append(
@@ -923,7 +1081,8 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
             )
 
         iv_rows = [
-            f'<div class="detail-row"><span>IV Call ATM</span><strong>{iv_format(ins["iv_c_atm"])} <em class="{css_class(ins["div_c_atm"])}">{change_format(ins["div_c_atm"])}</em></strong></div>',
+            f'<div class="detail-row" data-iv-call-origin="{iv_origin}" data-iv-call-value="{ins.get("iv_c_atm") if iv_origin == "observed" else (ins.get("iv_c_atm_estimated") if iv_origin == "estimated" else "")}"><span>IV Call ATM <em class="iv-origin">{iv_label}</em></span><strong>{iv_value} <em class="{css_class(ins["div_c_atm"])}">{change_format(ins["div_c_atm"])}</em></strong></div>',
+            f'<div class="detail-row"><span>Detalhe IV Call ATM</span><strong>{escape(iv_detail)}</strong></div>',
             f'<div class="detail-row"><span>IV Put ATM</span><strong>{iv_format(ins["iv_p_atm"])} <em class="{css_class(ins["div_p_atm"])}">{change_format(ins["div_p_atm"])}</em></strong></div>',
         ]
         if ins['skew_atm'] is not None:
@@ -1004,25 +1163,31 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
         <div class="brief-detail">Dominante em K{number_format(ins["dom_s"])}</div>
       </div>
       <div class="brief-card">
-        <div class="brief-label">IV Call ATM</div>
-        <div class="brief-value {css_class(ins["div_c_atm"])}">{iv_format(ins["iv_c_atm"])}</div>
-        <div class="brief-detail">Δ {change_format(ins["div_c_atm"])}</div>
+        <div class="brief-label">IV Call ATM · {iv_label}</div>
+        <div class="brief-value {css_class(ins["div_c_atm"])}">{iv_value}</div>
+        <div class="brief-detail">{escape(iv_detail)}</div>
       </div>
       <div class="brief-card">
-        <div class="brief-label">OI líquido</div>
-        <div class="brief-value {css_class(nullable_sum([ins["dcoi"], ins["dpoi"]]))}">{fP(nullable_sum([ins["dcoi"], ins["dpoi"]]))}</div>
-        <div class="brief-detail">Call {fP(ins["dcoi"])} · Put {fP(ins["dpoi"])}</div>
+        <div class="brief-label">Contratos comparáveis</div>
+        <div class="brief-value">{comp.get("comparable_series", 0)} de {comp.get("d_series", 0)}</div>
+        <div class="brief-detail">{escape(comp.get("label") or "N/A")} · entradas {comp.get("entered_series") if comp.get("entered_series") is not None else "N/A"} / saídas {comp.get("exited_series") if comp.get("exited_series") is not None else "N/A"} (não são fluxo)</div>
+      </div>
+      <div class="brief-card">
+        <div class="brief-label">ΔOI comparável</div>
+        <div class="brief-value {css_class(comp.get("delta_oi"))}">{fP(comp.get("delta_oi"))}</div>
+        <div class="brief-detail">{escape(comp.get("label") or "N/A")}</div>
       </div>
       <div class="brief-card">
         <div class="brief-label">Volume</div>
-        <div class="brief-value {css_class(ins["d_tvol"])}">{fI(ins["vol_total"])}</div>
-        <div class="brief-detail">Δ {fP(ins["d_tvol"])}</div>
+        <div class="brief-value {css_class(comp.get("delta_volume"))}">{fI(ins["vol_total"])}</div>
+        <div class="brief-detail">Δ comparável {fP(comp.get("delta_volume"))}</div>
       </div>
     </div>
 
     <details class="exp-details">
       <summary>Ver leitura completa</summary>
       <div class="details-grid">
+        <div class="detail-card" {comparable_attrs(comp)}><h4>Séries comparáveis</h4>{comparable_detail_html(comp)}</div>
         <div class="detail-card"><h4>Open interest</h4>{"".join(oi_rows)}</div>
         <div class="detail-card"><h4>Volume</h4>{"".join(vol_rows)}</div>
         <div class="detail-card"><h4>Volatilidade implícita</h4>{"".join(iv_rows)}</div>
@@ -1082,7 +1247,7 @@ def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi,
         '<section class="selector-wrap"><div class="selector-head">'
         '<div><h3>Resumo por vencimento</h3><p>Cobertura e participação em ordem cronológica.</p></div></div>'
         '<div class="table-wrap"><table><thead><tr><th>Vencimento</th><th>DTE</th><th>GEX</th>'
-        '<th>Part. bruta</th><th>Contrib. líquida</th><th>IV</th></tr></thead>'
+        '<th>Part. bruta</th><th>Contrib. líquida</th><th>Cobertura IV observada</th><th>ΔOI comparável</th><th>ΔVolume comparável</th><th>IV Call ATM</th></tr></thead>'
         f'<tbody>{"".join(summary_table_rows)}</tbody></table></div></section>'
     )
 
@@ -1369,10 +1534,37 @@ def main():
 
     print(f"\n  Spot (fornecido): {SPOT:.2f}")
 
+    previous_iso = tag_to_iso_nearest(TAG_D1, reference_iso) if TAG_D1 else None
+    spot_map = build_manual_spot_map(os.path.join(_BASEDIR, '..', 'history', 'bova11_spot_history.json'))
+    spot_d1 = spot_map.get(previous_iso) if previous_iso else None
+    current_session = load_session_for_scripts(reference_iso, CSV_DIR)
+    previous_session = load_session_for_scripts(previous_iso, CSV_DIR) if previous_iso else None
+    series_d_by_expiry = contract_series_from_session(current_session) if current_session else {}
+    series_d1_by_expiry = contract_series_from_session(previous_session) if previous_session else {}
+    iv_estimates = build_session_iv_estimates(
+        current_session, previous_session, reference_iso, previous_iso, SPOT, spot_d1,
+    )
+
     rankings = {}
     for v in VENCIMENTOS:
         k = v['key']
-        rankings[k] = build_exp_data(v, fech_d[k], fech_d1[k], vol_d[k], vol_d1[k], SPOT)
+        rankings[k] = build_exp_data(
+            v, fech_d[k], fech_d1[k], vol_d[k], vol_d1[k], SPOT,
+            contract_series_d=(series_d_by_expiry.get(v['name'], {}) if current_session is not None else None),
+            contract_series_d1=(series_d1_by_expiry.get(v['name'], {}) if previous_session is not None else None),
+            iv_estimates=iv_estimates,
+        )
+    aggregate_comparable = aggregate_comparable_summaries(
+        [rankings[v['key']].get('comparable') for v in VENCIMENTOS]
+    )
+    iv_origin_summary = summarize_call_iv_origins(rankings)
+    print(f"  Contratos comparáveis: {aggregate_comparable.get('label')} | "
+          f"ΔOI {aggregate_comparable.get('delta_oi')} | ΔVolume {aggregate_comparable.get('delta_volume')} | "
+          f"entradas {aggregate_comparable.get('entered_series')} / saídas {aggregate_comparable.get('exited_series')}")
+    for detail in iv_origin_summary['details']:
+        if detail['origin'] == 'estimated':
+            print(f"  IV Call ATM {detail['name']}: {detail['value']:.2f}% (Estimado via superfície; "
+                  f"método {detail.get('method')})")
 
     # Todos os vencimentos usam a mesma grade de spot, sem corte de strikes.
     common_grid = build_spot_grid([row for v in VENCIMENTOS for row in fech_d[v['key']]], SPOT)
@@ -1400,9 +1592,6 @@ def main():
                                  reference_date=reference_iso, agg_gex_total=gt_all)
 
     # Atribuição diária: mesma base de contratos dos rankings, com spot D-1 do histórico.
-    previous_iso = tag_to_iso_nearest(TAG_D1, reference_iso) if TAG_D1 else None
-    spot_map = build_manual_spot_map(os.path.join(_BASEDIR, '..', 'history', 'bova11_spot_history.json'))
-    spot_d1 = spot_map.get(previous_iso) if previous_iso else None
     previous_complete = bool(TAG_D1 and previous_iso and any(fech_d1.get(v['key']) for v in VENCIMENTOS))
     attribution = None
     try:
@@ -1448,7 +1637,8 @@ def main():
                   missing_expiries=missing_expiries, aggregate_flips=roots, aggregate_model_regime=aggregate_model_regime,
                   reference_date=reference_iso, aggregate_iv_coverage=aggregate_iv_coverage,
                   aggregate_gamma_coverage=aggregate_gamma_coverage, data_year=reference_year,
-                  technical_html=daily_chart(reference_iso, SPOT), attribution=attribution)
+                  technical_html=daily_chart(reference_iso, SPOT), attribution=attribution,
+                  aggregate_comparable=aggregate_comparable)
     print("\n  CONCLUÍDO ✅")
 
 

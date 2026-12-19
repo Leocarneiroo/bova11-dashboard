@@ -530,6 +530,12 @@ def build_html(payload: dict) -> str:
         <p>Bruto = soma dos módulos antes de agregar por strike. A retirada isolada/sequencial é estática no spot atual; passagem de tempo e rolagem ficam separadas como hipóteses. GEX bruto/dia só é exibido para prazo positivo.</p>
         <div id="scenarioContent"></div>
       </section>
+
+      <section class="panel" id="estimatedScenarioPanel" aria-labelledby="estimatedScenarioTitle">
+        <div class="panel-head"><h2 id="estimatedScenarioTitle">Cenários estimados · separados do observado</h2><span class="tag" id="estimatedScenarioTag">Estimado</span></div>
+        <p>Estimado parcial com cobertura explícita: Gamma informado prioritário + lacunas BSM e BSM uniforme (q=0, r=DEFAULT_RATE), reprecificados por spot. Sem zero imputado: OI, IV ou Gamma ausentes permanecem nulos e reduzem a cobertura. Raízes múltiplas são preservadas; inversão de regime é indeterminada se faltar regime. Hipóteses de inventário não são posição real de dealers.</p>
+        <div id="estimatedScenarioContent"></div>
+      </section>
     </div>
 
     <div id="fallback" class="fallback" role="status"></div>
@@ -647,7 +653,7 @@ function renderScenarios(){
   const removal = (sc.removal || {}).individual || [];
   const sequential = (sc.removal || {}).sequential || [];
   const buckets = base.dte_buckets || [];
-  const removalRows = removal.map(item => `<tr><td>${item.removed}</td><td>${_fmtMoney(item.net)}</td><td>${_fmtMoney(item.gross)}</td><td>${item.compensation == null ? 'N/A' : nf(100*item.compensation)+'%'}</td><td>${item.regime}</td><td>${item.regime_inverted ? 'Sim' : 'Não'}</td></tr>`).join('');
+  const removalRows = removal.map(item => `<tr><td>${item.removed}</td><td>${_fmtMoney(item.net)}</td><td>${_fmtMoney(item.gross)}</td><td>${item.compensation == null ? 'N/A' : nf(100*item.compensation)+'%'}</td><td>${item.regime}</td><td>${_inversionText(item.regime_inverted)}</td></tr>`).join('');
   const seqRows = sequential.map(item => `<tr><td>${item.removed_sequence.join(' → ')}</td><td>${_fmtMoney(item.net)}</td><td>${_fmtMoney(item.gross)}</td><td>${item.regime}${item.regime_inverted ? ' (invertido)' : ''}</td></tr>`).join('');
   const bucketRows = buckets.map(b => `<tr><td>${b.bucket}</td><td>${(b.expiries || []).join(', ')}</td><td>${_fmtMoney(b.net)}</td><td>${_fmtMoney(b.gross)}</td><td>${b.gross_gex_per_day == null ? 'N/A (prazo não positivo)' : _fmtMoney(b.gross_gex_per_day)}</td></tr>`).join('');
   const sensRows = sens ? Object.entries(sens.scenarios || {}).map(([name, item]) => `<tr><td>${name}</td><td>${item.flip == null ? 'N/A' : 'R$ '+nf(item.flip)}</td><td>${item.regime || 'Indisponível'}</td><td>${item.status || ''}</td></tr>`).join('') : '';
@@ -665,11 +671,75 @@ function renderScenarios(){
     ${sensRows ? `<div class="table-scroll"><table><thead><tr><th>Cenário de dispersão</th><th>Flip</th><th>Regime</th><th>Status</th></tr></thead><tbody>${sensRows}</tbody></table></div>` : ''}
   `;
 }
+function _fmtCov(v){
+  return v == null || !Number.isFinite(v) ? 'cobertura OI desconhecida (OI ausente)' : (100*v).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})+'% OI';
+}
+function _fmtFlip(v){ return v == null || !Number.isFinite(v) ? 'N/A' : 'R$ '+nf(v); }
+function _inversionText(v){ return v === true ? 'Sim' : v === false ? 'Não' : 'Indeterminada'; }
+function renderEstimatedScenarios(){
+  const el = document.getElementById('estimatedScenarioContent');
+  if (!el) return;
+  const est = DATA.estimated_scenarios;
+  if (!est || !est.available) {
+    el.innerHTML = `<p class="tag">Estimado indisponível: ${(est && est.reason) ? est.reason : 'sem superfície de IV'}.</p>`;
+    return;
+  }
+  const ag = est.agreement || {};
+  const agreementLabel = ag.agreement === true ? 'concordante' : ag.agreement === false ? 'divergente' : 'indeterminada';
+  const agreementBox = `
+    <div class="panel" style="margin-bottom:10px">
+      <div class="panel-head"><strong>Concordância entre modelos</strong><span class="tag">Estimado</span></div>
+      <p><strong>Concordância:</strong> ${agreementLabel}${ag.highlight ? ` · <span class="neg"><strong>${ag.highlight}</strong></span>` : ''}</p>
+      <p class="tag">Regimes: ${Object.entries(ag.regimes || {}).map(([k,v]) => k+'='+(v || 'Indisponível')).join(' · ')}${ag.flip_diff_brl != null ? ' · Diferença de flip R$ '+nf(ag.flip_diff_brl)+' ('+nf(ag.flip_diff_pct)+'% do spot)' : ''}</p>
+    </div>`;
+  const order = est.model_order || Object.keys(est.models || {});
+  const modelsHtml = order.map(name => {
+    const m = (est.models || {})[name];
+    if (!m) return '';
+    const buckets = (m.dte_buckets || []).map(b => `<tr><td>${b.bucket}</td><td>${(b.expiries || []).join(', ')}</td><td>${_fmtMoney(b.net)}</td><td>${_fmtMoney(b.gross)}</td><td>${b.gross_gex_per_day == null ? 'N/A (prazo não positivo)' : _fmtMoney(b.gross_gex_per_day)}</td><td>${_fmtCov(b.coverage)}${b.partial ? ' · parcial' : ''}</td></tr>`).join('');
+    const removal = (m.removal || {}).isolated || [];
+    const seq = (m.removal || {}).sequential || [];
+    const isoRows = removal.map(i => `<tr><td>${i.removed}</td><td>${_fmtMoney(i.net)}</td><td>${_fmtMoney(i.gross)}</td><td>${i.compensation == null ? 'N/A' : nf(100*i.compensation)+'%'}</td><td>${i.regime || 'Indisponível'}</td><td>${_inversionText(i.regime_inverted)}</td><td>${_fmtCov(i.coverage)}</td></tr>`).join('');
+    const seqRows = seq.map(i => `<tr><td>${(i.removed_sequence || []).join(' → ')}</td><td>${_fmtMoney(i.net)}</td><td>${_fmtMoney(i.gross)}</td><td>${i.regime || 'Indisponível'}</td><td>${_inversionText(i.regime_inverted)}</td><td>${_fmtCov(i.coverage)}</td></tr>`).join('');
+    const sensRows = Object.entries((m.sensitivity || {}).scenarios || {}).map(([label, it]) => `<tr><td>${label}</td><td>${_fmtFlip(it.flip)}</td><td>${(it.flips || []).length}</td><td>${it.regime || 'Indisponível'}</td><td>${_fmtMoney(it.net)}</td><td>${_fmtCov(it.coverage)}</td><td>${it.flip_status || it.status || ''}</td></tr>`).join('');
+    const invRows = Object.values((m.inventory_hypotheses || {}).hypotheses || {}).map(it => `<tr><td>${it.label || it.name}</td><td>${_fmtFlip(it.flip)}</td><td>${(it.flips || []).length}</td><td>${it.regime || 'Indisponível'}</td><td>${_fmtMoney(it.net)}</td><td>${_fmtCov(it.coverage)}</td></tr>`).join('');
+    const st = m.stability || {};
+    const roots = (m.flips || []).map(r => 'R$ '+nf(r)).join(', ') || 'N/A';
+    const walls = m.walls || {};
+    return `
+      <section class="panel" style="margin-bottom:10px">
+        <div class="panel-head"><h2>${m.title}</h2><span class="tag">Estimado · ${m.partial ? 'parcial' : 'completo'}</span></div>
+        <p class="method">${m.method} Regime e flip exigem cobertura de OI de pelo menos ${_fmtCov(est.min_coverage)} (limite experimental).</p>
+        <div class="cards">
+          <div class="card"><div class="k">GEX líquido · Estimado</div><div class="v">${_fmtMoney(m.net)}</div><div class="sign">Cobertura ${_fmtCov(m.coverage)}</div></div>
+          <div class="card"><div class="k">GEX bruto · Estimado</div><div class="v">${_fmtMoney(m.gross)}</div><div class="sign">Módulos antes do strike</div></div>
+          <div class="card"><div class="k">Compensação · Estimado</div><div class="v">${m.compensation == null ? 'N/A' : nf(100*m.compensation)+'%'}</div><div class="sign">Parcial com cobertura explícita</div></div>
+          <div class="card"><div class="k">Regime estimado</div><div class="v">${m.regime || 'Indisponível'}</div><div class="sign">${m.partial ? 'Estimado parcial' : 'Estimado'}</div></div>
+          <div class="card"><div class="k">Flip estimado · R$</div><div class="v">${_fmtFlip(m.flip)}</div><div class="sign">${(m.flips || []).length} raiz(es): ${roots}</div></div>
+        </div>
+        <p class="tag">Cobertura por OI ${_fmtCov(m.coverage)} · cobertura por contagem ${_fmtCov(m.coverage_by_count)} · fontes: ${m.informed_legs || 0} informadas / ${m.bsm_legs || 0} BSM · ausências ${m.missing_legs || 0} pernas · OI desconhecido ${m.unknown_oi_count || 0} · paredes call ${walls.call ? 'K'+walls.call.strike : 'N/A'} / put ${walls.put ? 'K'+walls.put.strike : 'N/A'}.</p>
+        <div class="table-scroll"><table><thead><tr><th>Faixa DTE</th><th>Vencimentos</th><th>Net Estimado</th><th>Bruto</th><th>GEX bruto/dia</th><th>Cobertura</th></tr></thead><tbody>${buckets || '<tr><td colspan="6">Sem dados</td></tr>'}</tbody></table></div>
+        <div class="table-scroll"><table><thead><tr><th>Retirada isolada · Estimado</th><th>Net remanescente</th><th>Bruto</th><th>Compensação</th><th>Regime</th><th>Inverteu?</th><th>Cobertura</th></tr></thead><tbody>${isoRows || '<tr><td colspan="7">Sem vencimentos</td></tr>'}</tbody></table></div>
+        <div class="table-scroll"><table><thead><tr><th>Retirada sequencial · Estimado</th><th>Net</th><th>Bruto</th><th>Regime</th><th>Inverteu?</th><th>Cobertura</th></tr></thead><tbody>${seqRows || '<tr><td colspan="6">Sem dados</td></tr>'}</tbody></table></div>
+        <div class="table-scroll"><table><thead><tr><th>Cenário · IV ±2 p.p. / tempo D±1 / OI top ±20%</th><th>Flip</th><th>Raízes</th><th>Regime</th><th>Net</th><th>Cobertura</th><th>Status</th></tr></thead><tbody>${sensRows || '<tr><td colspan="7">Sem cenários</td></tr>'}</tbody></table></div>
+        <div class="table-scroll"><table><thead><tr><th>Hipótese de inventário (não é posição real)</th><th>Flip</th><th>Raízes</th><th>Regime</th><th>Net</th><th>Cobertura</th></tr></thead><tbody>${invRows || '<tr><td colspan="6">Sem hipóteses</td></tr>'}</tbody></table></div>
+        <p class="tag">Estabilidade estimada: ${st.n_finite_flips || 0} de ${st.n_scenarios || 0} cenários com raiz · faixa de flip ${st.flip_range_brl == null ? 'N/A' : 'R$ '+nf(st.flip_range_brl)} · múltiplas raízes em ${(st.multiple_root_scenarios || []).length} cenário(s) · sem raiz em ${(st.no_root_scenarios || []).length} · regime ${st.regime_stable ? 'estável' : 'instável/indeterminado'} · status ${st.status || 'N/A'}.</p>
+      </section>`;
+  }).join('');
+  const notes = (est.notes || []).map(n => `<li>${n}</li>`).join('');
+  el.innerHTML = agreementBox + modelsHtml + `<ul class="method" style="text-align:left">${notes}</ul>`;
+}
 function updateTextDetails(c){
   renderStability(c);
   renderScenarios();
+  renderEstimatedScenarios();
   const summary = document.getElementById('textSummary');
-  summary.textContent = `Estático: ${c.static_regime || 'Indisponível'}; GEX R$ ${fmtNum(c.static?.gamma_atual ?? c.gamma_atual)} por 1%; cobertura de gamma ${c.gamma_coverage == null ? 'N/A' : (100*c.gamma_coverage).toFixed(1)}%. Modelado: ${c.modeled?.regime || 'Indisponível'}; flip ${c.modeled?.flip != null ? 'R$ '+nf(c.modeled.flip) : 'indisponível ('+(c.modeled?.flip_unavailable_reason||'sem perfil')+')'}; cobertura de IV ${c.modeled?.iv_coverage == null ? 'N/A' : (100*c.modeled.iv_coverage).toFixed(1)}%.`;
+  const est = DATA.estimated_scenarios;
+  let estimatedText = '';
+  if (est && est.available && est.models) {
+    estimatedText = ' Estimado: ' + Object.entries(est.models).map(([name, m]) => `${name}: ${m.regime || 'Indisponível'}, net ${_fmtMoney(m.net)}, cobertura ${_fmtCov(m.coverage)}, flip ${_fmtFlip(m.flip)} (${(m.flips || []).length} raízes)`).join('; ') + `. Concordância: ${est.agreement && est.agreement.divergent ? (est.agreement.highlight || 'divergente') : (est.agreement && est.agreement.agreement === true ? 'concordante' : 'indeterminada')}.`;
+  }
+  summary.textContent = `Estático: ${c.static_regime || 'Indisponível'}; GEX R$ ${fmtNum(c.static?.gamma_atual ?? c.gamma_atual)} por 1%; cobertura de gamma ${c.gamma_coverage == null ? 'N/A' : (100*c.gamma_coverage).toFixed(1)}%. Modelado: ${c.modeled?.regime || 'Indisponível'}; flip ${c.modeled?.flip != null ? 'R$ '+nf(c.modeled.flip) : 'indisponível ('+(c.modeled?.flip_unavailable_reason||'sem perfil')+')'}; cobertura de IV ${c.modeled?.iv_coverage == null ? 'N/A' : (100*c.modeled.iv_coverage).toFixed(1)}%.${estimatedText}`;
   const body = document.querySelector('#dataTable tbody');
   body.innerHTML = c.strikes.map((s,i) => `<tr><td>${nf(s)}</td><td>${fmtNum(c.call[i])}</td><td>${fmtNum(c.put[i])}</td><td>${fmtNum(c.net[i])}</td></tr>`).join('');
   const mbody = document.querySelector('#modelTable tbody');
@@ -778,6 +848,53 @@ window.addEventListener('bova11:themechange', () => draw());
 </html>
 """
     return html.replace("__PAYLOAD__", js)
+
+
+def _build_estimated_scenarios(data_dir, ref_iso, spot, previous=None, rate=None,
+                               observed_regime=None, observed_flip=None):
+    """Superfície de IV no mesmo padrão do research_detail do 4D (inclui D−1)."""
+    from bova11_ingest import discover_session_files, ingest_session
+    from bova11_iv_surface import build_iv_surface
+
+    rate_value = gamma_model.DEFAULT_RATE if rate is None else float(rate)
+    label = exposure_scenarios.ESTIMATED_LABEL
+    try:
+        files = discover_session_files(ref_iso, data_dir)
+        if not files:
+            return {
+                "available": False, "label": label, "estimate": True,
+                "reason": "Sem arquivos de sessão para a superfície de IV.",
+                "models": {}, "agreement": None,
+            }
+        session = ingest_session(ref_iso, files, data_dir)
+        previous_iso = previous.get("previous_iso") if previous else None
+        previous_spot = previous.get("previous_spot") if previous else None
+        prior = None
+        if previous_iso and previous_iso < ref_iso and previous_spot is not None and previous_spot > 0:
+            previous_files = discover_session_files(previous_iso, data_dir)
+            if previous_files:
+                previous_session = ingest_session(previous_iso, previous_files, data_dir)
+                prior_spot = float(previous_spot)
+                prior = build_iv_surface(
+                    previous_session, session_date=previous_iso, spot=prior_spot,
+                    rate=rate_value, allow_approximate=True,
+                )
+        surface = build_iv_surface(
+            session, session_date=ref_iso, spot=float(spot), rate=rate_value, q=0.0,
+            allow_approximate=True, previous_records=prior,
+            previous_session_date=previous_iso if prior else None,
+            previous_spot=prior_spot if prior else None,
+        )
+        return exposure_scenarios.build_estimated_scenarios(
+            surface, float(spot), session_iso=ref_iso, rate=rate_value, q=0.0,
+            observed_regime=observed_regime, observed_flip=observed_flip,
+        )
+    except Exception as exc:  # superfície/estimativa não pode derrubar a página
+        return {
+            "available": False, "label": label, "estimate": True,
+            "reason": f"Superfície de IV indisponível para cenário estimado: {exc}",
+            "models": {}, "agreement": None,
+        }
 
 
 def main() -> None:
@@ -889,6 +1006,23 @@ def main() -> None:
     collection_warning = missing_previous_expiries(args.data_dir, args.ref_tag, ref_iso)
     collection_warning["empty_expiries"] = model["empty_expiries"]
     collection_warning["expired_expiries"] = expired_expiries
+    if collection_warning["missing_expiries"] or collection_warning["empty_expiries"]:
+        estimated_scenarios = {
+            "available": False, "label": exposure_scenarios.ESTIMATED_LABEL,
+            "estimate": True,
+            "reason": "Coleta incompleta de vencimentos; cenário estimado agregado indisponível.",
+            "models": {}, "agreement": None,
+        }
+    else:
+        observed_regime = (static_scenario.get("regime")
+                           if static_scenario and not static_scenario.get("partial") else None)
+        observed_flip = (model.get("flip")
+                         if model.get("iv_coverage") == 1.0 else None)
+        estimated_scenarios = _build_estimated_scenarios(
+            args.data_dir, ref_iso, float(spot), previous=previous,
+            rate=gamma_model.DEFAULT_RATE,
+            observed_regime=observed_regime, observed_flip=observed_flip,
+        )
     payload = {
         "collection_warning": collection_warning,
         "asset": "BOVA11",
@@ -900,6 +1034,7 @@ def main() -> None:
             "modeled": "Simulação GEX(spot) com Merton/Black-Scholes e IV observada; flip só existe com cobertura completa e troca de sinal; lacunas não são preenchidas pelo estático",
             "coverage": "OI e IV ausentes reduzem a cobertura; valores desconhecidos ficam nulos e nunca viram zero",
             "stability": "Raízes na curva agregada GEX(S), refinadas junto aos cruzamentos; elasticidade suprimida quando |líquido| ≤ 1% do bruto; retirada de vencimentos é hipótese estática, com passagem de tempo e rolagem separadas.",
+            "estimated": "Cenários estimados separados do observado (Gamma informado + lacunas BSM e BSM uniforme q=0); parciais rotulados Estimado com cobertura; sem zero imputado e inventário apenas como hipótese.",
         },
         "expiry_dates": {
             entry["label"]: expiry_label_to_iso_nearest(entry["label"], ref_iso)
@@ -907,6 +1042,7 @@ def main() -> None:
         },
         "curves": curves,
         "expiry_scenarios": {"static": static_scenario, "removal": removal},
+        "estimated_scenarios": {**estimated_scenarios, "min_coverage": exposure_scenarios.ESTIMATED_MIN_COVERAGE},
         "flip_sensitivity": sensitivity,
         "previous_session": {
             "available": bool(previous.get("available")),

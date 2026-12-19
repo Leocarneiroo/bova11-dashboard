@@ -1054,7 +1054,11 @@ def iv_rank_365(
     lookback_days=DEFAULT_LOOKBACK_DAYS,
     min_prior=DEFAULT_MIN_PRIOR_SESSIONS,
 ) -> Dict[str, Any]:
-    """IV Rank de 365 dias com mínimo de 20 sessões anteriores comparáveis."""
+    """IV Rank de 365 dias com mínimo de 20 sessões anteriores comparáveis.
+
+    Quando ``ref_date`` é informado, exige uma IV observada exatamente nessa
+    data de referência: nunca promove o último valor antigo a "atual".
+    """
     ref = _as_date(ref_date)
     series = {d: to_decimal_iv(v) for d, v in _as_dict_date_series(iv_series).items()}
     series = {d: v for d, v in series.items() if v is not None}
@@ -1076,6 +1080,10 @@ def iv_rank_365(
         result["reason"] = "sem_dados"
         return result
     current_date = max(series)
+    if ref is not None and current_date != ref:
+        result["current_date"] = current_date.isoformat()
+        result["reason"] = "sem_iv_na_data_de_referencia"
+        return result
     current = series[current_date]
     start = current_date - timedelta(days=int(lookback_days))
     prior = [
@@ -1102,6 +1110,200 @@ def iv_rank_365(
     return result
 
 
+def _normalize_expiry_points_for_date(day: date, points) -> List[Dict[str, float]]:
+    """Normaliza pontos de um dia para ``[{t_years, atm_iv}]`` válidos."""
+    converted: List[Dict[str, float]] = []
+    seen: Dict[float, List[float]] = {}
+    for point in points or []:
+        if isinstance(point, Mapping):
+            t = _finite(point.get("t_years", point.get("t", point.get("T"))))
+            if t is None:
+                exp_day = _as_date(point.get("expiry_date"))
+                if exp_day:
+                    t = (exp_day - day).days / DAYS_PER_YEAR
+            iv = to_decimal_iv(point.get("atm_iv", point.get("iv")))
+        elif isinstance(point, (tuple, list)) and len(point) >= 2:
+            t = _finite(point[0])
+            iv = to_decimal_iv(point[1])
+        else:
+            continue
+        if t is None or t <= 0 or iv is None:
+            continue
+        seen.setdefault(round(t, 12), []).append(iv)
+    for t in sorted(seen):
+        vals = seen[t]
+        converted.append({"t_years": t, "atm_iv": sum(vals) / len(vals)})
+    return converted
+
+
+def select_constant_maturity(
+    expiry_points_by_date,
+    ref_date,
+    *,
+    target_days=30,
+) -> Dict[str, Any]:
+    """Escolhe o prazo constante efetivo a partir dos pontos observados em D.
+
+    Alvo padrão 30d. Se a IV ATM a 30d não existir/for interpolável em D
+    (por exemplo, a cadeia de 17/12/2026 termina em 29d), usa o prazo menor
+    disponível mais próximo em D e informa explicitamente o rótulo e o motivo.
+    Nunca extrapola prazos nem usa valor antigo como atual.
+    """
+    ref = _as_date(ref_date)
+    requested = int(target_days)
+    target_t = float(requested) / DAYS_PER_YEAR
+    base = {
+        "requested_days": requested,
+        "effective_days": requested,
+        "requested_t_years": target_t,
+        "effective_t_years": target_t,
+        "label": f"{requested}d",
+        "fallback_used": False,
+        "reason": None,
+        "available_at_ref": False,
+        "ref_points": 0,
+        "ref_date": ref.isoformat() if ref else None,
+    }
+    if ref is None:
+        base["reason"] = "data_de_referencia_ausente"
+        return base
+    by_day: Dict[date, List[Any]] = {}
+    for raw_day, points in (expiry_points_by_date or {}).items():
+        day = _as_date(raw_day)
+        if day is None:
+            continue
+        by_day[day] = points
+    ref_points = _normalize_expiry_points_for_date(ref, by_day.get(ref) or [])
+    base["ref_points"] = len(ref_points)
+    if not ref_points:
+        base["reason"] = "sem_pontos_de_iv_em_D"
+        return base
+    at_target = constant_maturity_iv(ref_points, target_t)
+    if at_target is not None:
+        base.update({
+            "available_at_ref": True,
+            "label": f"{requested}d (alvo constante em D)",
+        })
+        return base
+    shorter = [p for p in ref_points if p["t_years"] < target_t - 1e-12]
+    if not shorter:
+        base["reason"] = "sem_prazo_menor_disponivel_em_D"
+        return base
+    chosen = max(shorter, key=lambda p: p["t_years"])
+    effective_days = max(1, int(round(chosen["t_years"] * DAYS_PER_YEAR)))
+    effective_t = effective_days / DAYS_PER_YEAR
+    base.update({
+        "effective_days": effective_days,
+        "effective_t_years": effective_t,
+        "label": (
+            f"{effective_days}d (prazo menor disponível mais próximo em D; "
+            f"alvo {requested}d)"
+        ),
+        "fallback_used": True,
+        "reason": "prazo_alvo_nao_disponivel_em_D",
+        "available_at_ref": True,
+    })
+    return base
+
+
+def reconstruct_historical_expiry_points(
+    data_dir: str,
+    spot_series,
+    *,
+    ref_date=None,
+    lookback_days=DEFAULT_LOOKBACK_DAYS,
+    session_loader=None,
+    chain_analyzer=None,
+    r=0.0,
+    q=0.0,
+) -> Dict[str, Any]:
+    """Reconstrói pontos de IV ATM por sessão a partir dos CSVs de fechamento.
+
+    Usa ``load_option_session`` + ``analyze_session_chain`` em cada data com
+    spot histórico disponível dentro da janela ``(D - lookback_days, D]``.
+    Não há lookahead: datas/sessões futuras são descartadas antes de ler os
+    CSVs e ``spot`` de cada sessão é o fechamento observado daquela data.
+    Somente IV ATM efetivamente calculada da cadeia entra nos pontos; zeros,
+    ausências e IV imputada não são preenchidos.
+    """
+    spots = _as_dict_date_series(spot_series)
+    ref = _as_date(ref_date)
+    if ref is None and spots:
+        ref = max(spots)
+    loader = session_loader or load_option_session
+    analyzer = chain_analyzer or analyze_session_chain
+    meta: Dict[str, Any] = {
+        "ref_date": ref.isoformat() if ref else None,
+        "window_start": None,
+        "lookback_days": int(lookback_days),
+        "sessions_considered": 0,
+        "sessions_with_chain": 0,
+        "sessions_with_atm_iv": 0,
+        "sessions_without_atm_iv": 0,
+        "source": "csv_option_sessions",
+        "lookahead_used": False,
+        "imputed_iv_used": False,
+        "warnings": [],
+    }
+    points_by_date: Dict[str, List[Dict[str, float]]] = {}
+    if ref is None:
+        meta["warnings"].append("Data de referência e spots históricos ausentes.")
+        return {"points_by_date": points_by_date, **meta}
+    start = ref - timedelta(days=int(lookback_days))
+    meta["window_start"] = start.isoformat()
+    spots = {
+        d: v for d, v in spots.items()
+        if start < d <= ref and v is not None and v > 0
+    }
+    # Os nomes dos CSVs não trazem ano. Resolva cada tag uma vez, com a
+    # mesma referência de data usada pelo backtest, antes de consultar preços.
+    if session_loader is None:
+        available_dates = set()
+        for filename in os.listdir(data_dir) if data_dir and os.path.isdir(data_dir) else ():
+            match = _FILENAME_TAG_RE.search(filename)
+            if not match or not _is_primary_close_file(filename):
+                continue
+            try:
+                file_day = date.fromtimestamp(os.path.getmtime(os.path.join(data_dir, filename)))
+            except OSError:
+                continue
+            tag = f"{int(match.group(1))}{match.group(2).lower()}"
+            available_dates.add(_as_date(tag_to_iso_nearest(tag, file_day)))
+        spots = {day: value for day, value in spots.items() if day in available_dates}
+    for day in sorted(spots):
+        meta["sessions_considered"] += 1
+        expiries = loader(data_dir, day)
+        if not expiries:
+            continue
+        meta["sessions_with_chain"] += 1
+        try:
+            panel = analyzer(
+                expiries,
+                session_date=day.isoformat(),
+                spot=spots[day],
+                r=r,
+                q=q,
+            )
+        except Exception as exc:  # sessão problemática não contamina a série
+            meta["warnings"].append(f"{day.isoformat()}: falha ao analisar cadeia ({exc})")
+            continue
+        points: List[Dict[str, float]] = []
+        for row in (panel or {}).get("expiries") or []:
+            if not isinstance(row, Mapping):
+                continue
+            iv = to_decimal_iv(row.get("atm_iv"))
+            t = _finite(row.get("t_years"))
+            if iv is not None and t is not None and t > 0:
+                points.append({"t_years": t, "atm_iv": iv})
+        if points:
+            points.sort(key=lambda item: (item["t_years"], item["atm_iv"]))
+            points_by_date[day.isoformat()] = points
+            meta["sessions_with_atm_iv"] += 1
+        else:
+            meta["sessions_without_atm_iv"] += 1
+    return {"points_by_date": points_by_date, **meta}
+
+
 def build_historical_volatility_panel(
     expiry_points_by_date,
     spot_series,
@@ -1115,57 +1317,77 @@ def build_historical_volatility_panel(
 
     ``expiry_points_by_date`` mapeia data → lista de ``{t_years, atm_iv}``
     (ou ``{expiry_date, atm_iv}``). Somente dados até ``ref_date`` entram.
+    O prazo alvo é 30d; se indisponível em D, usa o prazo menor disponível
+    mais próximo em D e recalcula toda a série nesse mesmo prazo, com rótulo
+    explícito. O valor corrente só existe se houver IV constante em D.
     """
     ref = _as_date(ref_date)
-    target_t = float(target_days) / DAYS_PER_YEAR
-    iv_by_date: Dict[date, float] = {}
-    normalized_points: List[Dict[str, Any]] = []
+    requested_days = int(target_days)
+    target_t = float(requested_days) / DAYS_PER_YEAR
+
+    # 1) Normaliza todos os pontos até D antes de escolher o prazo efetivo.
+    raw_by_day: Dict[date, List[Any]] = {}
     for raw_day, points in (expiry_points_by_date or {}).items():
         day = _as_date(raw_day)
         if day is None or (ref is not None and day > ref):
             continue
-        converted = []
-        for point in points or []:
-            t = _finite(point.get("t_years"))
-            if t is None:
-                exp_day = _as_date(point.get("expiry_date"))
-                if exp_day:
-                    t = (exp_day - day).days / DAYS_PER_YEAR
-            iv = to_decimal_iv(point.get("atm_iv", point.get("iv")))
-            if t is not None and t > 0 and iv is not None:
-                converted.append({"t_years": t, "atm_iv": iv})
+        raw_by_day[day] = points
+    selection_ref = ref or (max(raw_by_day) if raw_by_day else None)
+    selection = select_constant_maturity(
+        raw_by_day, selection_ref, target_days=requested_days
+    )
+    effective_days = int(selection["effective_days"])
+    effective_t = float(selection["effective_t_years"])
+    maturity_label = selection["label"]
+
+    # 2) Recalcula toda a série no MESMO prazo efetivo, sem imputar ausências.
+    iv_by_date: Dict[date, float] = {}
+    normalized_points: List[Dict[str, Any]] = []
+    for day in sorted(raw_by_day):
+        converted = _normalize_expiry_points_for_date(day, raw_by_day[day])
         if not converted:
             continue
-        cm_iv = constant_maturity_iv(converted, target_t)
+        cm_iv = constant_maturity_iv(converted, effective_t)
         if cm_iv is not None:
             iv_by_date[day] = cm_iv
             normalized_points.append({
                 "date": day.isoformat(),
                 "implied_vol": cm_iv,
-                "tenor_days": int(target_days),
+                "tenor_days": effective_days,
             })
 
     spots = _as_dict_date_series(spot_series)
     if ref is not None:
         spots = {d: v for d, v in spots.items() if d <= ref}
-    as_of = ref or (max(iv_by_date) if iv_by_date else None)
-    current_iv = iv_by_date.get(as_of) if as_of else None
-    if current_iv is None and iv_by_date:
-        latest = max(iv_by_date)
-        if ref is None or latest <= ref:
-            current_iv = iv_by_date[latest]
+    as_of = ref
+    current_iv = iv_by_date.get(as_of) if as_of is not None else None
+    if as_of is None and iv_by_date:
+        as_of = max(iv_by_date)
+        current_iv = iv_by_date[as_of]
 
+    maturity_info = dict(selection)
+    maturity_info["label"] = maturity_label
     return {
-        "target_days": int(target_days),
+        "target_days": effective_days,
+        "requested_target_days": requested_days,
+        "effective_target_days": effective_days,
+        "constant_maturity_label": maturity_label,
+        "maturity": maturity_info,
         "ref_date": ref.isoformat() if ref else None,
         "constant_maturity_iv": current_iv,
+        "current_available": current_iv is not None,
+        "current_reason": None if current_iv is not None else "sem_iv_constante_em_D",
+        "sessions": len(iv_by_date),
+        "iv_origin": "observed_session_chain_atm_iv",
+        "imputed_iv_used": False,
+        "lookahead_used": False,
         "iv_series": {d.isoformat(): v for d, v in sorted(iv_by_date.items())},
-        "iv_rank": iv_rank_365(iv_by_date, ref_date=ref, min_prior=min_prior),
+        "iv_rank": iv_rank_365(iv_by_date, ref_date=as_of, min_prior=min_prior),
         "correlation": correlation_spot_vs_iv(
-            spots, iv_by_date, windows=windows, ref_date=ref
+            spots, iv_by_date, windows=windows, ref_date=as_of
         ),
         "variance_premium_historical": historical_variance_premium(
-            normalized_points, spots, ref_date=ref
+            normalized_points, spots, ref_date=as_of
         ),
         "current_iv_minus_realized": current_iv_minus_realized(
             current_iv, spots, as_of, window=20
@@ -1196,6 +1418,8 @@ __all__ = [
     "load_option_session",
     "realized_volatility",
     "realized_volatility_between",
+    "reconstruct_historical_expiry_points",
     "rr25_bf25_from_ivs",
+    "select_constant_maturity",
     "to_decimal_iv",
 ]
