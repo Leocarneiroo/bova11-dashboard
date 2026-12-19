@@ -684,6 +684,15 @@ def main():
     concentration = compute_concentration({v['key']: gt[v['key']] for v in VENCIMENTOS}, gt_all)
     print(f"  GEX: {gf(gt_all)} | Flip: {flip} | Dom: K{dominant['s']}")
 
+    from bova11_exposure_scenarios import static_gex_scenario, removal_scenarios
+    chains = {v['name']: fech_d[v['key']] for v in VENCIMENTOS}
+    static_scenario = static_gex_scenario(chains, SPOT, session_iso=reference_iso)
+    removal = removal_scenarios(chains, SPOT, session_iso=reference_iso, tag=TAG_D)
+    gex_scenarios_json = json.dumps(
+        {'static': static_scenario, 'removal': removal},
+        ensure_ascii=False, allow_nan=False,
+    )
+
     agg_ranks = build_agg_ranks(rankings, VENCIMENTOS)
 
     # ═══════════════════════════════════
@@ -766,7 +775,8 @@ def main():
     generate_html1(rankings_json, keys_js, names_js, agg_ranks_json, SPOT, TAG_D1 or TAG_D, TAG_D, DATA_D1, DATA_D,
                    reference_year=reference_year, coverage_json=coverage_json)
     generate_html2(exp_json, agg_gex_json, gex_per_exp_json, keys_js, names_js, gt, gt_all, flip, dominant, SPOT, TAG_D1 or TAG_D, TAG_D, DATA_D1, DATA_D,
-                   reference_year=reference_year, coverage_json=coverage_json)
+                   reference_year=reference_year, coverage_json=coverage_json,
+                   gex_scenarios_json=gex_scenarios_json)
     print("\n  CONCLUÍDO ✅")
 
 
@@ -792,7 +802,7 @@ def generate_html1(rankings_json, keys_js, names_js, agg_ranks_json, SPOT, TAG_D
 
 
 def generate_html2(exp_json, agg_gex_json, gex_per_exp_json, keys_js, names_js, gt, gt_all, flip, dominant, SPOT, TAG_D1, TAG_D, DATA_D1, DATA_D,
-                   reference_year=None, coverage_json=None):
+                   reference_year=None, coverage_json=None, gex_scenarios_json=None):
     """HTML 2: GEX por vencimento + agregado."""
     metadata = json.loads(gex_per_exp_json).get('AGG', {})
     exp_entries = json.loads(exp_json)
@@ -835,6 +845,7 @@ def generate_html2(exp_json, agg_gex_json, gex_per_exp_json, keys_js, names_js, 
         '__KEYS_JS__': keys_js, '__NAMES_JS__': names_js,
         '__COVERAGE_JSON__': coverage_json or '{}',
         '__CONCENTRATION_NOTE__': concentration_note,
+        '__GEX_SCENARIOS_JSON__': gex_scenarios_json or '{}',
     }.items():
         html = html.replace(k, str(v))
     out = os.path.join(OUTPUT_DIR, f"bova11_gex_pro_{TAG_D1}_vs_{TAG_D}.html")
@@ -1431,6 +1442,7 @@ const KEYS = __KEYS_JS__;
 const NAMES = __NAMES_JS__;
 const SPOT = parseFloat('__SPOT__');
 const COVERAGE = __COVERAGE_JSON__;
+const GEX_SCENARIOS = __GEX_SCENARIOS_JSON__;
 const REPORT_YEAR = '__ANO__';
 let gexCur = 'AGG';
 let gexView = 'summary';
@@ -1595,11 +1607,40 @@ function renderSummary() {
           <tbody>${summaryRows}</tbody>
         </table>
       </div>
-    </section>`;
+    </section>
+    ${renderGexScenarios()}`;
 
   document.getElementById('gexSummary').innerHTML = html;
 }
 
+function renderGexScenarios() {
+  const sc = GEX_SCENARIOS || {};
+  if (!sc.static) return '';
+  const base = sc.static;
+  const money = v => v == null ? 'N/A' : (Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(2).replace('.', ',') + ' mi' : Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(1).replace('.', ',') + ' mil' : fI(v));
+  const removal = (sc.removal && sc.removal.individual) || [];
+  const seq = (sc.removal && sc.removal.sequential) || [];
+  const buckets = base.dte_buckets || [];
+  const removalRows = removal.map(item => `<tr><td>${item.removed}</td><td class="${pc(item.net)}">${money(item.net)}</td><td>${money(item.gross)}</td><td>${item.compensation == null ? 'N/A' : (100 * item.compensation).toFixed(2).replace('.', ',') + '%'}</td><td>${item.regime}</td><td>${item.regime_inverted ? 'Sim' : 'Não'}</td></tr>`).join('');
+  const seqRows = seq.map(item => `<tr><td>${item.removed_sequence.join(' → ')}</td><td class="${pc(item.net)}">${money(item.net)}</td><td>${money(item.gross)}</td><td>${item.regime}${item.regime_inverted ? ' (invertido)' : ''}</td></tr>`).join('');
+  const bucketRows = buckets.map(b => `<tr><td>${b.bucket}</td><td>${(b.expiries || []).join(', ')}</td><td class="${pc(b.net)}">${money(b.net)}</td><td>${money(b.gross)}</td><td>${b.gross_gex_per_day == null ? 'N/A (prazo não positivo)' : money(b.gross_gex_per_day)}</td></tr>`).join('');
+  return `
+    <section class="panel">
+      <div class="panel-head">
+        <div><div class="panel-kicker">Compensação</div><h3>Bruto antes do strike e retirada de vencimentos</h3></div>
+        <div class="panel-sub">Hipótese estática no spot; passagem de tempo e rolagem são cenários separados no Market Gamma.</div>
+      </div>
+      <div class="signal-list">
+        ${signalRow('GEX líquido', money(base.net), 'Soma das pernas call+ / put−', pc(base.net))}
+        ${signalRow('GEX bruto', money(base.gross), 'Soma dos módulos antes de agregar por strike', '')}
+        ${signalRow('Compensação', base.compensation == null ? 'N/A' : (100 * base.compensation).toFixed(2).replace('.', ',') + '%', '1 − |líquido| / bruto', '')}
+        ${signalRow('Parede call / put', `${base.walls && base.walls.call ? 'K' + base.walls.call.strike : 'N/A'} / ${base.walls && base.walls.put ? 'K' + base.walls.put.strike : 'N/A'}`, 'Maior módulo por lado', '')}
+      </div>
+      <div class="table-wrap"><table><thead><tr><th>Retirada isolada</th><th>Net remanescente</th><th>Bruto</th><th>Compensação</th><th>Regime</th><th>Inverteu?</th></tr></thead><tbody>${removalRows}</tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>Sequência de retirada</th><th>Net</th><th>Bruto</th><th>Regime</th></tr></thead><tbody>${seqRows}</tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>Faixa DTE</th><th>Vencimentos</th><th>Net</th><th>Bruto</th><th>GEX bruto/dia</th></tr></thead><tbody>${bucketRows}</tbody></table></div>
+    </section>`;
+}
 function renderDetail() {
   const rows = [...currentRows()].sort((a, b) => a.s - b.s);
   const title = gexCur === 'AGG' ? 'Mapa agregado por strike' : `Mapa por strike — ${EXP.find(item => item.key === gexCur).name}`;

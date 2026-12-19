@@ -17,14 +17,17 @@ O script irá:
 """
 
 import os, json, math, re, glob, sys
+from html import escape
 from datetime import datetime, timedelta
 from bova11_expiry_family import deduplicate_option_records, collapse_option_records_by_strike, matches_expiry_label, finite_number, expiration_inventory
 from bova11_shared import (
     find_profile_roots, expiry_label_to_iso_nearest, tag_to_iso,
     tag_to_iso_nearest, parse_br_number, parse_b3_close_csv,
-    discover_date_tags, normalize_tag,
+    discover_date_tags, normalize_tag, build_manual_spot_map,
 )
-from bova11_tex_dex_vex import gamma_profile_summary, build_spot_grid, aggregate_spot_profiles
+from bova11_tex_dex_vex import DEFAULT_RATE, gamma_profile_summary, build_spot_grid, aggregate_spot_profiles
+from bova11_attribution import attribute_daily as compute_daily_attribution
+from bova11_attribution import records_from_b3_rows as attribution_records_from_b3
 
 # ═══════════════════════════════════════
 # CONFIG — Apenas ajustes finos
@@ -706,9 +709,93 @@ def change_format(value):
     return f'{value:+.2f}pp' if value is not None else 'N/A'
 
 
+def _fmt_attr_value(value, unit=""):
+    if value is None:
+        return "N/D"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "N/D"
+    if not math.isfinite(number):
+        return "N/D"
+    text = f"{number:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{text} {unit}".strip()
+
+
+def render_attribution_html(attribution):
+    """Renderiza a atribuição diária calculada em Python; N/D sem inventar zero."""
+    if not attribution:
+        return ""
+    if not attribution.get("complete"):
+        reason = str(attribution.get("reason") or "dados insuficientes")
+        return (
+            '<section class="selector-wrap attribution-box" id="attribution-daily">'
+            '<div class="selector-head"><div><h3>Atribuição diária</h3>'
+            '<p>Variação da exposição entre D-1 e D decomposta por spot, OI, IV e tempo.</p></div></div>'
+            f'<p class="narrative">Atribuição completa indisponível: {escape(reason)} '
+            'Os totais parciais não substituem a atribuição fechada.</p></section>'
+        )
+    unit = attribution.get("unit") or ""
+    common = attribution.get("common") or {}
+    contrib = common.get("contributions") or {}
+    rec = attribution.get("reconciliation") or {}
+    bridge = attribution.get("bridge") or {}
+    residuals = attribution.get("residuals") or {}
+    entries = attribution.get("entries") or {}
+    exits = attribution.get("exits") or {}
+    labels = [("spot", "Spot"), ("oi", "OI"), ("iv", "IV"), ("time", "Tempo")]
+    cards = "".join(
+        f'<div class="brief-card"><div class="brief-label">{label}</div>'
+        f'<div class="brief-value">{_fmt_attr_value(contrib.get(key), unit)}</div>'
+        f'<div class="brief-detail">Contribuição Shapley · 24 ordens</div></div>'
+        for key, label in labels
+    )
+    cards += "".join([
+        f'<div class="brief-card"><div class="brief-label">Entradas confirmadas</div>'
+        f'<div class="brief-value">{entries.get("count", "N/D")}</div>'
+        f'<div class="brief-detail">{_fmt_attr_value(entries.get("value"), unit)}</div></div>',
+        f'<div class="brief-card"><div class="brief-label">Saídas confirmadas</div>'
+        f'<div class="brief-value">{exits.get("count", "N/D")}</div>'
+        f'<div class="brief-detail">{_fmt_attr_value(exits.get("value"), unit)}</div></div>',
+        f'<div class="brief-card"><div class="brief-label">Resíduo de modelo</div>'
+        f'<div class="brief-value">{_fmt_attr_value(residuals.get("model"), unit)}</div>'
+        f'<div class="brief-detail">Grega observada versus precificada</div></div>',
+        f'<div class="brief-card"><div class="brief-label">Resíduo de fonte</div>'
+        f'<div class="brief-value">{_fmt_attr_value(residuals.get("source"), unit)}</div>'
+        f'<div class="brief-detail">Duplicatas ou registros fora do pareamento</div></div>',
+    ])
+    bridge_txt = _fmt_attr_value(bridge.get("total"), unit)
+    if bridge and abs(float(bridge.get("total") or 0)) > 1e-12:
+        bridge_txt += (
+            f" (pesos {_fmt_attr_value(bridge.get('weights'), unit)} · "
+            f"carregamento {_fmt_attr_value(bridge.get('loading'), unit)})"
+        )
+    reconciled = "sim" if rec.get("reconciled") else "não"
+    detail = (
+        '<div class="detail-card detail-wide"><h4>Reconciliação antes do arredondamento</h4>'
+        f'<div class="detail-row"><span>Variação total observada</span><strong>{_fmt_attr_value(rec.get("total_observed_change"), unit)}</strong></div>'
+        f'<div class="detail-row"><span>Soma das contribuições, universo, ponte e resíduos</span><strong>{_fmt_attr_value(rec.get("sum_components"), unit)}</strong></div>'
+        f'<div class="detail-row"><span>Diferença de reconciliação</span><strong>{_fmt_attr_value(rec.get("difference"), unit)}</strong></div>'
+        f'<div class="detail-row"><span>Ponte de pesos e carregamento</span><strong>{bridge_txt}</strong></div>'
+        f'<div class="detail-row"><span>Reconciliado</span><strong>{reconciled}</strong></div>'
+        f'<div class="detail-row"><span>Carteira comum</span><strong>{common.get("count", "N/D")} contratos</strong></div>'
+        '</div>'
+    )
+    return (
+        '<section class="selector-wrap attribution-box" id="attribution-daily">'
+        '<div class="selector-head"><div><h3>Atribuição diária</h3>'
+        '<p>Variação da exposição em carteira comum decomposta por spot, OI, IV e tempo '
+        '(Shapley em 16 estados e 24 ordens); entrada e saída separadas; dados incompletos ficam indisponíveis.</p>'
+        '</div></div>'
+        f'<div class="brief-grid">{cards}</div>{detail}'
+        '</section>'
+    )
+
+
 def generate_html(insights, spot, agg_gex_total, agg_flip, agg_regime, total_oi, total_vol, DATA_D1, DATA_D,
                   missing_expiries=None, aggregate_flips=None, aggregate_model_regime="Indisponível",
-                  reference_date=None, aggregate_iv_coverage=None, aggregate_gamma_coverage=None, data_year=None, technical_html=""):
+                  reference_date=None, aggregate_iv_coverage=None, aggregate_gamma_coverage=None, data_year=None, technical_html="",
+                  attribution=None):
     """Gera HTML completo de insights."""
     COLORS = {
         'red': ('var(--red)', 'rgba(207,34,46,.08)'),
@@ -1140,6 +1227,7 @@ th:first-child,td:first-child{text-align:left}
   __TECHNICAL__
   <section class="summary-grid">__SUMMARY_CARDS__</section>
   __SUMMARY_TABLE__
+  __ATTRIBUTION_HTML__
 
   <section class="selector-wrap">
     <div class="selector-head">
@@ -1178,6 +1266,7 @@ document.querySelectorAll('.exp-chip').forEach(chip => {
         "__CONCLUSION_LIST__": conclusion_html,
         "__TECHNICAL__": technical_html,
         "__SUMMARY_TABLE__": summary_table_html,
+        "__ATTRIBUTION_HTML__": render_attribution_html(attribution),
         "__SELECTOR_HTML__": selector_html,
         "__EXP_PANELS__": exp_html,
     }
@@ -1310,6 +1399,43 @@ def main():
     insights = generate_insights(rankings, gex_data, SPOT, DATA_D,
                                  reference_date=reference_iso, agg_gex_total=gt_all)
 
+    # Atribuição diária: mesma base de contratos dos rankings, com spot D-1 do histórico.
+    previous_iso = tag_to_iso_nearest(TAG_D1, reference_iso) if TAG_D1 else None
+    spot_map = build_manual_spot_map(os.path.join(_BASEDIR, '..', 'history', 'bova11_spot_history.json'))
+    spot_d1 = spot_map.get(previous_iso) if previous_iso else None
+    previous_complete = bool(TAG_D1 and previous_iso and any(fech_d1.get(v['key']) for v in VENCIMENTOS))
+    attribution = None
+    try:
+        def build_attr_records(fech_map, vol_map, session_iso):
+            out = []
+            for v in VENCIMENTOS:
+                rows_v = fech_map.get(v['key']) or []
+                vol_v = vol_map.get(v['key']) or {}
+                def override(_ticker, side, strike, vm=vol_v):
+                    entry = vm.get(strike) or {}
+                    return entry.get('coi' if side == 'call' else 'poi')
+                out.extend(attribution_records_from_b3(rows_v, v['name'], session_iso, override))
+            return out
+        prev_records = build_attr_records(fech_d1, vol_d1, previous_iso)
+        curr_records = build_attr_records(fech_d, vol_d, reference_iso)
+        attribution = compute_daily_attribution(
+            prev_records, curr_records,
+            spot_d1=spot_d1, spot_d=SPOT,
+            session_d1=previous_iso, session_d=reference_iso,
+            metric="gex_brl_per_1pct",
+            iv_unit="decimal",
+            r=DEFAULT_RATE,
+            previous_complete=previous_complete,
+            current_complete=bool(curr_records),
+            failed_expiries=missing_expiries,
+        )
+    except Exception as exc:
+        attribution = {
+            "complete": False,
+            "reason": f"Falha ao calcular atribuição: {exc}",
+            "reconciliation": {"reconciled": False},
+        }
+
     # Totals
     total_oi = nullable_sum(nullable_sum([r['coi'], r['poi']]) for r in rankings.values())
     total_vol = nullable_sum(nullable_sum([r['cvol'], r['pvol']]) for r in rankings.values())
@@ -1322,7 +1448,7 @@ def main():
                   missing_expiries=missing_expiries, aggregate_flips=roots, aggregate_model_regime=aggregate_model_regime,
                   reference_date=reference_iso, aggregate_iv_coverage=aggregate_iv_coverage,
                   aggregate_gamma_coverage=aggregate_gamma_coverage, data_year=reference_year,
-                  technical_html=daily_chart(reference_iso, SPOT))
+                  technical_html=daily_chart(reference_iso, SPOT), attribution=attribution)
     print("\n  CONCLUÍDO ✅")
 
 

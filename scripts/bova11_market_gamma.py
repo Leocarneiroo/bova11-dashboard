@@ -20,6 +20,7 @@ from typing import Dict, List, Optional
 
 from bova11_shared import calc_gex_components, resolve_spot, find_profile_roots, expiry_label_to_iso_nearest, tag_to_iso_nearest, parse_b3_close_csv
 import bova11_tex_dex_vex as gamma_model
+import bova11_exposure_scenarios as exposure_scenarios
 from bova11_expiry_family import matches_expiry_label
 
 
@@ -135,6 +136,52 @@ def missing_previous_expiries(data_dir, tag, ref_date: Optional[str] = None):
     missing.sort(key=lambda label: (
         expiry_label_to_iso_nearest(label, reference) or "9999-99-99", label.lower()))
     return {"previous_tag": previous_tag, "missing_expiries": missing}
+
+
+def previous_session_context(data_dir: str, ref_tag: str, ref_iso: str, spot_history_file: Optional[str] = None):
+    """Carrega a sessão anterior (tag, data, spot e cadeias) quando disponível."""
+    tags = set()
+    for path in glob.glob(os.path.join(data_dir, "*.csv")):
+        fn = os.path.basename(path)
+        if not is_primary_close(fn):
+            continue
+        tag = extract_tag(fn)
+        if tag:
+            tags.add(tag)
+    resolved = {}
+    for tag in tags:
+        iso = tag_to_iso_nearest(tag, ref_iso)
+        if iso and iso < ref_iso:
+            resolved[tag] = iso
+    if not resolved:
+        return {"available": False, "reason": "Sessão anterior não encontrada."}
+    prev_tag = max(resolved, key=lambda tag: resolved[tag])
+    prev_iso = resolved[prev_tag]
+    expiry_entries = discover_expiries_for_tag(data_dir, prev_tag, prev_iso)
+    prev_rows = {}
+    for entry in expiry_entries:
+        if gamma_model._resolve_session_and_expiry_t(entry["label"], prev_tag, prev_iso) == 0:
+            continue
+        rows = gamma_model.parse_csv(entry["path"], ref_date=prev_iso)
+        if rows:
+            prev_rows[entry["label"]] = rows
+    prev_spot = None
+    if spot_history_file:
+        try:
+            with open(spot_history_file, encoding="utf-8") as fh:
+                payload = json.load(fh)
+            prev_spot = payload.get(prev_iso, {}).get("spot")
+        except (OSError, ValueError, TypeError):
+            prev_spot = None
+    if not prev_rows:
+        return {"available": False, "reason": "Sessão anterior sem cadeias válidas.", "previous_tag": prev_tag, "previous_iso": prev_iso}
+    return {
+        "available": True,
+        "previous_tag": prev_tag,
+        "previous_iso": prev_iso,
+        "previous_spot": float(prev_spot) if prev_spot is not None else None,
+        "rows": prev_rows,
+    }
 
 
 def greek_is_valid(raw, greek="gamma"):
@@ -335,8 +382,32 @@ def to_curve_payload(curve: Dict[float, dict], spot: float, model=None, strike_m
             "flips": model_flips,
             "iv_coverage": model_iv_coverage,
             "flip_unavailable_reason": model_reason,
+            "stability": model.get("stability") if model else None,
+            "flip_distance_brl": _stability_value(model, "nearest", "distance_brl"),
+            "flip_distance_pct": _stability_value(model, "nearest", "distance_pct"),
+            "elasticity": _stability_value(model, "root", "elasticity"),
+            "elasticity_suppressed": _stability_value(model, "root", "elasticity_suppressed"),
+            "elasticity_suppression_reason": _stability_value(model, "root", "elasticity_suppression_reason"),
+            "pairing": _stability_value(model, "root", "pairing"),
+            "stability_status": _stability_value(model, "root", "status"),
         },
     }
+
+
+def _stability_value(model, kind, key):
+    if not model:
+        return None
+    stability = model.get("stability")
+    if not isinstance(stability, dict):
+        return None
+    if kind == "root":
+        return stability.get(key)
+    nearest = None
+    for item in stability.get("roots_detail", []) or []:
+        if item.get("is_nearest"):
+            nearest = item
+            break
+    return nearest.get(key) if nearest else None
 
 
 def build_html(payload: dict) -> str:
@@ -448,6 +519,13 @@ def build_html(payload: dict) -> str:
           <div class="card"><div class="k">Raízes de GEX(spot)</div><div class="v" id="m-roots">-</div><div class="sign">Mudanças de sinal</div></div>
           <div class="card"><div class="k">Motivo de flip ausente</div><div class="v" id="m-reason" style="font-size:.82rem;font-weight:600">-</div><div class="sign">Transparência de cobertura</div></div>
         </div>
+        <div id="stabilityContent"></div>
+      </section>
+
+      <section class="panel" id="scenarioPanel" aria-labelledby="scenarioTitle">
+        <div class="panel-head"><h2 id="scenarioTitle">Compensação e retirada de vencimentos</h2><span class="tag">hipótese</span></div>
+        <p>Bruto = soma dos módulos antes de agregar por strike. A retirada isolada/sequencial é estática no spot atual; passagem de tempo e rolagem ficam separadas como hipóteses. GEX bruto/dia só é exibido para prazo positivo.</p>
+        <div id="scenarioContent"></div>
       </section>
     </div>
 
@@ -528,7 +606,65 @@ function updateCards(c){
   document.getElementById('m-roots').textContent = c.modeled?.flips?.length ? c.modeled.flips.map(x => 'R$ ' + nf(x)).join(', ') : (c.modeled?.flip != null ? '1 raiz' : '0');
   document.getElementById('m-reason').textContent = c.modeled?.flip_unavailable_reason || 'Flip disponível';
 }
+function renderStability(c){
+  const el = document.getElementById('stabilityContent');
+  if (!el) return;
+  const st = c.modeled && c.modeled.stability;
+  if (!st) { el.innerHTML = '<p class="tag">Estabilidade do flip indisponível para esta visão.</p>'; return; }
+  const roots = st.roots_detail || [];
+  const rows = roots.map(r => `<tr><td>R$ ${nf(r.root)}</td><td>${r.is_nearest ? 'Mais próxima' : ''}</td><td>${nf(r.distance_brl)}</td><td>${nf(r.distance_pct)}%</td><td>${nf(r.slope, 4)}</td><td>${r.crossing_direction > 0 ? 'Neg→Pos' : r.crossing_direction < 0 ? 'Pos→Neg' : 'N/D'}</td></tr>`).join('');
+  const pairing = st.pairing;
+  const pairRows = pairing ? (pairing.pairs || []).map(p => `<tr><td>${p.status}</td><td>${p.prev_root == null ? '—' : 'R$ ' + nf(p.prev_root)}</td><td>${p.curr_root == null ? '—' : 'R$ ' + nf(p.curr_root)}</td><td>${p.shift_brl == null ? '—' : nf(p.shift_brl)}</td></tr>`).join('') : '';
+  const eps = st.elasticity != null ? nf(st.elasticity) : ('suprimida (' + (st.elasticity_suppression_reason || 'N/A') + ')');
+  el.innerHTML = `
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Raiz GEX(S)</th><th>Destaque</th><th>Distância R$</th><th>100×(spot/flip−1)</th><th>Inclinação local</th><th>Sentido</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="6">Sem raiz na faixa (' + (st.status || 'N/A') + ')</td></tr>'}</tbody>
+      </table>
+    </div>
+    <p class="method">Status: ${st.status || 'N/A'} · Faixa de dados: R$ ${st.data_range ? nf(st.data_range[0]) + '–' + nf(st.data_range[1]) : 'N/A'} · Elasticidade S×GEX′/GEX: ${eps} · Regra: ${st.elasticity_suppression_rule || ''}</p>
+    ${pairing ? `<div class="table-scroll"><table><thead><tr><th>Par D−1→D</th><th>Raiz D−1</th><th>Raiz D</th><th>Deslocamento R$</th></tr></thead><tbody>${pairRows || '<tr><td colspan="4">Sem pares disponíveis</td></tr>'}</tbody></table></div>` : '<p class="tag">Pareamento D−1→D indisponível sem sessão anterior.</p>'}
+  `;
+}
+function _fmtMoney(v){
+  if (v == null || !Number.isFinite(v)) return 'N/A';
+  const a = Math.abs(v);
+  if (a >= 1e6) return (v/1e6).toLocaleString('pt-BR',{maximumFractionDigits:2}) + ' mi';
+  if (a >= 1e3) return (v/1e3).toLocaleString('pt-BR',{maximumFractionDigits:1}) + ' mil';
+  return nf(v);
+}
+function renderScenarios(){
+  const el = document.getElementById('scenarioContent');
+  if (!el) return;
+  const sc = DATA.expiry_scenarios;
+  const sens = DATA.flip_sensitivity;
+  if (!sc || !sc.static) { el.innerHTML = '<p class="tag">Cenários de compensação indisponíveis.</p>'; return; }
+  const base = sc.static;
+  const removal = (sc.removal || {}).individual || [];
+  const sequential = (sc.removal || {}).sequential || [];
+  const buckets = base.dte_buckets || [];
+  const removalRows = removal.map(item => `<tr><td>${item.removed}</td><td>${_fmtMoney(item.net)}</td><td>${_fmtMoney(item.gross)}</td><td>${item.compensation == null ? 'N/A' : nf(100*item.compensation)+'%'}</td><td>${item.regime}</td><td>${item.regime_inverted ? 'Sim' : 'Não'}</td></tr>`).join('');
+  const seqRows = sequential.map(item => `<tr><td>${item.removed_sequence.join(' → ')}</td><td>${_fmtMoney(item.net)}</td><td>${_fmtMoney(item.gross)}</td><td>${item.regime}${item.regime_inverted ? ' (invertido)' : ''}</td></tr>`).join('');
+  const bucketRows = buckets.map(b => `<tr><td>${b.bucket}</td><td>${(b.expiries || []).join(', ')}</td><td>${_fmtMoney(b.net)}</td><td>${_fmtMoney(b.gross)}</td><td>${b.gross_gex_per_day == null ? 'N/A (prazo não positivo)' : _fmtMoney(b.gross_gex_per_day)}</td></tr>`).join('');
+  const sensRows = sens ? Object.entries(sens.scenarios || {}).map(([name, item]) => `<tr><td>${name}</td><td>${item.flip == null ? 'N/A' : 'R$ '+nf(item.flip)}</td><td>${item.regime || 'Indisponível'}</td><td>${item.status || ''}</td></tr>`).join('') : '';
+  el.innerHTML = `
+    <div class="cards">
+      <div class="card"><div class="k">GEX líquido</div><div class="v">${_fmtMoney(base.net)}</div><div class="sign">Soma das pernas</div></div>
+      <div class="card"><div class="k">GEX bruto</div><div class="v">${_fmtMoney(base.gross)}</div><div class="sign">Módulos antes do strike</div></div>
+      <div class="card"><div class="k">Compensação</div><div class="v">${base.compensation == null ? 'N/A' : nf(100*base.compensation)+'%'}</div><div class="sign">1 − |líquido|/bruto</div></div>
+      <div class="card"><div class="k">Regime</div><div class="v">${base.regime}</div><div class="sign">Spot R$ ${nf(base.spot)}</div></div>
+      <div class="card"><div class="k">Parede call / put</div><div class="v" style="font-size:.85rem">${base.walls && base.walls.call ? 'K'+base.walls.call.strike : 'N/A'} / ${base.walls && base.walls.put ? 'K'+base.walls.put.strike : 'N/A'}</div><div class="sign">Maior módulo por lado</div></div>
+    </div>
+    <div class="table-scroll"><table><thead><tr><th>Retirada isolada</th><th>Net remanescente</th><th>Bruto remanescente</th><th>Compensação</th><th>Regime</th><th>Inverteu?</th></tr></thead><tbody>${removalRows || '<tr><td colspan="6">Sem vencimentos</td></tr>'}</tbody></table></div>
+    <div class="table-scroll"><table><thead><tr><th>Retirada sequencial</th><th>Net</th><th>Bruto</th><th>Regime</th></tr></thead><tbody>${seqRows || '<tr><td colspan="4">Sem dados</td></tr>'}</tbody></table></div>
+    <div class="table-scroll"><table><thead><tr><th>Faixa de dias</th><th>Vencimentos</th><th>Net</th><th>Bruto</th><th>GEX bruto/dia</th></tr></thead><tbody>${bucketRows || '<tr><td colspan="5">Sem dados</td></tr>'}</tbody></table></div>
+    ${sensRows ? `<div class="table-scroll"><table><thead><tr><th>Cenário de dispersão</th><th>Flip</th><th>Regime</th><th>Status</th></tr></thead><tbody>${sensRows}</tbody></table></div>` : ''}
+  `;
+}
 function updateTextDetails(c){
+  renderStability(c);
+  renderScenarios();
   const summary = document.getElementById('textSummary');
   summary.textContent = `Estático: ${c.static_regime || 'Indisponível'}; GEX R$ ${fmtNum(c.static?.gamma_atual ?? c.gamma_atual)} por 1%; cobertura de gamma ${c.gamma_coverage == null ? 'N/A' : (100*c.gamma_coverage).toFixed(1)}%. Modelado: ${c.modeled?.regime || 'Indisponível'}; flip ${c.modeled?.flip != null ? 'R$ '+nf(c.modeled.flip) : 'indisponível ('+(c.modeled?.flip_unavailable_reason||'sem perfil')+')'}; cobertura de IV ${c.modeled?.iv_coverage == null ? 'N/A' : (100*c.modeled.iv_coverage).toFixed(1)}%.`;
   const body = document.querySelector('#dataTable tbody');
@@ -691,6 +827,28 @@ def main() -> None:
                 agg[s][key] = agg[s][key] + vals[key] if agg[s][key] is not None and vals[key] is not None else None
 
     model = summarize_gamma_profiles(model_expiries, args.ref_tag, float(spot), session_iso=ref_iso)
+    model_rows_by_expiry = dict(model_expiries)
+    previous = previous_session_context(args.data_dir, args.ref_tag, ref_iso, args.spot_history_file)
+    stability = exposure_scenarios.model_flip_stability(
+        model_rows_by_expiry, args.ref_tag, float(spot), session_iso=ref_iso,
+        prev_per_exp_rows=previous.get("rows") if previous.get("available") else None,
+        prev_tag=previous.get("previous_tag"), prev_spot=previous.get("previous_spot"),
+        prev_session_iso=previous.get("previous_iso"),
+    )
+    model["stability"] = stability
+    if stability.get("flips"):
+        model["flips"] = stability["flips"]
+        model["flip"] = stability["flip"]
+    sensitivity = exposure_scenarios.flip_sensitivity(
+        model_rows_by_expiry, args.ref_tag, float(spot), session_iso=ref_iso,
+    )
+    static_scenario = exposure_scenarios.static_gex_scenario(
+        model_rows_by_expiry, float(spot), session_iso=ref_iso,
+    )
+    removal = exposure_scenarios.removal_scenarios(
+        model_rows_by_expiry, float(spot), session_iso=ref_iso,
+        tag=args.ref_tag, rate=gamma_model.DEFAULT_RATE,
+    )
     curves = {"AGREGADO": to_curve_payload(agg, float(spot), model, strike_min, strike_max), **curves}
 
     collection_warning = missing_previous_expiries(args.data_dir, args.ref_tag, ref_iso)
@@ -706,16 +864,32 @@ def main() -> None:
             "static": "Distribuição por strike com gamma do CSV B3 no spot atual; hipótese call+/put−, não posição observada de dealers",
             "modeled": "Simulação GEX(spot) com Merton/Black-Scholes e IV observada; flip só existe com cobertura completa e troca de sinal; lacunas não são preenchidas pelo estático",
             "coverage": "OI e IV ausentes reduzem a cobertura; valores desconhecidos ficam nulos e nunca viram zero",
+            "stability": "Raízes na curva agregada GEX(S), refinadas junto aos cruzamentos; elasticidade suprimida quando |líquido| ≤ 1% do bruto; retirada de vencimentos é hipótese estática, com passagem de tempo e rolagem separadas.",
         },
         "expiry_dates": {
             entry["label"]: expiry_label_to_iso_nearest(entry["label"], ref_iso)
             for entry in expiries
         },
         "curves": curves,
+        "expiry_scenarios": {"static": static_scenario, "removal": removal},
+        "flip_sensitivity": sensitivity,
+        "previous_session": {
+            "available": bool(previous.get("available")),
+            "tag": previous.get("previous_tag"),
+            "date": previous.get("previous_iso"),
+            "spot": previous.get("previous_spot"),
+            "reason": previous.get("reason"),
+        },
     }
 
+    if collection_warning["missing_expiries"] or collection_warning["empty_expiries"]:
+        # Vencimentos individuais continuam consultáveis. A carteira está incompleta.
+        aggregate = to_curve_payload({}, float(spot))
+        aggregate["gamma_coverage"] = aggregate["iv_coverage"] = None
+        aggregate["modeled"]["flip_unavailable_reason"] = "Coleta incompleta de vencimentos"
+        curves["AGREGADO"] = aggregate
+        payload["expiry_scenarios"] = payload["flip_sensitivity"] = None
     if collection_warning["missing_expiries"]:
-        curves["AGREGADO"]["flip"] = None
         print("⚠️ Vencimentos ativos ausentes versus " + str(collection_warning["previous_tag"]) + ": " + ", ".join(collection_warning["missing_expiries"]))
     html = build_html(payload)
     os.makedirs(os.path.dirname(args.output), exist_ok=True)

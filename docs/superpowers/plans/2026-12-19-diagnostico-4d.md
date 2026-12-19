@@ -189,7 +189,7 @@ Alterar `bova11_runner.py` somente se necessário para compartilhar premissas. E
 
 - [ ] Em cada etapa comparar o mesmo recorte, unidade, versão e hipótese entre módulos isolados e runner. Bloquear total completo e classificação se faltar contribuição necessária. Exibir valores parciais com denominador explícito. Preservar data, tema claro/escuro, navegação, responsividade e funcionamento sem rede para os novos cálculos.
 - [ ] Testar HTML com 16/12, 17/12 e uma sessão sintética sem IV e sem OI. Confirmar que não aparece dado antigo após falha. Medir tempo e tamanho antes/depois. Fazer simulações pesadas em Python e enviar somente resumos e grades necessários ao HTML.
-- [ ] Executar os comandos abaixo. O teste de integração deve gerar as páginas em diretório temporário e invocar `scripts/bova11_validate_site.py --output` nesse diretório antes da limpeza. Esperar zero falhas novas, páginas válidas e nenhum arquivo de produção modificado.
+- [ ] Executar os comandos abaixo. O teste de integração deve gerar as páginas em diretório temporário e invocar `scripts/bova11_validate_site.py --output <diretório> --ref-date <AAAA-MM-DD>` nesse diretório antes da limpeza. Esperar zero falhas novas, páginas válidas e nenhum arquivo de produção modificado.
 
 ```bash
 python3 -m unittest discover -s tests -p 'test_daily_integration.py' -v

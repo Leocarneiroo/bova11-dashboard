@@ -1,5 +1,6 @@
 """Contract-level audit tests for Trade Score and Chain OI Changes (frente 04)."""
 
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,8 @@ if str(SCRIPTS) not in sys.path:
 
 import bova11_chain_oi_changes as chain
 import bova11_trade_score_james as trade_score
+from bova11_expiry_family import expiration_inventory
+from bova11_ingest import ingest_session
 from bova11_trade_score_james import VolumeMap
 
 
@@ -369,6 +372,222 @@ class TradeScoreContractTests(unittest.TestCase):
         self.assertIn("aria-label", html)
         self.assertIn('role="region"', html)
         self.assertIn("K184", html)
+
+
+class IngestionRegressionTests(unittest.TestCase):
+    """Amostras locais fixas de 16/12 e 17/12/2026 e casos de borda."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.data_dir = str(ROOT / "data")
+
+    def _files(self, tag):
+        return sorted(
+            name for name in os.listdir(self.data_dir)
+            if f"({tag}" in name and "Volume" not in name
+            and name.endswith(".csv")
+        )
+
+    def test_1612_five_expiries_with_greeks_regression(self):
+        ingested = ingest_session(
+            dt.date(2026, 12, 16), self._files("16dez"), data_dir=self.data_dir
+        )
+        self.assertEqual(ingested["session"], "2026-12-16")
+        self.assertEqual(len(ingested["expiries"]), 5)
+        self.assertTrue(all(entry["has_greeks"] for entry in ingested["expiries"]))
+        self.assertTrue(all(entry["layout"] == "greeks" for entry in ingested["expiries"]))
+        total_oi = 0.0
+        for entry in ingested["expiries"]:
+            for record in entry["records"]:
+                for side in ("call", "put"):
+                    oi = record[f"{side}_oi"]
+                    if oi is not None:
+                        total_oi += oi
+            self.assertTrue(any(
+                record[f"{side}_gamma"] is not None
+                for record in entry["records"] for side in ("call", "put")
+            ))
+        self.assertAlmostEqual(total_oi, 205_334_261.0, places=2)
+        self.assertEqual(ingested["diagnostics"]["files_rejected"], 0)
+        self.assertEqual(ingested["diagnostics"]["missing_greeks_expiries"], [])
+
+    def test_1712_weekly_volume_layout_and_monthly_greeks_regression(self):
+        ingested = ingest_session(
+            dt.date(2026, 12, 17), self._files("17dez"), data_dir=self.data_dir
+        )
+        self.assertEqual(len(ingested["expiries"]), 5)
+        self.assertEqual(ingested["diagnostics"]["files_rejected"], 0)
+        self.assertEqual(ingested["diagnostics"]["layout_counts"]["11"], 3)
+        self.assertEqual(ingested["diagnostics"]["layout_counts"]["21"], 2)
+        self.assertEqual(len(ingested["diagnostics"]["missing_greeks_expiries"]), 3)
+        self.assertTrue(ingested["diagnostics"]["warnings"])
+        by_label = {entry["label"]: entry for entry in ingested["expiries"]}
+        expected_dates = {
+            "18 dez Mensal": "2026-12-18",
+            "23 dez W4": "2026-12-23",
+            "30 dez W5": "2026-12-30",
+            "8 jan W1": "2027-01-08",
+            "15 jan Mensal": "2027-01-15",
+        }
+        for label, exp_date in expected_dates.items():
+            self.assertIn(label, by_label)
+            self.assertEqual(by_label[label]["exp_date"], exp_date)
+        # Mensais com gregas; semanais em layout de volume (sem gregas/IV).
+        for label in ("18 dez Mensal", "15 jan Mensal"):
+            entry = by_label[label]
+            self.assertTrue(entry["has_greeks"])
+            self.assertEqual(entry["layout"], "greeks")
+            self.assertTrue(any(
+                record[f"{side}_gamma"] is not None
+                for record in entry["records"] for side in ("call", "put")
+            ))
+        expected_weekly = {
+            "23 dez W4": (41, 11),
+            "30 dez W5": (40, 1),
+            "8 jan W1": (30, 0),
+        }
+        total_sides = 0
+        total_oi = 0.0
+        total_liquid_before_spread = 0
+        for label, (strikes, liquid_count) in expected_weekly.items():
+            entry = by_label[label]
+            self.assertFalse(entry["has_greeks"])
+            self.assertEqual(entry["layout"], "volume")
+            self.assertTrue(entry["warnings"])
+            records = entry["records"]
+            self.assertEqual(len(records), strikes)
+            positive_sides = 0
+            liquid_sides = 0
+            for record in records:
+                self.assertIn("call_gamma", record)
+                self.assertIsNone(record["call_gamma"])
+                self.assertIn("call_volume", record)
+                for side in ("call", "put"):
+                    oi = record[f"{side}_oi"]
+                    if oi is not None and oi > 0:
+                        positive_sides += 1
+                        total_oi += oi
+                        bid, ask = record[f"{side}_bid"], record[f"{side}_ask"]
+                        if bid is not None and ask is not None and 0 < bid <= ask:
+                            liquid_sides += 1
+            self.assertEqual(liquid_sides, liquid_count, label)
+            total_sides += positive_sides
+            total_liquid_before_spread += liquid_sides
+        self.assertEqual(total_sides, 186)
+        self.assertAlmostEqual(total_oi, 64_594_946.0, places=2)
+        self.assertEqual(total_liquid_before_spread, 12)
+
+    def test_layout11_main_file_preserves_volume_oi_and_quotes_separately(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "venc 18 dez Mensal fechamento (16dez).csv"
+            path.write_text(
+                "Ativo;Volume;C. Abertos;Bid;Ask;Strike;Bid;Ask;C. Abertos;Volume;Ativo\n"
+                "BOVAL160;10,00;100;0,50;0,70;160,00;1,10;1,20;200;20,00;BOVAX160\n",
+                encoding="latin-1",
+            )
+            result = ingest_session(
+                dt.date(2026, 12, 16), [path.name], data_dir=folder
+            )
+            self.assertEqual(len(result["expiries"]), 1)
+            entry = result["expiries"][0]
+            self.assertEqual(entry["layout"], "volume")
+            self.assertFalse(entry["has_greeks"])
+            self.assertTrue(result["diagnostics"]["missing_greeks_expiries"])
+            self.assertEqual(result["diagnostics"]["layout_counts"]["11"], 1)
+            record = entry["records"][0]
+            self.assertEqual(record["strike"], 160.0)
+            self.assertEqual(record["call_volume"], 10.0)
+            self.assertEqual(record["put_volume"], 20.0)
+            self.assertEqual(record["call_oi"], 100.0)
+            self.assertEqual(record["put_oi"], 200.0)
+            self.assertEqual((record["call_bid"], record["call_ask"]), (0.5, 0.7))
+            self.assertEqual((record["put_bid"], record["put_ask"]), (1.1, 1.2))
+            self.assertIsNone(record["call_gamma"])
+            self.assertIsNone(record["call_iv"])
+
+    def test_empty_file_invalid_ticker_zero_and_unknown_oi(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "venc 18 dez Mensal fechamento (16dez).csv"
+            path.write_text("", encoding="latin-1")
+            empty = ingest_session(dt.date(2026, 12, 16), [path.name], data_dir=folder)
+            self.assertEqual(empty["expiries"], [])
+            self.assertIn(path.name, empty["diagnostics"]["empty_files"])
+
+            header = ";".join(["h"] * 23)
+            def row23(call_ticker, put_ticker, call_oi, put_oi, strike="160"):
+                row = ["0"] * 23
+                row[0], row[22] = call_ticker, put_ticker
+                row[2], row[20], row[11] = call_oi, put_oi, strike
+                row[3], row[19] = "0,5", "-0,5"
+                row[4], row[18] = "0,02", "0,02"
+                row[5], row[17] = "-0,1", "-0,1"
+                row[6], row[16] = "0,2", "0,2"
+                row[7], row[15] = "20", "20"
+                row[8], row[14] = "1", "1"
+                row[9], row[12] = "1", "1"
+                row[10], row[13] = "1,1", "1,1"
+                return ";".join(row)
+            path.write_text(
+                header + "\n"
+                + row23("BADTICKER", "BOVAX160", "100", "100", "160") + "\n"
+                + row23("BOVAL160", "BOVAX160", "0", "") + "\n"
+                + row23("BOVAL160", "BOVAX160", "0", "") + "\n",
+                encoding="latin-1",
+            )
+            result = ingest_session(
+                dt.date(2026, 12, 16), [path.name], data_dir=folder
+            )
+            self.assertEqual(result["diagnostics"]["rows_rejected"], 1)
+            # Repetição idêntica conta uma vez.
+            self.assertEqual(result["diagnostics"]["duplicates_removed"], 1)
+            self.assertEqual(result["diagnostics"]["duplicate_conflicts"], 0)
+            self.assertEqual(len(result["expiries"]), 1)
+            records = result["expiries"][0]["records"]
+            self.assertEqual(len(records), 1)
+            record = records[0]
+            # OI zero observado permanece zero; OI ausente permanece None e
+            # não vira volume nem posição de ontem.
+            self.assertEqual(record["call_oi"], 0.0)
+            self.assertIsNone(record["put_oi"])
+            self.assertFalse(record["conflict"])
+
+    def test_conflict_is_flagged_unavailable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "venc 18 dez Mensal fechamento (16dez).csv"
+            header = ";".join(["h"] * 23)
+            def row(call_oi):
+                row = ["0"] * 23
+                row[0], row[22] = "BOVAL160", "BOVAX160"
+                row[2], row[20], row[11] = call_oi, "200", "160"
+                return ";".join(row)
+            path.write_text(header + "\n" + row("100") + "\n" + row("150") + "\n",
+                            encoding="latin-1")
+            result = ingest_session(dt.date(2026, 12, 16), [path.name], data_dir=folder)
+            record = result["expiries"][0]["records"][0]
+            self.assertTrue(record["conflict"])
+            self.assertIn("call_oi", record["conflict_fields"])
+            self.assertIsNone(record["call_oi"])
+            self.assertEqual(record["put_oi"], 200.0)
+            self.assertEqual(result["diagnostics"]["duplicate_conflicts"], 1)
+
+    def test_missing_active_expiry_versus_d_minus_one_is_reported(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for label, tag in (
+                ("18 dez Mensal", "16dez"),
+                ("8 jan W1", "16dez"),
+                ("18 dez Mensal", "17dez"),
+            ):
+                path = Path(folder) / f"venc {label} fechamento ({tag}).csv"
+                path.write_text("header\n", encoding="latin-1")
+            inventory = expiration_inventory(
+                folder, "17dez", dt.date(2026, 12, 17)
+            )
+            by_label = {item["label"]: item for item in inventory}
+            self.assertIn("18 dez Mensal", by_label)
+            self.assertIsNotNone(by_label["18 dez Mensal"]["close"])
+            self.assertIn("8 jan W1", by_label)
+            self.assertIsNone(by_label["8 jan W1"]["close"])
+            self.assertEqual(by_label["8 jan W1"]["exp_date"], "2027-01-08")
 
 
 if __name__ == "__main__":

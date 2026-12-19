@@ -32,12 +32,21 @@ _ROOT = os.path.join(_BASEDIR, '..')
 sys.path.insert(0, _BASEDIR)
 
 from bova11_shared import (  # noqa: E402
+    bs_charm_delta,
+    bs_theta_per_day,
+    bs_vanna,
+    bs_vega,
     calc_gex_components,
     calc_dex_components,
     calc_vex_components,
     calc_tex_components,
     expiry_label_to_iso_nearest,
     tag_to_iso_nearest,
+)
+from bova11_exposures import (  # noqa: E402
+    DEFAULT_RISK_FREE_RATE,
+    EXPOSURE_VERSION as EXPOSURE_UNITS_VERSION,
+    LEGACY_EXPOSURE_VERSION,
 )
 from bova11_expiry_family import finite_number  # noqa: E402
 from bova11_ingest import (  # noqa: E402
@@ -175,7 +184,15 @@ def expiry_date(label, session):
 
 
 def reliable_iv_value(record, side):
-    """IV apenas quando a perna tem liquidez/qualidade; None caso contrário."""
+    """IV observada com liquidez/qualidade; imputada/estimada nunca entra."""
+    if record.get(f'{side}_iv_imputed') or record.get(f'{side}_iv_observed') is False:
+        return None
+    origin = str(record.get(f'{side}_iv_origin') or '').lower()
+    if origin in ('imputed', 'interpolated', 'estimated', 'previous_surface'):
+        return None
+    source = str(record.get(f'{side}_iv_source') or '').upper()
+    if source in ('IMPUTED', 'INTERPOLATED', 'PREVIOUS_SURFACE', 'ESTIMATED'):
+        return None
     flag_key = f'{side}_iv_reliable'
     if flag_key in record:
         if not record.get(flag_key):
@@ -419,6 +436,90 @@ def _spread_median(records):
     return float(_median(values)) if values else None
 
 
+CANONICAL_EXPOSURE_METRICS = (
+    'gex_brl_per_pct', 'dex_shares', 'dex_brl', 'vanna_per_pp',
+    'vega_brl_per_pp', 'tex_brl_per_day', 'cex_shares_per_day',
+)
+
+
+def _canonical_contrib(record, side, metric, spot, t_years, rate=0.0, q=0.0):
+    oi = _known_nonneg(record.get(f'{side}_oi'))
+    if oi is None:
+        return None
+    if oi == 0:
+        return 0.0
+    strike = _finite(record.get('strike'))
+    iv = reliable_iv_value(record, side)
+    sigma = iv / 100.0 if iv is not None and iv > 0 else None
+    if metric == 'gex_brl_per_pct':
+        gamma = _finite(record.get(f'{side}_gamma'))
+        return oi * gamma * spot * spot * 0.01 if gamma is not None and gamma >= 0 else None
+    if metric == 'dex_shares':
+        delta = _finite(record.get(f'{side}_delta'))
+        return oi * delta if delta is not None else None
+    if metric == 'dex_brl':
+        delta = _finite(record.get(f'{side}_delta'))
+        return oi * delta * spot if delta is not None else None
+    if not strike or strike <= 0 or sigma is None or not t_years or t_years <= 0:
+        return None
+    if metric == 'tex_brl_per_day':
+        theta = bs_theta_per_day(spot, strike, sigma, t_years, side, rate, q)
+        return oi * theta if theta is not None else None
+    if metric == 'vanna_per_pp':
+        value = bs_vanna(spot, strike, sigma, t_years, rate, q)
+        return oi * value * 0.01 if value is not None else None
+    if metric == 'vega_brl_per_pp':
+        value = bs_vega(spot, strike, sigma, t_years, rate, q)
+        return oi * value * 0.01 if value is not None else None
+    if metric == 'cex_shares_per_day':
+        value = bs_charm_delta(spot, strike, sigma, t_years, rate, q, option_type=side)
+        return oi * value / 365.0 if value is not None else None
+    return None
+
+
+def canonical_exposure_metrics(records, spot, t_years, rate=0.0, q=0.0):
+    """Carteira call +1 / put −1. O legado (gex/dex/vex/tex) permanece."""
+    result = {}
+    for metric in CANONICAL_EXPOSURE_METRICS:
+        observed_oi = 0.0
+        covered_oi = 0.0
+        partial = 0.0
+        has_valid = False
+        complete = True
+        oi_known_all = True
+        for record in records:
+            for side in ('call', 'put'):
+                oi = _known_nonneg(record.get(f'{side}_oi'))
+                if oi is None:
+                    oi_known_all = False
+                    complete = False
+                    continue
+                observed_oi += oi
+                value = _canonical_contrib(record, side, metric, spot, t_years, rate, q)
+                if value is None:
+                    complete = False
+                else:
+                    covered_oi += oi
+                    partial += value if side == "call" else -value
+                    has_valid = True
+        if not oi_known_all:
+            coverage = None
+        elif observed_oi > 0:
+            coverage = covered_oi / observed_oi
+        else:
+            coverage = 1.0 if complete else 0.0
+        result[metric] = {
+            'net': partial if complete else None,
+            'partial': partial if has_valid else None,
+            'coverage': coverage,
+            'covered_oi': covered_oi,
+            'observed_oi': observed_oi if oi_known_all else None,
+            'complete': bool(complete and oi_known_all),
+            'oi_known_all': oi_known_all,
+        }
+    return result
+
+
 def build_session(session, fnames, spot, data_dir=None, max_rel_spread=None):
     session_date = session.date() if isinstance(session, dt.datetime) else session
     spot = float(spot)
@@ -446,11 +547,13 @@ def build_session(session, fnames, spot, data_dir=None, max_rel_spread=None):
         }
         mp = max_pain(records)
         ca, pa = atm_iv(records, spot)
+        canonical = canonical_exposure_metrics(records, spot, entry['T'], rate=DEFAULT_RISK_FREE_RATE)
         per_expiry.append({
             'label': entry['label'],
             'exp_date': entry['exp_date'],
             'exp_type': entry['exp_type'],
             'T': entry['T'],
+            'canonical_exposures': canonical,
             'mp': mp,
             'call_atm': ca,
             'put_atm': pa,
@@ -484,6 +587,45 @@ def build_session(session, fnames, spot, data_dir=None, max_rel_spread=None):
         metric: exposure_metrics(all_rows, spot, metric)
         for metric in ('gex', 'dex', 'vex', 'tex')
     }
+    canonical_metrics = {}
+    for metric in CANONICAL_EXPOSURE_METRICS:
+        net_sum = 0.0
+        partial_sum = 0.0
+        has_partial = False
+        complete = True
+        oi_known_all = True
+        observed_oi = 0.0
+        covered_oi = 0.0
+        for expiry in per_expiry:
+            value = expiry.get('canonical_exposures', {}).get(metric)
+            if not value:
+                complete = False
+                oi_known_all = False
+                continue
+            if not value.get('oi_known_all'):
+                oi_known_all = False
+                complete = False
+            if value.get('observed_oi') is not None:
+                observed_oi += value['observed_oi']
+                covered_oi += value.get('covered_oi') or 0.0
+            if value.get('net') is None:
+                complete = False
+            else:
+                net_sum += value['net']
+            if value.get('partial') is not None:
+                partial_sum += value['partial']
+                has_partial = True
+        if not oi_known_all:
+            coverage = None
+        elif observed_oi > 0:
+            coverage = covered_oi / observed_oi
+        else:
+            coverage = 1.0 if complete else 0.0
+        canonical_metrics[metric] = {
+            'net': net_sum if complete else None,
+            'partial': partial_sum if has_partial else None,
+            'coverage': coverage,
+        }
 
     legs = len(all_rows) * 2
     known_oi_legs = sum(
@@ -500,11 +642,23 @@ def build_session(session, fnames, spot, data_dir=None, max_rel_spread=None):
         f[metric] = exposures[metric]['net']
         f[f'{metric}_partial'] = exposures[metric]['partial']
         f[f'{metric}_coverage'] = exposures[metric]['coverage']
+    for metric in CANONICAL_EXPOSURE_METRICS:
+        f[metric] = canonical_metrics[metric]['net']
+        f[f'{metric}_partial'] = canonical_metrics[metric]['partial']
+        f[f'{metric}_coverage'] = canonical_metrics[metric]['coverage']
+    f['exposure_units_version'] = EXPOSURE_UNITS_VERSION
+    f['legacy_exposure_version'] = LEGACY_EXPOSURE_VERSION
+    f['legacy_exposure_columns'] = 'gex_dex_vex_tex_legacy_v1'
     f['oi_call'] = oi_totals['call']
     f['oi_put'] = oi_totals['put']
     f['oi_total'] = oi_totals['total']
     f['oi_total_partial'] = oi_totals['total_partial']
+    f['oi_known_value'] = oi_totals['total_partial']
     f['oi_coverage'] = known_oi_legs / legs if legs else None
+    f['oi_count_coverage'] = known_oi_legs / legs if legs else None
+    f['oi_known_legs'] = known_oi_legs
+    f['oi_legs'] = legs
+    f['oi_unknown_legs'] = legs - known_oi_legs
     f['oi_complete'] = bool(oi_totals['complete'])
     f['pcr_oi'] = (
         oi_totals['put'] / oi_totals['call']
@@ -817,6 +971,11 @@ def build(data_dir=None, prices_path=None, out_path=None, overwrite=False,
     )
     manifest = {
         'schema_version': FEATURE_VERSION,
+        'exposure_units_version': EXPOSURE_UNITS_VERSION,
+        'legacy_exposure_version': LEGACY_EXPOSURE_VERSION,
+        'legacy_columns': ['gex', 'dex', 'vex', 'tex'],
+        'canonical_columns': list(CANONICAL_EXPOSURE_METRICS),
+        'vex_legacy_note': 'coluna histórica: VEX legado usa vega do CSV no feature_build; não é vanna',
         'generated_at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
         'output': os.path.basename(target),
         'rows': len(rows),

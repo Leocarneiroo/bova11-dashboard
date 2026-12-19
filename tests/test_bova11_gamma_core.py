@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), 'scr
 import bova11_shared as shared
 import bova11_tex_dex_vex as profiles
 import bova11_auto as dashboard
+import bova11_exposure_scenarios as scenarios
 
 
 class GammaCoreTests(unittest.TestCase):
@@ -151,6 +152,63 @@ class GammaCoreTests(unittest.TestCase):
         self.assertIn('"gex_net": null',html)
         self.assertIn('N/A',html)
         self.assertIn('iv_coverage',html)
+
+    def test_gamma_flip_stability_uses_aggregate_curve_only_and_nearest_root(self):
+        profile = [{'spot': s, 'gex_net': v} for s, v in
+                   [(90, -1), (100, 1), (120, -1)]]
+        result = scenarios.flip_stability(profile, 100, gross=10)
+        self.assertEqual(result['flips'], [95.0, 110.0])
+        self.assertEqual(result['flip'], 95.0)
+        # Tangência sem troca de sinal e curva sem raiz não fabricam flip.
+        self.assertEqual(scenarios.flip_stability(
+            [{'spot': 90, 'gex_net': -1}, {'spot': 100, 'gex_net': 0},
+             {'spot': 110, 'gex_net': -1}], 100, gross=10)['flips'], [])
+        self.assertEqual(scenarios.flip_stability(
+            [{'spot': 90, 'gex_net': 1}, {'spot': 110, 'gex_net': 2}], 100, gross=10)['status'],
+            'sem_raiz')
+        # Lacuna não é atravessada.
+        self.assertEqual(scenarios.flip_stability(
+            [{'spot': 90, 'gex_net': -1}, {'spot': 100, 'gex_net': None},
+             {'spot': 110, 'gex_net': 1}], 100, gross=10)['flips'], [])
+        # Fora da faixa é distinto de dados insuficientes.
+        self.assertEqual(scenarios.flip_stability([], 100, gross=10)['status'], 'dados_insuficientes')
+        self.assertEqual(scenarios.flip_stability(
+            [{'spot': 90, 'gex_net': -1}, {'spot': 110, 'gex_net': 1}], 150,
+            gross=10)['status'], 'fora_da_faixa')
+
+    def test_gamma_flip_elasticity_suppression_and_d_minus_1_pairing(self):
+        profile = [{'spot': 90, 'gex_net': -10}, {'spot': 110, 'gex_net': 10}]
+        suppressed = scenarios.flip_stability(profile, 110, gross=1000)
+        self.assertTrue(suppressed['elasticity_suppressed'])
+        self.assertIsNone(suppressed['elasticity'])
+        allowed = scenarios.flip_stability(profile, 110, gross=100)
+        self.assertAlmostEqual(allowed['elasticity'], 11.0)
+        prev_profile = [{'spot': 90, 'gex_net': -1}, {'spot': 100, 'gex_net': 1}]
+        curr_profile = [{'spot': 90, 'gex_net': -1}, {'spot': 100, 'gex_net': 1}]
+        paired = scenarios.flip_stability(curr_profile, 100, gross=10,
+                                          prev_profile=prev_profile, prev_spot=100)
+        pair = paired['pairing']['pairs'][0]
+        self.assertEqual(pair['status'], 'paired')
+        self.assertAlmostEqual(pair['shift_brl'], 0.0)
+
+    def test_profile_exposes_gross_gex_and_refined_model_stability(self):
+        rows = [
+            {'strike': 90.0, 'c_oi': 10000, 'p_oi': 0, 'c_iv': 22, 'p_iv': None},
+            {'strike': 110.0, 'c_oi': 0, 'p_oi': 10000, 'c_iv': None, 'p_iv': 22},
+        ]
+        profile = profiles.build_unified_spot_profile(
+            rows, '18 dez Mensal', '16dez', [95.0, 100.0, 105.0],
+            spot_ref=100.0, rate=0.10, session_iso='2026-12-16',
+        )
+        self.assertTrue(all('gex_gross' in row for row in profile))
+        stability = scenarios.model_flip_stability(
+            {'18 dez Mensal': rows}, '16dez', 100.0,
+            session_iso='2026-12-16', rate=0.10,
+        )
+        self.assertEqual(stability['status'], 'ok')
+        self.assertIsNotNone(stability['flip'])
+        self.assertTrue(stability['flips'])
+        self.assertIn('roots_detail', stability)
 
 
 if __name__ == '__main__':

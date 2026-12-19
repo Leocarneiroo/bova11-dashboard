@@ -215,6 +215,18 @@ class GammaViewsTests(unittest.TestCase):
         return buffer.getvalue()
 
 
+    def test_missing_expiry_blocks_aggregate_but_keeps_valid_single_chain(self):
+        with tempfile.TemporaryDirectory() as folder:
+            write_csv(folder, iv="20,0")
+            previous = write_csv(folder, tag="7out")
+            os.rename(previous, os.path.join(folder, "venc 23 out W4 fechamento (7out).csv"))
+            html = self.run_view_in_memory(market, folder, ["--spot", "190"])
+        result = json.loads(html.split("const DATA = ", 1)[1].split(";\n", 1)[0])
+        self.assertIsNone(result["curves"]["AGREGADO"]["gamma_atual"])
+        self.assertIsNone(result["curves"]["AGREGADO"]["modeled"]["flip"])
+        self.assertIsNone(result["expiry_scenarios"])
+        self.assertIsNotNone(result["curves"]["16 out Mensal"]["gamma_atual"])
+
     def test_market_static_aggregate_excludes_expired_chain(self):
         with tempfile.TemporaryDirectory() as folder:
             active = self.add_expired_chain(folder)

@@ -19,7 +19,7 @@ import sys
 from datetime import date
 from html import escape
 
-from bova11_expiry_family import matches_expiry_label
+from bova11_expiry_family import matches_expiry_label, week_from_label
 from bova11_shared import (
     MESES_NUM,
     normalize_tag,
@@ -30,6 +30,14 @@ from bova11_shared import (
 )
 
 from bova11_xlsx import load_options_snapshot
+from bova11_position_changes import (
+    build_oi_surprises,
+    history_oi_changes,
+    infer_forward,
+    liquidity_summary,
+    load_wall_history,
+    rollover_candidates,
+)
 
 
 SPACE_RE = re.compile(r"^venc\s+(.+?)\s+fechamento\s+\(([^)]+)\)\.csv$", re.I)
@@ -368,8 +376,168 @@ CORE_KEYS = {
 STICKY_KEYS = {"ticker", "strike"}
 
 
-def render_html(rows, dates, output_path):
+def _fmt_num(value, digits=2):
+    number = _finite(value)
+    if number is None:
+        return "N/D"
+    return f"{number:,.{digits}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _fmt_pct(value, digits=1):
+    number = _finite(value)
+    if number is None:
+        return "N/D"
+    return f"{number * 100:.{digits}f}%".replace(".", ",")
+
+
+def _fmt_spread(value):
+    number = _finite(value)
+    if number is None:
+        return "N/D"
+    return f"{_fmt_num(number, 2)}%"
+
+
+def load_chain_history(data_dir, current, prior, ref_date, previous_date=None, spot=None):
+    """Carrega histórico anterior por vencimento para surpresa e persistência."""
+    expiries = {}
+    for rec in list(current or []) + list(prior or []):
+        expiry_date = rec.get("expiry_date")
+        label = rec.get("expiry") or rec.get("expiry_label") or ""
+        if expiry_date and label and expiry_date not in expiries:
+            expiries[expiry_date] = label
+    sessions = {}
+    cutoff = previous_date or ref_date
+    for expiry_date, label in sorted(expiries.items()):
+        week = week_from_label(label)
+        exp_type = f"Semanal {week}" if week else "Mensal"
+        history = load_wall_history(
+            data_dir, label, cutoff, spot=spot, exp_date=expiry_date,
+            exp_type=exp_type, max_sessions=20,
+        )
+        for snap in history:
+            sessions.setdefault(snap["date"], []).extend(snap["records"])
+        if previous_date:
+            prev_rows = [r for r in (prior or []) if r.get("expiry_date") == expiry_date]
+            if prev_rows:
+                sessions.setdefault(previous_date, []).extend(prev_rows)
+    return [{"date": d, "records": rows} for d, rows in sorted(sessions.items())]
+
+
+def build_position_analysis(current, prior, ref_date, previous_date=None, spot=None,
+                            history_sessions=None, rows=None):
+    """Calcula rolagem possível, liquidez e surpresa para a página Chain OI."""
+    forward = infer_forward(current or prior, spot=spot, session_date=ref_date)
+    rollover = rollover_candidates(prior, current, forward=forward, session_date=ref_date)
+    liquidity = liquidity_summary(
+        current, prior, session_date=ref_date, previous_session_date=previous_date,
+    )
+    surprises = []
+    if history_sessions:
+        source_rows = rows if rows is not None else current
+        current_changes = [
+            {
+                "ticker": rec.get("ticker"), "side": str(rec.get("side") or "").lower(),
+                "expiry_date": rec.get("expiry_date"), "strike": rec.get("strike"),
+                "oi_change": rec.get("oi_change"),
+            }
+            for rec in (source_rows or []) if rec.get("oi_change") is not None
+        ]
+        history_changes = history_oi_changes(history_sessions)
+        prior_changes = {d: rows for d, rows in history_changes.items() if d < ref_date}
+        surprises = build_oi_surprises(
+            current_changes, prior_changes, forward=forward, session_date=ref_date,
+        )
+    available = [item for item in surprises if item.get("status") == "ok"]
+    surprise_summary = {
+        "available": len(available),
+        "total": len([item for item in surprises]) or len(current or []),
+        "status": "ok" if available else "N/D",
+        "reason": None if available else "Janela curta de sessões comparáveis (histórico de 20 sessões não carregado).",
+        "top": sorted(available, key=lambda item: abs(item.get("score") or 0.0), reverse=True)[:5],
+    }
+    return {
+        "forward": forward,
+        "rollover": rollover,
+        "liquidity": liquidity,
+        "surprise": surprise_summary,
+    }
+
+
+def render_position_panel(analysis):
+    if not analysis:
+        return ""
+    rollover = analysis.get("rollover") or {}
+    summary = rollover.get("summary") or {}
+    candidates = rollover.get("candidates") or []
+    liquidity = analysis.get("liquidity") or {}
+    liq_summary = liquidity.get("summary") or {}
+    change = liquidity.get("change_vs_previous") or {}
+    surprise = analysis.get("surprise") or {}
+
+    if candidates:
+        rows_html = "".join(
+            '<tr>'
+            f'<td>{escape(str(c.get("side")))}</td>'
+            f'<td>{escape(str(c.get("source_ticker") or ""))}</td>'
+            f'<td>{escape(str(c.get("source_expiry") or ""))} · K{_fmt_num(c.get("source_strike"), 2)}</td>'
+            f'<td>{escape(str(c.get("destination_ticker") or ""))}</td>'
+            f'<td>{escape(str(c.get("destination_expiry") or ""))} · K{_fmt_num(c.get("destination_strike"), 2)}</td>'
+            f'<td>{_fmt_num(c.get("quantity"), 0)}</td>'
+            f'<td>{_fmt_pct(c.get("reduction_fraction"))}</td>'
+            f'<td>{_fmt_num(c.get("strike_shift"), 2)}</td>'
+            f'<td>{_fmt_num(c.get("exposure_transferred"), 2)}</td>'
+            '</tr>'
+            for c in candidates[:12]
+        )
+        rollover_html = (
+            '<div class="table-wrap" style="max-height:260px"><table>'
+            '<thead><tr><th>Lado</th><th>Origem</th><th>Venc. origem</th>'
+            '<th>Destino</th><th>Venc. destino</th><th>Qtd. compatível</th>'
+            '<th>Fração da redução</th><th>Deslocamento K</th><th>Exposição transferida (R$)</th></tr></thead>'
+            f'<tbody>{rows_html}</tbody></table></div>'
+        )
+    else:
+        rollover_html = '<p class="summary">Nenhum candidato de rolagem compatível na sessão.</p>'
+
+    by_expiry_html = ""
+    for expiry, item in sorted((liquidity.get("by_expiry") or {}).items()):
+        by_expiry_html += (
+            f'<tr><td>{escape(str(expiry or "N/D"))}</td><td>{_fmt_spread(item.get("spread_pct_median"))}</td>'
+            f'<td>{_fmt_spread(item.get("spread_pct_oi_weighted"))}</td>'
+            f'<td>{_fmt_pct(item.get("quoted_oi_fraction"))}</td>'
+            f'<td>{item.get("unilateral_count", 0)}</td><td>{item.get("crossed_count", 0)}</td></tr>'
+        )
+    change_txt = (
+        f"Δ spread mediano {_fmt_num(change.get('spread_pct_median_change_pp'), 2)} p.p. · "
+        f"Δ fração OI cotado {_fmt_num(change.get('quoted_oi_fraction_change_pp'), 2)} p.p. · "
+        f"Δ unilaterais {change.get('unilateral_count_change', 'N/D')}"
+        if change else "Mudança diária indisponível (sem D-1 completo)."
+    )
+    if surprise.get("status") == "ok" and surprise.get("top"):
+        surprise_txt = (
+            f"{surprise.get('available', 0)}/{surprise.get('total', 0)} com surpresa disponível · "
+            + "; ".join(
+                f"{item.get('ticker')} ΔOI {_fmt_num(item.get('delta_oi'), 0)} · score {_fmt_num(item.get('score'), 2)}"
+                for item in (surprise.get("top") or [])
+            )
+        )
+    else:
+        surprise_txt = f"N/D — {surprise.get('reason') or 'janela curta de sessões comparáveis'}"
+    return f'''<section class="rollover-panel" aria-label="Rolagem possível, liquidez e surpresa de OI">
+<div class="panel-title">Rolagem possível (hipótese) — sem atribuição de identidade</div>
+<p class="summary">{escape(str(rollover.get("hypothesis") or ""))} Forward: {_fmt_num(analysis.get("forward"), 2)} · candidatos: {summary.get("candidate_count", 0)} · quantidade alocada: {_fmt_num(summary.get("allocated_contracts"), 0)} ({_fmt_pct(summary.get("allocated_fraction_of_reduction"))} da redução)</p>
+{rollover_html}
+<div class="panel-title" style="margin-top:14px">Liquidez e spread relativo ao ponto médio</div>
+<p class="summary">Spread mediano: {_fmt_spread(liq_summary.get("spread_pct_median"))} · ponderado por OI: {_fmt_spread(liq_summary.get("spread_pct_oi_weighted"))} · fração do OI cotado (bilateral): {_fmt_pct(liq_summary.get("quoted_oi_fraction"))} · unilaterais: {liq_summary.get("unilateral_count", 0)} · cruzadas: {liq_summary.get("crossed_count", 0)}. {escape(change_txt)}</p>
+<div class="table-wrap" style="max-height:220px"><table><thead><tr><th>Vencimento</th><th>Spread mediano</th><th>Spread ponderado OI</th><th>OI cotado bilateral</th><th>Unilaterais</th><th>Cruzadas</th></tr></thead><tbody>{by_expiry_html}</tbody></table></div>
+<p class="summary">Cotação unilateral não é spread zero. <b>Surpresa de ΔOI:</b> {escape(surprise_txt)}</p>
+</section>
+'''
+
+
+def render_html(rows, dates, output_path, analysis=None):
     data = json.dumps(rows, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    position_panel = render_position_panel(analysis)
     header_cells = []
     for key, title in COLUMNS:
         classes = []
@@ -413,8 +581,13 @@ th.sticky{{z-index:4}}
 .col-strike{{left:118px;min-width:78px;max-width:78px;box-shadow:1px 0 0 var(--line)}}
 .detail{{display:none}} .show-detail .detail{{display:table-cell}}
 .pos{{color:var(--pos)}} .neg{{color:var(--neg)}}
+.rollover-panel{{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:0 0 16px;min-width:0}}
+.panel-title{{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px}}
+.rollover-panel .summary{{margin:6px 0}}
+.rollover-panel th,.rollover-panel td{{font-size:12px;padding:6px 8px}}
 @media(max-width:700px){{body{{padding:12px}}h1{{font-size:19px}}.controls>*{{flex:1 1 100%}}input,select,button{{width:100%}}.table-wrap{{max-height:70dvh}}}}
 </style></head><body><header><div><h1>Chain OI Changes</h1><div class="dates">{title_dates}</div></div><button id="theme-toggle" type="button" aria-label="Alternar tema claro e escuro">◐ Tema</button></header>
+{position_panel}
 <div class="controls">
 <label for="expiry" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Vencimento</label>
 <select id="expiry" aria-label="Filtrar por vencimento"><option value="">Todos vencimentos</option></select>
@@ -459,6 +632,7 @@ def main():
     parser.add_argument("--ref-date", required=True)
     parser.add_argument("--ref-tag", required=True)
     parser.add_argument("--previous-tag", default="")
+    parser.add_argument("--spot", type=float, default=None, help="Spot/forward opcional para prioridade de rolagem")
     args = parser.parse_args()
     current_files = discover_expirations(args.data_dir, args.ref_tag)
     if not current_files:
@@ -477,7 +651,16 @@ def main():
     if args.ref_tag.lower() == normalize_tag(args.ref_tag):
         append_xlsx_contracts(current, load_options_snapshot(args.data_dir, args.ref_date), args.ref_date)
     rows = compare_contracts(current, prior, args.ref_date)
-    render_html(rows, {"current": args.ref_date, "previous": previous_date}, args.output)
+    forward = infer_forward(current or prior, spot=args.spot, session_date=args.ref_date)
+    history_sessions = load_chain_history(
+        args.data_dir, current, prior, args.ref_date,
+        previous_date=previous_date, spot=forward,
+    )
+    analysis = build_position_analysis(
+        current, prior, args.ref_date, previous_date=previous_date, spot=args.spot,
+        history_sessions=history_sessions, rows=rows,
+    )
+    render_html(rows, {"current": args.ref_date, "previous": previous_date}, args.output, analysis=analysis)
     print(f"Chain OI Changes: {len(rows)} contratos → {args.output}")
     return 0
 

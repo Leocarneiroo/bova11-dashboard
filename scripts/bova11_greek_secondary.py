@@ -26,6 +26,12 @@ _ROOT = os.path.join(_BASEDIR, '..')
 sys.path.insert(0, _BASEDIR)
 
 from bova11_shared import (  # noqa: E402
+    bs_charm_delta,
+    bs_delta,
+    bs_gamma,
+    bs_theta_per_day,
+    bs_vanna,
+    bs_vega,
     expiry_label_to_iso_nearest,
     parse_b3_close_csv,
     tag_to_iso_nearest,
@@ -127,39 +133,58 @@ def expiry_display(label, session):
     return f"{label} ({date_value.strftime('%d/%m/%Y')})"
 
 
-def bs_secondary(S, K, sigma, t):
-    """Gregas secundárias por contrato (BS europeu, r = q = 0).
+def bs_secondary(S, K, sigma, t, option_type=None, r=0.0, q=0.0):
+    """Gregas secundárias por contrato via Black-Scholes/Merton.
 
     ``sigma`` é decimal (ex.: 0,20 para 20%). Vanna está em delta por 1,00 de
     volatilidade (100 p.p.) e vega em R$ por 1,00 de volatilidade (100 p.p.);
-    para 1 p.p., multiplicar ambos por 0,01.
+    para 1 p.p., multiplicar ambos por 0,01. Valores válidos iguais a zero são
+    preservados (não viram ausência).
     """
-    if sigma <= 0 or t <= 0 or S <= 0 or K <= 0:
+    sigma_f = float(sigma) if sigma is not None else None
+    if sigma_f is None or sigma_f <= 0 or t <= 0 or S <= 0 or K <= 0:
         return None
-    st = sigma * math.sqrt(t)
-    d1 = (math.log(S / K) + 0.5 * sigma * sigma * t) / st
+    st = sigma_f * math.sqrt(t)
+    d1 = (math.log(S / K) + ((r - q) + 0.5 * sigma_f * sigma_f) * t) / st
     d2 = d1 - st
     pdf = math.exp(-0.5 * d1 * d1) / math.sqrt(2 * math.pi)
-    gamma = pdf / (S * st)
-    vega = S * pdf * math.sqrt(t)
+    eq = math.exp(-q * t)
+    gamma = bs_gamma(S, K, sigma_f, t, r, q)
+    vega = bs_vega(S, K, sigma_f, t, r, q)
+    vanna = bs_vanna(S, K, sigma_f, t, r, q)
+    charm = bs_charm_delta(S, K, sigma_f, t, r, q, option_type=option_type)
 
     # color = dGamma/dT, aproximado por 1 dia
     h = 1 / 365.0
     t2 = t + h
-    st2 = sigma * math.sqrt(t2)
-    d12 = (math.log(S / K) + 0.5 * sigma * sigma * t2) / st2
+    st2 = sigma_f * math.sqrt(t2)
+    d12 = (math.log(S / K) + ((r - q) + 0.5 * sigma_f * sigma_f) * t2) / st2
     pdf2 = math.exp(-0.5 * d12 * d12) / math.sqrt(2 * math.pi)
-    color_per_day = pdf2 / (S * st2) - gamma
+    color_per_day = math.exp(-q * t2) * pdf2 / (S * st2) - gamma
 
+    delta = bs_delta(S, K, sigma_f, t, option_type or 'call', r, q)
+    theta = bs_theta_per_day(S, K, sigma_f, t, option_type or 'call', r, q)
     return {
         # charm na convenção do projeto (bova11_shared.bs_charm_delta): delta
-        # decaindo com o passar do tempo, r = q = 0
-        'charm': pdf * d2 / (2.0 * t),
-        'vanna': -pdf * d2 / sigma,
+        # decaindo com o passar do tempo; CEX diário = charm / 365
+        'delta': delta,
+        'gamma': gamma,
+        'theta': theta,
+        'charm': charm,
+        'charm_daily': charm / 365.0 if charm is not None else None,
+        'vanna': vanna,
         'vega': vega,
-        'vomma': vega * d1 * d2 / sigma,
-        'speed': -gamma / S * (d1 / st + 1),
+        'vomma': vega * d1 * d2 / sigma_f if vega is not None else None,
+        'speed': -gamma / S * (d1 / st + 1) if gamma is not None else None,
         'color': color_per_day,
+        'units': {
+            'delta': 'cotas por 1 opção',
+            'gamma': 'delta por R$ 1 do ativo',
+            'theta': 'R$ por opção por dia corrido',
+            'vega': 'R$ por 1,00 de IV (multiplicar 0,01 por p.p.)',
+            'vanna': 'delta por 1,00 de IV (multiplicar 0,01 por p.p.)',
+            'charm': 'delta por ano (CEX diário = charm/365)',
+        },
     }
 
 
@@ -186,24 +211,30 @@ def analyse(rows, spot):
     total = defaultdict(float)
     n_legs = n_noiv = n_noiv_all = 0
 
+    n_nooi = 0
     for r in rows:
         for side in ('call', 'put'):
             n_legs += 1
-            oi = r.get(side + '_oi') or 0.0
+            oi = r.get(side + '_oi')
             iv = r.get(side + '_iv')
+            if oi is None:
+                n_nooi += 1
+                continue
             oi_all += oi
             if iv is None:
                 n_noiv_all += 1
             if oi == 0:
                 continue
-            if iv is None:
+            if iv is None or iv <= 0:
                 n_noiv += 1
                 continue
             oi_iv += oi
-            g = bs_secondary(spot, r['strike'], iv / 100.0, r['T'] / 365.0)
+            g = bs_secondary(spot, r['strike'], iv / 100.0, r['T'] / 365.0, option_type=side)
             if not g:
                 continue
             for k, v in g.items():
+                if k == 'units' or v is None:
+                    continue
                 by_exp[r['label']][k] += v * oi
                 by_strike[r['strike']][k] += v * oi
                 total[k] += v * oi
@@ -217,7 +248,8 @@ def analyse(rows, spot):
 
     return {'oi_all': oi_all, 'oi_iv': oi_iv, 'by_exp': by_exp, 'by_strike': by_strike,
             'total': total_day, 'n_legs': n_legs, 'n_noiv': n_noiv,
-            'n_noiv_all': n_noiv_all,
+            'n_noiv_all': n_noiv_all, 'n_nooi': n_nooi,
+            'units_version': 'greeks_v2',
             'T': {r['label']: r['T'] for r in rows}}
 
 

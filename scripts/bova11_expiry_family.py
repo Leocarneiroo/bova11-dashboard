@@ -362,12 +362,17 @@ def expiration_inventory(data_dir, tag, reference_date):
     current_iso = tag_to_iso_nearest(tag, reference_date)
     if current_iso is None:
         return []
+    reference_iso = (
+        reference_date.isoformat()
+        if hasattr(reference_date, "isoformat")
+        else str(reference_date)
+    )
     current = sessions.get(current_iso, {})
     previous = max((iso for iso in sessions if iso < current_iso), default=None)
     expected = dict(current)
     for label, entry in sessions.get(previous, {}).items():
         expiry = expiry_label_to_iso_nearest(label, reference_date)
-        if expiry and expiry > reference_date and label not in expected:
+        if expiry and expiry > reference_iso and label not in expected:
             expected[label] = {"label":label, "close":None, "volume":None}
     return [dict(entry, exp_date=expiry_label_to_iso_nearest(label, reference_date))
             for label, entry in sorted(expected.items())]

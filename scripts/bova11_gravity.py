@@ -10,6 +10,10 @@ Dependências: pandas, numpy, scipy
 from __future__ import annotations
 
 from bova11_shared import parse_br_number, parse_b3_close_csv, tag_to_iso
+from bova11_position_changes import (
+    aggregate_walls, build_oi_surprises, history_oi_changes, liquidity_summary,
+    load_wall_history, pin_risk, wall_persistence,
+)
 from bova11_expiry_family import finite_number, deduplicate_option_rows, raw_exposures_by_strike, weighted_atm_iv, week_from_label, expiration_inventory
 import glob, json, math, re, sys
 from dataclasses import dataclass, field
@@ -185,6 +189,11 @@ class FullAnalysis:
     dex_data: list = field(default_factory=list)
     mp_curve: list = field(default_factory=list)
     residuals: list = field(default_factory=list)
+    walls: dict = field(default_factory=dict)
+    pin_risk: dict = field(default_factory=dict)
+    liquidity: dict = field(default_factory=dict)
+    wall_persistence: dict = field(default_factory=dict)
+    oi_surprise: dict = field(default_factory=dict)
 
 
 def gaussian(x, amp, mu, sigma):
@@ -506,6 +515,33 @@ def analyze_all(data_dir: Path, ref: date, ref_tag: str, spot_override: Optional
         model = gamma_profile_summary(model_rows, cfg["raw_label"], ref_tag, spot)
         a.gex_flip, a.gex_flips = model["flip"], model["flips"]
         a.model_iv_coverage, a.model_regime = model["iv_coverage"], model["regime"]
+        position_rows = [dict(row, expiry_date=cfg["exp_date"]) for row in df.to_dict("records")]
+        a.walls = aggregate_walls(position_rows, spot=spot, session_date=ref.isoformat())
+        a.pin_risk = pin_risk(position_rows, spot=spot, session_date=ref.isoformat())
+        a.liquidity = liquidity_summary(position_rows, session_date=ref.isoformat())["summary"]
+        history_prev = load_wall_history(
+            data_dir, cfg.get("raw_label") or cfg["label"], ref.isoformat(), spot=spot,
+            exp_date=cfg.get("exp_date"), exp_type=cfg.get("type"), max_sessions=20,
+        )
+        current_snapshot = {"date": ref.isoformat(), "spot": spot, "records": position_rows}
+        full_history = history_prev + [current_snapshot]
+        a.wall_persistence = {
+            f"{side}_{kind}": wall_persistence(full_history, side=side, wall_type=kind)
+            for side in ("call", "put") for kind in ("oi", "exposure")
+        }
+        history_changes = history_oi_changes(full_history)
+        current_changes = history_changes.get(ref.isoformat(), [])
+        prior_changes = {d: rows for d, rows in history_changes.items() if d < ref.isoformat()}
+        surprises = build_oi_surprises(
+            current_changes, prior_changes, forward=spot, session_date=ref.isoformat(),
+        )
+        valid_surprises = [item for item in surprises if item.get("status") == "ok"]
+        a.oi_surprise = {
+            "available": len(valid_surprises),
+            "total": len(surprises),
+            "top": sorted(valid_surprises, key=lambda item: abs(item.get("score") or 0.0), reverse=True)[:3],
+            "status": "ok" if valid_surprises else "N/D",
+        }
         a.warnings.extend("Vencimento ativo ausente: " + label for label in missing)
         print(f"    MP={_fk(a.max_pain)}  μOI={_fk(a.mu_oi)}  μGEX={_fk(a.mu_gex)}  μDEX={_fk(a.mu_dex)}")
         print(f"    Convergência: {a.convergence_score:.0f}/100 pontos ({a.convergence_label})")
@@ -543,6 +579,87 @@ def _sc(label, value, sub="", color=""):
 def _center_color(name):
     m = {"MP":"#B8720A","μOI":"#2E6BBF","μGEX":"#148A63","μDEX":"#8C5CC4","Spot":"#6B6960","Flip":"#B33530"}
     return m.get(name, "#6B6960")
+
+
+def _fmt_pos(value, digits=2):
+    number = finite_number(value)
+    if number is None:
+        return "N/D"
+    return f"{number:,.{digits}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _fmt_pos_pct(value, digits=1):
+    number = finite_number(value)
+    if number is None:
+        return "N/D"
+    return f"{number * 100:.{digits}f}%".replace(".", ",")
+
+
+def _position_section_html(a):
+    from html import escape
+    walls = a.walls or {}
+    pin = a.pin_risk or {}
+    liq = a.liquidity or {}
+    if not walls and not pin and not liq:
+        return ""
+    by_side = walls.get("by_side") or {}
+    def wall_line(side, kind):
+        wall = (by_side.get(side) or {}).get(f"by_{kind}")
+        if not wall:
+            return "N/D"
+        strike = _fmt_pos(wall.get("strike"), 2)
+        if kind == "oi":
+            value = _fk(wall.get("value"))
+            return f"K{strike} · OI {value} · {_fmt_pos(wall.get('distance_pct'), 2)}% do spot"
+        value = _fmt_pos(wall.get("value"), 0)
+        return f"K{strike} · {value}/1% · {_fmt_pos(wall.get('distance_pct'), 2)}% do spot"
+    pin_fraction = pin.get("oi_fraction")
+    gamma_share = pin.get("gross_gamma_share")
+    band = "N/D"
+    if finite_number(pin.get("band_lower")) is not None and finite_number(pin.get("band_upper")) is not None:
+        band = f"R$ {_fmt_pos(pin.get('band_lower'), 2)}–{_fmt_pos(pin.get('band_upper'), 2)}"
+    pin_status = str(pin.get("status_label") or "Indicador descritivo — não é probabilidade")
+    cards = "".join([
+        _sc("Parede por OI — Calls", wall_line("call", "oi"), "Maior OI do lado; não identifica participante"),
+        _sc("Parede por exposição — Calls", wall_line("call", "exposure"), "Maior GEX bruto por strike; hipótese de inventário"),
+        _sc("Parede por OI — Puts", wall_line("put", "oi"), "Maior OI do lado; não identifica participante"),
+        _sc("Parede por exposição — Puts", wall_line("put", "exposure"), "Maior GEX bruto por strike; hipótese de inventário"),
+        _sc("Pin risk — fração do OI (±1 intervalo)", _fmt_pos_pct(pin_fraction), f"Banda {band} · descritivo"),
+        _sc("Pin risk — gamma bruto na banda", _fmt_pos_pct(gamma_share), f"Strike dominante K{_fmt_pos(pin.get('dominant_strike'), 2)} · dist. {_fmt_pos(pin.get('distance_to_dominant_strike'), 2)}"),
+        _sc("Spread mediano", ("N/D" if finite_number(liq.get('spread_pct_median')) is None else f"{_fmt_pos(liq.get('spread_pct_median'), 2)}%"), f"OI cotado bilateral {_fmt_pos_pct(liq.get('quoted_oi_fraction'))} · unilaterais {liq.get('unilateral_count', 0)}"),
+    ])
+    persist = a.wall_persistence or {}
+    def persist_line(key):
+        item = persist.get(key) or {}
+        if item.get("status") != "ok":
+            return "N/D — " + str(item.get("reason") or "histórico insuficiente")
+        speed = item.get("speed_brl_per_session")
+        speed_txt = "N/D" if finite_number(speed) is None else f"{_fmt_pos(speed, 0)}/pregão"
+        return (f"K{_fmt_pos(item.get('top_strike'), 2)} · {item.get('consecutive_sessions')} sessões · "
+                f"velocidade {speed_txt} · dist. {_fmt_pos(item.get('distance_pct'), 2)}%")
+    surprise = a.oi_surprise or {}
+    if surprise.get("status") == "ok" and surprise.get("top"):
+        top_items = surprise.get("top") or []
+        sur_txt = "; ".join(
+            f"{item.get('ticker')} ΔOI {_fmt_pos(item.get('delta_oi'), 0)} · score {_fmt_pos(item.get('score'), 2)}"
+            for item in top_items
+        )
+        sur_note = f"{surprise.get('available')}/{surprise.get('total')} contratos com surpresa disponível"
+    else:
+        sur_txt = "N/D — janela curta de sessões comparáveis (mediana/MAD das 20 anteriores)"
+        sur_note = "MAD zero ou histórico insuficiente mantém N/D"
+    cards += "".join([
+        _sc("Persistência parede OI calls", persist_line("call_oi"), "Sessões consecutivas no topo; reinicia em lacuna"),
+        _sc("Persistência parede OI puts", persist_line("put_oi"), "Sessões consecutivas no topo; reinicia em lacuna"),
+        _sc("Persistência exposição calls", persist_line("call_exposure"), "Velocidade em R$/pregão"),
+        _sc("Persistência exposição puts", persist_line("put_exposure"), "Velocidade em R$/pregão"),
+        _sc("Surpresa de ΔOI (mediana/MAD 20 sessões)", sur_txt, sur_note),
+    ])
+    return (
+        '<div class="stat-section-title">Paredes, persistência, concentração próxima ao vencimento e liquidez</div>'
+        f'<div class="stats-grid">{cards}</div>'
+        f'<p class="note">Pin risk: {escape(str(pin_status))}. Paredes e surpresa não identificam participante.</p>'
+    )
 
 
 def build_card(a: FullAnalysis, idx: int) -> str:
@@ -699,6 +816,7 @@ def build_card(a: FullAnalysis, idx: int) -> str:
       </div>
 
       {model_html}
+      {_position_section_html(a)}
 
       <div class="stat-section-title">Convergência entre centros</div>
       <div class="stats-grid">

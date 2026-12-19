@@ -28,7 +28,13 @@ from html import escape as html_escape
 from typing import Optional
 
 from bova11_expiry_family import matches_expiry_label
-from bova11_shared import parse_b3_close_csv, tag_to_iso_nearest
+from bova11_shared import (
+    build_manual_spot_map,
+    expiry_label_to_iso_nearest,
+    parse_b3_close_csv,
+    tag_to_iso_nearest,
+)
+import bova11_volatility_term as volatility_term
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # CONFIG
@@ -38,7 +44,9 @@ _BASEDIR     = os.path.dirname(os.path.abspath(__file__))
 CSV_DIR      = os.path.join(_BASEDIR, '..', 'data')
 OUTPUT_DIR   = os.path.join(_BASEDIR, '..', 'output')
 DEFAULT_HISTORY_FILE = os.path.join(_BASEDIR, '..', 'history', 'bova11_skew_history.json')
+DEFAULT_SPOT_HISTORY_FILE = os.path.join(_BASEDIR, '..', 'history', 'bova11_spot_history.json')
 HISTORY_FILE = DEFAULT_HISTORY_FILE
+SPOT_HISTORY_FILE = DEFAULT_SPOT_HISTORY_FILE
 HISTORY_V2_FILE: Optional[str] = None  # derivado de HISTORY_FILE quando None
 
 # Filtros de strike
@@ -784,6 +792,253 @@ def _normalize_history_input(history_data, method=None, range_key=None):
     return sessions
 
 
+def _quality_records_for_term(records):
+    """Converte registros do skew (IV em %) para a API decimal do termo."""
+    converted = []
+    for row in records or []:
+        if not isinstance(row, dict):
+            continue
+        normalized = dict(row)
+        for side in ('call', 'put'):
+            normalized[f'{side}_iv'] = volatility_term.to_decimal_iv(row.get(f'{side}_iv'), percent=True)
+            ok, _reason, _spread = _side_quality(
+                row, side, MAX_RELATIVE_SPREAD, MAX_QUOTE_AGE_DAYS
+            )
+            normalized[f'{side}_iv_reliable'] = bool(ok)
+        converted.append(normalized)
+    return converted
+
+
+def _expiry_t_years(label, iso_date):
+    try:
+        session = date.fromisoformat(iso_date)
+    except (TypeError, ValueError):
+        return None
+    exp_iso = expiry_label_to_iso_nearest(label, session)
+    if not exp_iso:
+        return None
+    days = (date.fromisoformat(exp_iso) - session).days
+    return days / volatility_term.DAYS_PER_YEAR if days > 0 else None
+
+
+def build_volatility_term_panel(
+    raw_sessions,
+    stats_sessions,
+    spot_history_file=None,
+    *,
+    reference_date=None,
+    panel_iso=None,
+):
+    """Monta o painel de termo/prêmio da sessão de referência para o HTML."""
+    spot_map = build_manual_spot_map(spot_history_file or SPOT_HISTORY_FILE)
+    raw_sessions = raw_sessions or {}
+    stats_sessions = stats_sessions or {}
+    ref_iso = panel_iso
+    if ref_iso is None:
+        candidates = set(raw_sessions) | set(stats_sessions)
+        if reference_date is not None:
+            candidates = {d for d in candidates if d <= reference_date.isoformat()}
+        ref_iso = max(candidates) if candidates else None
+    spot = spot_map.get(ref_iso) if ref_iso else None
+
+    raw_entries = raw_sessions.get(ref_iso) if ref_iso else None
+    if raw_entries:
+        term = volatility_term.analyze_session_chain(
+            raw_entries, session_date=ref_iso, spot=spot
+        )
+    else:
+        term = {
+            'available': False,
+            'session_date': ref_iso,
+            'spot': spot,
+            'expiries': [],
+            'forward_vols': [],
+            'expected_move': None,
+            'warnings': ['Cadeia bruta indisponível para a sessão de referência.'],
+        }
+
+    expiry_points_by_date = {}
+    all_isos = set(stats_sessions) | set(raw_sessions)
+    for iso_date in sorted(all_isos):
+        if reference_date is not None and iso_date > reference_date.isoformat():
+            continue
+        points = []
+        if iso_date == ref_iso and term.get('expiries'):
+            for row in term['expiries']:
+                if row.get('atm_iv') is not None and row.get('t_years'):
+                    points.append({'t_years': row['t_years'], 'atm_iv': row['atm_iv']})
+        if not points:
+            for entry in raw_sessions.get(iso_date, []) or []:
+                t = entry.get('t_years') or _expiry_t_years(entry.get('label'), iso_date)
+                if entry.get('atm_iv') is not None and t:
+                    points.append({'t_years': t, 'atm_iv': entry['atm_iv']})
+        if not points:
+            for label, stats in (stats_sessions.get(iso_date) or {}).items():
+                if not isinstance(stats, dict):
+                    continue
+                atm = stats.get('atm_iv_decimal')
+                if atm is None:
+                    continue
+                t = _expiry_t_years(label, iso_date)
+                if t:
+                    points.append({'t_years': t, 'atm_iv': atm})
+        if points:
+            expiry_points_by_date[iso_date] = points
+
+    term['historical'] = volatility_term.build_historical_volatility_panel(
+        expiry_points_by_date,
+        spot_map,
+        ref_date=ref_iso,
+        target_days=30,
+        windows=(20, 60),
+    )
+    return term
+
+
+def _fmt_pct_points(value, digits=2):
+    if value is None:
+        return 'N/D'
+    return f"{value:,.{digits}f}%"
+
+
+def _fmt_decimal_as_pct(value, digits=2):
+    if value is None:
+        return 'N/D'
+    return f"{value * 100.0:,.{digits}f}%"
+
+
+def _fmt_number(value, digits=2):
+    if value is None:
+        return 'N/D'
+    return f"{value:,.{digits}f}"
+
+
+def _render_term_panel_html(term_panel):
+    if not isinstance(term_panel, dict):
+        term_panel = {}
+    session = term_panel.get('session_date') or 'N/D'
+    parts = [f"""
+        <section class="chart-card" id="term-structure" aria-label="Estrutura a termo e assimetria de volatilidade" style="margin-bottom:12px;">
+            <h2 class="chart-title">🌡️ Estrutura a termo, RR25/BF25 e prêmio de volatilidade</h2>
+            <p class="meta">Sessão: {html_escape(str(session))} · IV decimal convertida para % apenas na exibição · N/D quando não há pontos que envolvam o Delta desejado.</p>"""]
+
+    expiries = term_panel.get('expiries') or []
+    if expiries:
+        parts.append("""
+            <div class="table-wrap">
+            <table>
+                <thead><tr>
+                    <th>Vencimento</th><th>Prazo (dias)</th><th>Forward</th>
+                    <th>IV ATM</th><th>RR25 (p.p.)</th><th>BF25 (p.p.)</th>
+                    <th>Movimento 1σ aprox. (R$ / %)</th>
+                </tr></thead><tbody>""")
+        for row in expiries:
+            days = (row.get('t_years') or 0.0) * 365.0
+            move = row.get('expected_move') or {}
+            if move.get('available'):
+                move_txt = f"R$ {_fmt_number(move.get('abs'))} / {_fmt_decimal_as_pct(move.get('pct'))}"
+            else:
+                move_txt = 'N/D'
+            rr = row.get('rr25_pp')
+            bf = row.get('bf25_pp')
+            parts.append(
+                "<tr>"
+                f"<td>{html_escape(str(row.get('label') or 'N/D'))}</td>"
+                f"<td>{_fmt_number(days, 1)}</td>"
+                f"<td>{_fmt_number(row.get('forward'))}</td>"
+                f"<td>{_fmt_decimal_as_pct(row.get('atm_iv'))}</td>"
+                f"<td>{_fmt_pct_points(rr)}</td>"
+                f"<td>{_fmt_pct_points(bf)}</td>"
+                f"<td>{move_txt}</td>"
+                "</tr>"
+            )
+        parts.append("</tbody></table></div>")
+    else:
+        reason = '; '.join(term_panel.get('warnings') or []) or 'sem vencimentos com dados confiáveis'
+        parts.append(f'<p class="meta">Estrutura a termo indisponível: {html_escape(str(reason))}</p>')
+
+    forward_vols = term_panel.get('forward_vols') or []
+    if forward_vols:
+        parts.append("""
+            <h3 class="chart-title" style="margin-top:12px;">Volatilidade forward por log(K/F)</h3>
+            <div class="table-wrap">
+            <table>
+                <thead><tr><th>Par</th><th>T1 → T2 (anos)</th><th>Vol forward</th><th>ATM</th><th>Observação</th></tr></thead><tbody>""")
+        for row in forward_vols:
+            note = '; '.join(row.get('warnings') or []) or str(row.get('reason') or '')
+            parts.append(
+                "<tr>"
+                f"<td>{html_escape(str(row.get('from_label')))} → {html_escape(str(row.get('to_label')))}</td>"
+                f"<td>{_fmt_number(row.get('t_near'), 4)} → {_fmt_number(row.get('t_far'), 4)}</td>"
+                f"<td>{_fmt_decimal_as_pct(row.get('forward_vol'))}</td>"
+                f"<td>{_fmt_decimal_as_pct(row.get('forward_vol_atm'))}</td>"
+                f"<td>{html_escape(note or 'ok')}</td>"
+                "</tr>"
+            )
+        parts.append("</tbody></table></div>")
+
+    move = term_panel.get('expected_move') or {}
+    if not move.get('available'):
+        for row in expiries:
+            candidate = row.get('expected_move') or {}
+            if candidate.get('available'):
+                move = candidate
+                break
+    if move.get('available'):
+        parts.append(
+            '<p class="source-note" style="margin-top:10px;">Movimento aproximado de 1 desvio-padrão: '
+            f"R$ {_fmt_number(move.get('abs'))} ({_fmt_decimal_as_pct(move.get('pct'))}) · "
+            f"{html_escape(str(move.get('formula') or ''))} · {html_escape(str(move.get('note') or 'não é intervalo garantido'))}</p>"
+        )
+
+    hist = term_panel.get('historical') or {}
+    rank = hist.get('iv_rank') or {}
+    corr = hist.get('correlation') or {}
+    vp = hist.get('variance_premium_historical') or {}
+    current = hist.get('current_iv_minus_realized') or {}
+    parts.append("""
+            <h3 class="chart-title" style="margin-top:12px;">Histórico comparável (até D)</h3>
+            <div class="stats-grid">""")
+    rank_txt = _fmt_pct_points(rank.get('value'), 1) if rank.get('available') else 'N/D'
+    rank_sub = f"{rank.get('prior_count', 0)} sessões anteriores · janela 365d"
+    if not rank.get('available') and rank.get('reason'):
+        rank_sub += f" · {rank.get('reason')}"
+    parts.append(f"""
+                <div class="stat-card"><div class="label">IV Rank 365d</div><div class="value">{rank_txt}</div><div class="sub">{html_escape(rank_sub)}</div></div>""")
+    windows = corr.get('windows') or {}
+    for window in (20, 60):
+        info = windows.get(window) or {}
+        corr_txt = _fmt_number(info.get('corr'), 3) if info.get('available') else 'N/D'
+        corr_sub = f"{info.get('count', 0)} pares completos"
+        if not info.get('available') and info.get('reason'):
+            corr_sub += f" · {info.get('reason')}"
+        parts.append(f"""
+                <div class="stat-card"><div class="label">Correlação spot × ΔIV ATM ({window})</div><div class="value">{corr_txt}</div><div class="sub">{html_escape(corr_sub)}</div></div>""")
+    vp_txt = (_fmt_pct_points(vp.get('mean_variance_premium', 0) * 100.0, 3)
+              if vp.get('available') else 'N/D')
+    vp_sub = (
+        f"{vp.get('count', 0)} amostras maduras · {vp.get('pending', 0)} pendentes"
+        if vp.get('available') else f"{vp.get('reason') or 'N/D'} · {vp.get('pending', 0)} pendentes"
+    )
+    parts.append(f"""
+                <div class="stat-card"><div class="label">Prêmio histórico de variância (maduro)</div><div class="value">{vp_txt}</div><div class="sub">{html_escape(vp_sub)}</div></div>""")
+    cur_txt = _fmt_pct_points(current.get('vol_diff_pp'), 2) if current.get('available') else 'N/D'
+    cur_sub = (
+        f"IV {_fmt_decimal_as_pct(current.get('iv'))} − vol realizada {_fmt_decimal_as_pct(current.get('realized_vol'))} (passada)"
+        if current.get('available') else str(current.get('reason') or 'N/D')
+    )
+    parts.append(f"""
+                <div class="stat-card"><div class="label">Diferencial corrente IV − vol realizada</div><div class="value">{cur_txt}</div><div class="sub">{html_escape(cur_sub)}</div></div>
+            </div>
+            <p class="source-note">O prêmio histórico só entra após a maturação (IV implícita menos volatilidade realizada subsequente no mesmo prazo); o diferencial corrente usa apenas volatilidade realizada passada e não é o prêmio realizado.</p>""")
+
+    warnings = term_panel.get('warnings') or []
+    if warnings:
+        parts.append('<p class="source-note">Avisos: ' + html_escape('; '.join(str(w) for w in warnings)) + '</p>')
+    parts.append("\n        </section>")
+    return "".join(parts)
+
+
 def generate_html(
     history_data,
     all_dates,
@@ -795,6 +1050,7 @@ def generate_html(
     collected_at=None,
     reference_date=None,
     range_key=None,
+    term_panel=None,
 ):
     """Gera HTML responsivo com gráficos, calendário recolhido e fallback textual."""
     sessions = _normalize_history_input(history_data, method=method, range_key=range_key)
@@ -1280,6 +1536,8 @@ def generate_html(
                 </div>
             </div>
         </section>
+
+        __TERM_SECTION__
 
         <section class="stats-grid" aria-label="Resumo do último pregão selecionado">
             <div class="stat-card">
@@ -1887,6 +2145,7 @@ def generate_html(
         '__QUALITY__': html_escape(quality_text),
         '__COLLECTED__': collected_text,
         '__DATA_JSON__': data_json,
+        '__TERM_SECTION__': _render_term_panel_html(term_panel),
     }
     html = template
     for key, value in replacements.items():
@@ -2006,6 +2265,8 @@ def main(argv=None):
     print("=" * 65)
 
     vencimentos_processados = set()
+    raw_sessions = {}
+    historical_spots = build_manual_spot_map(SPOT_HISTORY_FILE)
     for iso_date in ordered_isos:
         dt = date.fromisoformat(iso_date)
         print(f"\n  📅 {dt.strftime('%d/%m/%Y')}")
@@ -2016,6 +2277,26 @@ def main(argv=None):
             stats = calc_iv_stats(records, strike_min, strike_max)
             if stats is None:
                 continue
+
+            # Guarda a cadeia convertida para o painel de termo e prêmios.
+            if reference_date is None or iso_date <= reference_date.isoformat():
+                term_records = _quality_records_for_term(records)
+                t_term = _expiry_t_years(vencimento, iso_date)
+                exp_iso_term = expiry_label_to_iso_nearest(vencimento, dt)
+                if term_records and t_term:
+                    term_metrics = volatility_term.compute_expiry_metrics(
+                        term_records, forward=None, t_years=t_term,
+                        spot=historical_spots.get(iso_date),
+                    )
+                    atm_iv = term_metrics.get('atm_iv')
+                    stats['atm_iv_decimal'] = atm_iv
+                    raw_sessions.setdefault(iso_date, []).append({
+                        'label': vencimento,
+                        'expiry_date': exp_iso_term,
+                        't_years': t_term,
+                        'records': term_records,
+                        'atm_iv': atm_iv,
+                    })
 
             update_versioned_history(
                 store,
@@ -2077,6 +2358,13 @@ def main(argv=None):
     print("\n  📝 Gerando HTML interativo...")
     print(f"     📊 Gerando visualização com {len(all_history_dates)} pregões da faixa {range_key}")
 
+    term_panel = build_volatility_term_panel(
+        raw_sessions,
+        series,
+        SPOT_HISTORY_FILE,
+        reference_date=reference_date,
+    )
+
     html = generate_html(
         store,
         all_history_dates,
@@ -2087,6 +2375,7 @@ def main(argv=None):
         collected_at=latest_collected,
         reference_date=reference_date,
         range_key=range_key,
+        term_panel=term_panel,
     )
 
     output_dir = os.path.dirname(os.path.abspath(output_file))

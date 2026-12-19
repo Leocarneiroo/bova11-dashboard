@@ -18,7 +18,7 @@ import os
 import re
 import glob
 import tempfile
-from datetime import datetime
+from datetime import date as _date, datetime, timedelta
 from typing import Callable, Dict, Optional, Tuple
 
 from bova11_xlsx import load_options_snapshot
@@ -63,14 +63,50 @@ def parse_br_number(raw, none_on_blank: bool = False):
         return None if none_on_blank else 0.0
 
 
-def parse_b3_close_row(columns, schema_size=None):
-    """Normalize legacy 23-column and current 21-column B3 close rows.
+def detect_b3_schema(columns):
+    """Detecta o layout B3 (11 volume, 21 fechamento atual, 23 legado).
 
-    Missing fields remain None. In the 21-column layout, OI and last price
-    are absent from close data and must be sourced elsewhere or left unknown.
+    A largura manda, independentemente do nome do arquivo; o cabeçalho é
+    aceito como string, lista ou linha bruta. Retorna ``None`` se não for
+    possível identificar um dos três layouts suportados.
     """
-    schema_size = schema_size or len(columns)
-    if schema_size >= 23:
+    if isinstance(columns, str):
+        parts = columns.strip().replace("\r", "").split(";")
+    else:
+        parts = list(columns or [])
+    width = len(parts)
+    if width in (11, 21, 23):
+        return width
+    return None
+
+
+def b3_layout_kind(columns):
+    """Classifica o layout como ``volume`` (11), ``greeks`` (21/23) ou ``unknown``."""
+    schema = columns if columns in (11, 21, 23) else detect_b3_schema(columns)
+    if schema == 11:
+        return "volume"
+    if schema in (21, 23):
+        return "greeks"
+    return "unknown"
+
+
+def parse_b3_close_row(columns, schema_size=None):
+    """Normaliza linhas B3 de 11 (volume), 21 (atual) e 23 (legado) colunas.
+
+    Campos ausentes permanecem None. No layout de volume (11 colunas), o
+    strike fica no índice 5 e ofertas, OI e volume são lidos separadamente de
+    cada lado. No layout de 21 colunas, OI e último preço não vêm do
+    fechamento e devem ser buscados à parte ou ficar desconhecidos.
+    """
+    schema_size = schema_size or detect_b3_schema(columns) or len(columns)
+    if schema_size == 11:
+        indexes = {
+            "call_ticker": 0, "call_volume": 1, "call_oi": 2,
+            "call_bid": 3, "call_ask": 4, "strike": 5,
+            "put_bid": 6, "put_ask": 7, "put_oi": 8,
+            "put_volume": 9, "put_ticker": 10,
+        }
+    elif schema_size >= 23:
         indexes = {
             "call_ticker": 0, "call_last": 1, "call_oi": 2,
             "call_delta": 3, "call_gamma": 4, "call_theta": 5,
@@ -95,7 +131,12 @@ def parse_b3_close_row(columns, schema_size=None):
         return None
 
     row = {key: None for key in (
-        "call_last", "call_oi", "put_last", "put_oi", "call_rho", "put_rho"
+        "call_last", "call_oi", "put_last", "put_oi", "call_rho", "put_rho",
+        "call_volume", "put_volume", "call_delta", "call_gamma",
+        "call_theta", "call_vega", "call_iv", "call_trades",
+        "call_bid", "call_ask", "put_bid", "put_ask", "put_iv",
+        "put_vega", "put_theta", "put_gamma", "put_delta", "put_trades",
+        "call_ticker", "put_ticker", "strike",
     )}
     for key, index in indexes.items():
         if index >= len(columns):
@@ -110,7 +151,51 @@ def parse_b3_close_row(columns, schema_size=None):
     elif schema_size == 21:
         row["call_rho"] = parse_br_number(columns[4], none_on_blank=True) if len(columns) > 4 else None
         row["put_rho"] = parse_br_number(columns[16], none_on_blank=True) if len(columns) > 16 else None
+    elif schema_size == 11:
+        row["call_rho"] = None
+        row["put_rho"] = None
     return row
+
+
+def bs_vega(
+    spot: float,
+    strike: float,
+    sigma: float,
+    t: float,
+    r: float = 0.0,
+    q: float = 0.0,
+) -> Optional[float]:
+    """Vega europeu em R$ por 1,00 de volatilidade decimal (multiplicar 0,01 por p.p.)."""
+    if spot <= 0 or strike <= 0 or sigma <= 0 or t <= 0:
+        return None
+    d1, _ = _bs_d1_d2(spot, strike, sigma, t, r, q)
+    if d1 is None:
+        return None
+    return spot * math.exp(-q * t) * norm_pdf(d1) * math.sqrt(t)
+
+
+def bs_price(
+    spot: float,
+    strike: float,
+    sigma: float,
+    t: float,
+    option_type: str,
+    r: float = 0.0,
+    q: float = 0.0,
+) -> Optional[float]:
+    """Preço teórico europeu Black-Scholes/Merton (prêmio por cota, R$)."""
+    if spot <= 0 or strike <= 0 or sigma <= 0 or t <= 0:
+        return None
+    d1, d2 = _bs_d1_d2(spot, strike, sigma, t, r, q)
+    if d1 is None or d2 is None:
+        return None
+    eq = math.exp(-q * t)
+    er = math.exp(-r * t)
+    if str(option_type).lower() == "call":
+        return spot * eq * norm_cdf(d1) - strike * er * norm_cdf(d2)
+    if str(option_type).lower() == "put":
+        return strike * er * norm_cdf(-d2) - spot * eq * norm_cdf(-d1)
+    return None
 
 
 def merge_b3_close_open_interest(rows, volume_path: Optional[str]):
@@ -202,13 +287,16 @@ def parse_b3_close_csv(path: str, merge_volume: bool = True, *, ref_date: Option
     if not lines:
         return []
     rows = []
-    schema_size = len(lines[0].strip().split(";"))
+    header = lines[0].strip().replace("\r", "").split(";")
+    schema_size = detect_b3_schema(header) or len(header)
     for line in lines[1:]:
+        if not line.strip():
+            continue
         columns = line.strip().replace("\r", "").split(";")
         row = parse_b3_close_row(columns, schema_size=schema_size)
         if row and row.get("strike") is not None:
             rows.append(row)
-    if merge_volume:
+    if merge_volume and schema_size != 11:
         volume_path = None
         if " Volume).csv" not in path and path.endswith(".csv"):
             if re.search(r"\([^)]+\)\.csv$", path):
@@ -566,6 +654,107 @@ def find_profile_roots(profile):
         previous = (spot, value)
         zero_spots = []
     return roots
+
+
+def _easter_sunday(year: int) -> _date:
+    """Domingo de Páscoa gregoriano (algoritmo de Meeus)."""
+    a = year % 19
+    b, c = divmod(year, 100)
+    d, e = divmod(b, 4)
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    ell = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * ell) // 451
+    month = (h + ell - 7 * m + 114) // 31
+    day = ((h + ell - 7 * m + 114) % 31) + 1
+    return _date(year, month, day)
+
+
+def b3_holidays(year: int) -> set:
+    """Feriados sem negociação usados no calendário B3 (nacionais + Carnaval/Corpus)."""
+    easter = _easter_sunday(int(year))
+    return {
+        _date(int(year), 1, 1),
+        easter - timedelta(days=48),   # segunda de Carnaval
+        easter - timedelta(days=47),   # terça de Carnaval
+        easter - timedelta(days=2),    # sexta-feira da Paixão
+        _date(int(year), 4, 21),
+        _date(int(year), 5, 1),
+        easter + timedelta(days=60),   # Corpus Christi
+        _date(int(year), 9, 7),
+        _date(int(year), 10, 12),
+        _date(int(year), 11, 2),
+        _date(int(year), 11, 15),
+        _date(int(year), 11, 20),
+        _date(int(year), 12, 24),
+        _date(int(year), 12, 25),
+        _date(int(year), 12, 31),
+    }
+
+
+def _as_iso_date(value):
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, _date):
+        return value
+    return _date.fromisoformat(str(value))
+
+
+def is_b3_business_day(day, holidays=None) -> bool:
+    """Dia útil B3: segunda a sexta fora dos feriados (aceita data ou ISO)."""
+    value = _as_iso_date(day)
+    if value.weekday() >= 5:
+        return False
+    calendar = set(holidays) if holidays is not None else b3_holidays(value.year)
+    return value not in calendar
+
+
+def count_business_days(start, end, holidays=None) -> int:
+    """Dias úteis B3 em ``(start, end]``; negativo se ``end < start``."""
+    first = _as_iso_date(start)
+    last = _as_iso_date(end)
+    sign = 1 if last >= first else -1
+    lo, hi = (first, last) if sign > 0 else (last, first)
+    cache = {}
+    total = 0
+    cursor = lo + timedelta(days=1)
+    while cursor <= hi:
+        year = cursor.year
+        if year not in cache:
+            cache[year] = set(holidays) if holidays is not None else b3_holidays(year)
+        if cursor.weekday() < 5 and cursor not in cache[year]:
+            total += 1
+        cursor += timedelta(days=1)
+    return sign * total
+
+
+def resolve_time_context(session_date, expiry_date, holidays=None) -> Optional[dict]:
+    """Contexto de prazo coerente: D0, dias corridos/úteis e T em anos.
+
+    ``D0`` é o próprio vencimento (0 dias corridos); vencimento anterior à
+    sessão é expirado. T usa 365 para dias corridos (convenção do projeto)
+    e 252 para dias úteis, ambos expostos separadamente.
+    """
+    if not session_date or not expiry_date:
+        return None
+    session = _as_iso_date(session_date)
+    expiry = _as_iso_date(expiry_date)
+    calendar_days = (expiry - session).days
+    business_days = max(count_business_days(session, expiry, holidays=holidays), 0)
+    return {
+        "session_date": session.isoformat(),
+        "expiry_date": expiry.isoformat(),
+        "D0": expiry.isoformat() if calendar_days == 0 else None,
+        "calendar_days": calendar_days,
+        "business_days": business_days,
+        "expired": calendar_days < 0,
+        "T": max(calendar_days, 0) / 365.0,
+        "T_business": business_days / 252.0,
+        "day_basis_calendar": 365,
+        "day_basis_business": 252,
+    }
 
 
 def norm_pdf(x: float) -> float:

@@ -417,6 +417,7 @@ def main():
             f"--ref-date={ref_date}",
             f"--ref-tag={TAG_D}",
             f"--previous-tag={TAG_D1}",
+            f"--spot={SPOT_D}",
         ],
     }
 

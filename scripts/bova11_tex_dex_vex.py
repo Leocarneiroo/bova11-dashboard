@@ -236,8 +236,13 @@ def parse_csv(fp, *, ref_date=None):
 # TEX / DEX / VEX CALCULATION
 # ═══════════════════════════════════════
 
-def _resolve_session_and_expiry_t(venc_name, tag_d, reference_date=None):
-    """Tempo restante em dias corridos/365; contratos expirados têm T=0."""
+def _resolve_session_and_expiry_t(venc_name, tag_d, reference_date=None, time_offset_days=0):
+    """Tempo restante em dias corridos/365; contratos expirados têm T=0.
+
+    ``time_offset_days`` avança (positivo) ou recua (negativo) a sessão de
+    referência em dias corridos, permitindo cenários de passagem de tempo sem
+    alterar os CSVs.
+    """
     session_iso = tag_to_iso_nearest(tag_d, reference_date)
     expiry_iso = expiry_label_to_iso_nearest(venc_name, session_iso)
     if not session_iso or not expiry_iso:
@@ -245,13 +250,14 @@ def _resolve_session_and_expiry_t(venc_name, tag_d, reference_date=None):
     try:
         session_date = datetime.strptime(session_iso, "%Y-%m-%d").date()
         expiry_date = datetime.strptime(expiry_iso, "%Y-%m-%d").date()
-        return max((expiry_date - session_date).days / 365.0, 0.0)
+        days = (expiry_date - session_date).days - float(time_offset_days or 0.0)
+        return max(days / 365.0, 0.0)
     except Exception:
         return None
 
 
 PROFILE_VALUE_KEYS = [
-    'gex_call', 'gex_put', 'gex_net',
+    'gex_call', 'gex_put', 'gex_net', 'gex_gross',
     'dex_retail_call', 'dex_retail_put', 'dex_retail_net',
     'dex_fm_call', 'dex_fm_put', 'dex_fm_net',
     'vex_call', 'vex_put', 'vex_net',
@@ -390,9 +396,9 @@ def derive_forward_from_rows(rows, t_years, rate=DEFAULT_RATE, min_total_oi=FORW
     return sum(fwd * wt for fwd, wt in zip(forwards, weights)) / sum(weights)
 
 
-def resolve_pricing_context(rows, venc_name, tag_d, spot_ref, rate=DEFAULT_RATE, session_iso=None):
+def resolve_pricing_context(rows, venc_name, tag_d, spot_ref, rate=DEFAULT_RATE, session_iso=None, time_offset_days=0):
     """Resolve T, forward implícito e q contínuo por vencimento."""
-    t_years = _resolve_session_and_expiry_t(venc_name, tag_d, session_iso)
+    t_years = _resolve_session_and_expiry_t(venc_name, tag_d, session_iso, time_offset_days=time_offset_days)
     try:
         spot_base = float(spot_ref)
     except Exception:
@@ -465,11 +471,11 @@ def _bs_vega(spot, strike, sigma, t, r=0.0, q=0.0):
         return None
 
 
-def build_unified_spot_profile(rows, venc_name, tag_d, spot_range, spot_ref=None, rate=DEFAULT_RATE, gamma_only=False, session_iso=None):
+def build_unified_spot_profile(rows, venc_name, tag_d, spot_range, spot_ref=None, rate=DEFAULT_RATE, gamma_only=False, session_iso=None, time_offset_days=0):
     """Calcula GEX/DEX/VEX (Vanna)/Vega/TEX/CEX por spot simulado para um vencimento."""
     rows = deduplicate_option_records(rows, ticker_keys=("c_ticker", "p_ticker"))
     spot_ref = float(spot_ref) if spot_ref is not None else float(spot_range[0] if spot_range else 0.0)
-    pricing_ctx = resolve_pricing_context(rows, venc_name, tag_d, spot_ref, rate=rate, session_iso=session_iso)
+    pricing_ctx = resolve_pricing_context(rows, venc_name, tag_d, spot_ref, rate=rate, session_iso=session_iso, time_offset_days=time_offset_days)
     t_years = pricing_ctx['t_years']
     q = pricing_ctx['q']
     oi_known = all(finite_number(r.get(f'{side}_oi')) is not None and r[f'{side}_oi'] >= 0 for r in rows for side in ('c', 'p'))
@@ -540,20 +546,23 @@ def build_unified_spot_profile(rows, venc_name, tag_d, spot_range, spot_ref=None
         for prefix in ('gex', 'dex_retail', 'dex_fm', 'vex', 'vega', 'tex', 'cex'):
             call, put = row[f'{prefix}_call'], row[f'{prefix}_put']
             row[f'{prefix}_net'] = call + put if call is not None and put is not None else None
+        call_gex, put_gex = row.get('gex_call'), row.get('gex_put')
+        row['gex_gross'] = (abs(call_gex) + abs(put_gex)
+                            if call_gex is not None and put_gex is not None else None)
         profile.append(row)
 
     return profile
 
 
-def gamma_profile_summary(rows, venc_name, tag_d, spot_ref, rate=DEFAULT_RATE, spot_range=None, session_iso=None):
+def gamma_profile_summary(rows, venc_name, tag_d, spot_ref, rate=DEFAULT_RATE, spot_range=None, session_iso=None, time_offset_days=0):
     profile = build_unified_spot_profile(rows, venc_name, tag_d,
-        spot_range if spot_range is not None else build_spot_grid(rows, spot_ref), spot_ref=spot_ref, rate=rate, gamma_only=True, session_iso=session_iso)
+        spot_range if spot_range is not None else build_spot_grid(rows, spot_ref), spot_ref=spot_ref, rate=rate, gamma_only=True, session_iso=session_iso, time_offset_days=time_offset_days)
     current = min(profile, key=lambda r: abs(r['spot'] - spot_ref)) if profile else {}
     coverage = current.get('iv_coverage', 0.0)
     roots = find_profile_roots(profile) if coverage >= 1.0 else []
     value = current.get('gex_net')
     regime = 'Indisponível'
-    if _resolve_session_and_expiry_t(venc_name, tag_d, session_iso) == 0:
+    if _resolve_session_and_expiry_t(venc_name, tag_d, session_iso, time_offset_days=time_offset_days) == 0:
         regime = 'Expirado'
     elif coverage >= 1.0 and value is not None:
         regime = 'Long Gamma' if value > 0 else 'Short Gamma' if value < 0 else 'Neutro'
@@ -652,8 +661,36 @@ def interpolate_profile_iv(rows):
     return result
 
 
+def evaluate_aggregate_profile(per_exp_rows, tag, spots, *, spot_ref=None, rate=DEFAULT_RATE,
+                               session_iso=None, time_offset_days=0):
+    """Avalia o perfil agregado em um conjunto arbitrário de spots (refino de raízes)."""
+    profiles = [
+        build_unified_spot_profile(
+            rows, label, tag, spots, spot_ref=spot_ref if spot_ref is not None else spots[0],
+            rate=rate, session_iso=session_iso, time_offset_days=time_offset_days,
+        )
+        for label, rows in per_exp_rows.items()
+    ]
+    return aggregate_spot_profiles(profiles)
+
+
+def _stability_for_rows(rows, label, tag, spot, grid, profile, complete, session_iso=None, rate=DEFAULT_RATE):
+    from bova11_exposure_scenarios import flip_stability
+    if not complete:
+        return flip_stability(profile, spot)
+    def evaluator(fine_spots):
+        return build_unified_spot_profile(
+            rows, label, tag, fine_spots, spot_ref=spot, rate=rate,
+            gamma_only=True, session_iso=session_iso,
+        )
+    current = min(profile, key=lambda row: abs(row['spot'] - float(spot))) if profile else {}
+    return flip_stability(profile, spot, gross=current.get('gex_gross'),
+                          evaluator=evaluator, refine=True)
+
+
 def estimated_profile_bundle(per_exp_rows, tag, spot, grid, missing_expiries, session_iso=None):
     """Build independent estimated profiles and IV sensitivity at current spot."""
+    from bova11_exposure_scenarios import flip_stability
     entries = {}
     for label, original in per_exp_rows.items():
         rows = interpolate_profile_iv(original)
@@ -678,10 +715,14 @@ def estimated_profile_bundle(per_exp_rows, tag, spot, grid, missing_expiries, se
                     if r[f'{s}_iv_interpolated']:
                         r[f'{s}_iv'] *= factor
             sensitivity[name] = build_unified_spot_profile(varied, label, tag, [spot], spot_ref=spot, session_iso=session_iso)[0]
-        roots = find_profile_roots(profile) if complete else []
+        stability = _stability_for_rows(rows, label, tag, spot, grid, profile, complete,
+                                        session_iso=session_iso)
+        roots = stability.get('flips', []) if complete else []
         entries[label] = dict(profile=profile, complete=complete, coverage=coverage,
                               oi_total=total, oi_observed=observed, oi_interpolated=interpolated,
-                              sensitivity=sensitivity, flip=min(roots, key=lambda x: abs(x - spot)) if roots else None)
+                              sensitivity=sensitivity,
+                              flip=min(roots, key=lambda x: (abs(x - spot), x)) if roots else None,
+                              roots=roots, stability=stability)
     profiles = [e['profile'] for e in entries.values()]
     if missing_expiries:
         profiles.extend(build_unified_spot_profile([], label, tag, grid, spot_ref=spot, session_iso=session_iso) for label in missing_expiries)
@@ -698,9 +739,27 @@ def estimated_profile_bundle(per_exp_rows, tag, spot, grid, missing_expiries, se
         parts = [[e['sensitivity'][name]] for e in entries.values()]
         parts += [build_unified_spot_profile([], label, tag, [spot], spot_ref=spot, session_iso=session_iso) for label in missing_expiries]
         sensitivity[name] = aggregate_spot_profiles(parts)[0] if parts else {}
-    roots = find_profile_roots(aggregate) if complete else []
+    current_agg = min(aggregate, key=lambda row: abs(row['spot'] - float(spot))) if aggregate else {}
+    if complete and entries:
+        from bova11_exposure_scenarios import refine_profile_roots, flip_stability
+        def aggregate_evaluator(fine_spots):
+            return evaluate_aggregate_profile(
+                {label: interpolate_profile_iv(rows) for label, rows in per_exp_rows.items()},
+                tag, fine_spots, spot_ref=spot, session_iso=session_iso,
+            )
+        agg_stability = flip_stability(
+            aggregate, spot, gross=current_agg.get('gex_gross'),
+            evaluator=aggregate_evaluator, refine=True,
+        )
+        roots = agg_stability.get('flips', [])
+    else:
+        from bova11_exposure_scenarios import flip_stability
+        agg_stability = flip_stability(aggregate, spot, gross=current_agg.get('gex_gross'))
+        roots = []
     entries['AGG'] = dict(profile=aggregate, complete=complete, coverage=coverage,
-                          sensitivity=sensitivity, flip=min(roots, key=lambda x: abs(x - spot)) if roots else None)
+                          sensitivity=sensitivity,
+                          flip=min(roots, key=lambda x: (abs(x - spot), x)) if roots else None,
+                          roots=roots, stability=agg_stability)
     return entries
 
 def calc_iv_context(rows_d, rows_d1):
@@ -772,7 +831,7 @@ def fmt_num(v):
         return f"{sign}{abs_v/1e3:.0f}k"
     return f"{sign}{abs_v:.0f}"
 
-def generate_html(agg, iv_ctx, tag_d1, tag_d, label_d1, label_d, spot_d1, spot_d, per_exp_data, exp_keys, missing_expiries=(), estimated=None, *, output_file=None):
+def generate_html(agg, iv_ctx, tag_d1, tag_d, label_d1, label_d, spot_d1, spot_d, per_exp_data, exp_keys, missing_expiries=(), estimated=None, *, output_file=None, hedge=None):
     # Gera o HTML e, com output_file, grava um script de dados por vencimento.
     PALETTE = ["#f85149", "#58a6ff", "#3fb950", "#d29922", "#bc8cff", "#ffa657", "#79c0ff"]
 
@@ -994,6 +1053,17 @@ def generate_html(agg, iv_ctx, tag_d1, tag_d, label_d1, label_d, spot_d1, spot_d
         <div id="estimatedCharts"></div>
     </section>
 
+    <section class="chart-section" id="hedgeSection" hidden>
+        <h2>Simulador de hedge incremental</h2>
+        <p class="muted">Inventário congelado em D; reprecificação por spot (−3% a +3%), IV (−2/0/+2 p.p.) e horizontes D a D+3 pregões. Exercício antecipado e rolagem não são simulados. Hedge em cotas = −(DEX final − DEX inicial); em R$ = cotas × spot simulado; Gamma, Vanna e Charm não são somados novamente. Células incompletas ficam N/A.</p>
+        <div id="hedgeControls" style="display:flex;gap:10px;flex-wrap:wrap;margin:8px 0">
+            <label>Horizonte <select id="hedgeHorizon" style="min-height:44px;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:8px;padding:6px 10px"></select></label>
+            <label>Choque de IV <select id="hedgeIv" style="min-height:44px;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:8px;padding:6px 10px"></select></label>
+        </div>
+        <p class="muted" id="hedgeNote"></p>
+        <div class="table-scroll"><table><thead><tr><th>Choque spot</th><th class="num">Spot simulado</th><th class="num">DEX final (cotas)</th><th class="num">Hedge (cotas)</th><th class="num">Hedge (R$)</th><th>Status</th></tr></thead><tbody id="hedgeBody"></tbody></table></div>
+    </section>
+
     <div class="context-box">
         <h3>Contexto de IV média (descritivo)</h3>
         <div class="iv-summary">
@@ -1031,6 +1101,7 @@ const EXPOSURE_METADATA = __EXPOSURE_METADATA__;
 const PALETTE = __PALETTE__;
 const AGG_PROFILE = __AGG_PROFILE__;
 const SPOT_CURRENT = __SPOT_CURRENT__;
+const HEDGE = __HEDGE_JSON__;
 
 let curExp = 'AGG';
 let requestedExp = 'AGG';
@@ -1208,7 +1279,18 @@ function updateEstimated(entry) {
     const pct = value => value == null ? 'indisponível' : (100 * value).toLocaleString('pt-BR', {maximumFractionDigits:1}) + '%';
     const status = entry.complete ? 'Completo estimado' : 'Parcial estimado';
     document.getElementById('estimatedCoverage').textContent = `${status} — IV observada: ${pct(cov.observed)}; interpolada: ${pct(cov.interpolated)}; indisponível: ${pct(cov.missing)} do OI. Percentuais indisponíveis quando OI ou vencimentos são desconhecidos.`;
-    document.getElementById('estimatedFlip').textContent = entry.complete && entry.flip != null ? 'Flip estimado: R$ ' + nf(entry.flip) : 'Flip estimado: indisponível (cobertura incompleta ou sem mudança de sinal).';
+    const st = entry.stability || {};
+    let flipText = entry.complete && entry.flip != null ? 'Flip estimado: R$ ' + nf(entry.flip) : 'Flip estimado: indisponível (cobertura incompleta ou sem mudança de sinal).';
+    if (st.flips && st.flips.length > 1) flipText += ' · Todas as raízes: ' + st.flips.map(x => 'R$ ' + nf(x)).join(', ');
+    if (st.roots_detail && st.roots_detail.length) {
+        const nr = st.roots_detail.find(r => r.is_nearest) || st.roots_detail[0];
+        if (nr && nr.distance_brl != null) flipText += ` · Distância ${nfShort(nr.distance_brl)} R$ (${nf(nr.distance_pct)}%)`;
+    }
+    if (st.elasticity != null) flipText += ` · Elasticidade ${nf(st.elasticity)}`;
+    else if (st.elasticity_suppressed && st.elasticity_suppression_reason) flipText += ` · Elasticidade suprimida: ${st.elasticity_suppression_reason}`;
+    if (st.status === 'fora_da_faixa') flipText += ' · Spot fora da faixa de dados';
+    if (st.status === 'sem_raiz') flipText += ' · Sem raiz na faixa';
+    document.getElementById('estimatedFlip').textContent = flipText;
     const metrics = [
         ['GEX','gex','R$/1%'], ['DEX FM','dex_fm','cotas'], ['VEX (Vanna)','vex','cotas/1,00 σ'],
         ['Vega','vega','R$/1,00 σ'], ['TEX','tex','R$/dia'], ['CEX','cex','cotas/dia'],
@@ -1329,9 +1411,49 @@ document.querySelectorAll('.greek-tab').forEach(btn => {
         next.focus(); setGreek(next.dataset.greek);
     });
 });
+function renderHedge() {
+    const section = document.getElementById('hedgeSection');
+    if (!section) return;
+    if (!HEDGE || !HEDGE.available) { section.hidden = true; return; }
+    section.hidden = false;
+    const horizonSel = document.getElementById('hedgeHorizon');
+    const ivSel = document.getElementById('hedgeIv');
+    if (!horizonSel.options.length) {
+        HEDGE.horizons_days.forEach(h => {
+            const o = document.createElement('option');
+            o.value = String(h);
+            o.textContent = `D+${h} (${HEDGE.horizon_dates[String(h)] || HEDGE.horizon_dates[h] || ''})`;
+            horizonSel.appendChild(o);
+        });
+        HEDGE.iv_shifts_pp.forEach(v => {
+            const o = document.createElement('option');
+            o.value = String(v);
+            o.textContent = `${v > 0 ? '+' : ''}${v} p.p.`;
+            if (Number(v) === 0) o.selected = true;
+            ivSel.appendChild(o);
+        });
+        horizonSel.addEventListener('change', drawHedgeTable);
+        ivSel.addEventListener('change', drawHedgeTable);
+    }
+    drawHedgeTable();
+}
+function drawHedgeTable() {
+    if (!HEDGE || !HEDGE.available) return;
+    const horizon = Number(document.getElementById('hedgeHorizon').value);
+    const iv = Number(document.getElementById('hedgeIv').value);
+    const rows = HEDGE.cells.filter(c => Number(c.horizon_days) === horizon && Number(c.iv_shift_pp) === iv)
+        .sort((a, b) => Number(a.spot_shift_pct) - Number(b.spot_shift_pct));
+    document.getElementById('hedgeNote').textContent =
+        `Pesos call ${HEDGE.weights.call} / put ${HEDGE.weights.put} · DEX inicial ${nfShort(HEDGE.initial?.dex_cotas)} cotas · ${(HEDGE.notes || []).slice(0, 2).join(' ')}`;
+    document.getElementById('hedgeBody').innerHTML = rows.map(c => {
+        const status = c.complete ? 'Completo' : 'Incompleto: ' + ((c.reasons && c.reasons[0]) || 'dados ausentes');
+        return `<tr><td>${c.spot_shift_pct > 0 ? '+' : ''}${nf(c.spot_shift_pct, 0)}%</td><td class="num">${nf(c.spot_sim)}</td><td class="num">${nfShort(c.dex_final_cotas)}</td><td class="num">${nfShort(c.hedge_cotas)}</td><td class="num">${nfShort(c.hedge_brl)}</td><td>${escapeHtml(status)}</td></tr>`;
+    }).join('');
+}
 renderMetadataTable();
 renderExpTabs();
 updateCharts(AGG_PROFILE);
+renderHedge();
 setGreek('gex');
 window.addEventListener('bova11:themechange', () => {
     if (typeof Chart === 'undefined') return;
@@ -1367,6 +1489,7 @@ window.addEventListener('bova11:themechange', () => {
         '__PALETTE__': json.dumps(PALETTE),
         '__AGG_PROFILE__': json.dumps(agg_profile, ensure_ascii=False, allow_nan=False),
         '__SPOT_CURRENT__': f"{float(spot_d)}",
+        '__HEDGE_JSON__': json.dumps(hedge or {'available': False}, ensure_ascii=False, allow_nan=False),
     }
     html = template
     for key, value in replacements.items():
@@ -1501,12 +1624,17 @@ def main():
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     output_file = Path(OUTPUT_DIR) / f"bova11_tex_dex_vex_{tag_d1}_vs_{tag_d}.html"
     estimated = estimated_profile_bundle(per_exp_rows_d, tag_d, spot_d, spot_grid, missing_expiries, session_iso=session_iso_d)
+    from bova11_exposure_scenarios import build_hedge_simulator
+    hedge_payload = build_hedge_simulator(
+        {**per_exp_rows_d, **dict.fromkeys(missing_expiries)}, tag_d, spot_d, session_iso=session_iso_d, rate=DEFAULT_RATE,
+        expiry_dates={name: expiry_label_to_iso_nearest(name, session_iso_d) for name in exp_keys},
+    )
     with TemporaryDirectory(dir=OUTPUT_DIR) as directory:
         staged_report = Path(directory) / output_file.name
         html_content = generate_html(
             agg, iv_ctx_final, tag_d1, tag_d, label_d1, label_d, spot_d1, spot_d,
             per_exp_data, exp_keys, missing_expiries=missing_expiries,
-            estimated=estimated, output_file=staged_report,
+            estimated=estimated, output_file=staged_report, hedge=hedge_payload,
         )
         staged_report.write_text(html_content, encoding='utf-8')
         for script in staged_report.parent.glob('*.js'):

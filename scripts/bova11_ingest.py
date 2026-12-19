@@ -17,6 +17,8 @@ import os
 import re
 
 from bova11_shared import (
+    b3_layout_kind,
+    detect_b3_schema,
     expiry_label_to_iso_nearest,
     parse_b3_close_csv,
     parse_br_number,
@@ -114,6 +116,7 @@ def _reconcile_group(group, stats):
             if key not in keys:
                 keys.append(key)
     merged = {}
+    conflicts = []
     for key in keys:
         if key.endswith("_xlsx_quote"):
             merged[key] = next(
@@ -129,8 +132,11 @@ def _reconcile_group(group, stats):
             merged[key] = first
         else:
             merged[key] = None
+            conflicts.append(key)
             stats.setdefault("conflict_fields", []).append(key)
             stats["duplicate_conflicts"] += 1
+    merged["conflict_fields"] = sorted(set(conflicts))
+    merged["conflict"] = bool(conflicts)
     return merged
 
 
@@ -151,8 +157,14 @@ def reconcile_records(rows, stats=None):
         strike, call_t, put_t, has_pair = _row_identity_core(
             row.get("strike"), row.get("call_ticker"), row.get("put_ticker")
         )
+        scope = (
+            row.get("session") or row.get("date"),
+            row.get("exp_date") or row.get("expiry") or row.get("label"),
+        )
         if has_pair:
-            identity = ("ticker", strike, call_t, put_t)
+            identity = ("ticker", scope, strike, call_t, put_t)
+        elif call_t or put_t:
+            identity = ("side_ticker", scope, strike, call_t, put_t, row.get("side"))
         else:
             payload = tuple(
                 sorted(
@@ -161,7 +173,7 @@ def reconcile_records(rows, stats=None):
                     if not k.endswith("_xlsx_quote")
                 )
             )
-            identity = ("row", strike, call_t, put_t, payload)
+            identity = ("row", scope, strike, call_t, put_t, payload)
         if identity not in groups:
             groups[identity] = []
             order.append(identity)
@@ -213,6 +225,10 @@ def read_volume_records(path, exp_date, exp_type, stats=None):
             "put_ticker": put_t,
             "call_volume": _valid_nonneg(parse_br_number(cols[1], none_on_blank=True)),
             "call_oi": _valid_oi(parse_br_number(cols[2], none_on_blank=True)),
+            "call_bid": _valid_nonneg(parse_br_number(cols[3], none_on_blank=True)),
+            "call_ask": _valid_nonneg(parse_br_number(cols[4], none_on_blank=True)),
+            "put_bid": _valid_nonneg(parse_br_number(cols[6], none_on_blank=True)),
+            "put_ask": _valid_nonneg(parse_br_number(cols[7], none_on_blank=True)),
             "put_oi": _valid_oi(parse_br_number(cols[8], none_on_blank=True)),
             "put_volume": _valid_nonneg(parse_br_number(cols[9], none_on_blank=True)),
         })
@@ -220,9 +236,14 @@ def read_volume_records(path, exp_date, exp_type, stats=None):
     local_stats = {
         "duplicates_removed": 0,
         "duplicate_conflicts": 0,
+        "conflict_fields": [],
     }
     reconciled = reconcile_records(valid, local_stats)
     stats["volume_duplicates_removed"] += local_stats["duplicates_removed"]
+    stats["duplicate_conflicts"] = (
+        stats.get("duplicate_conflicts", 0) + local_stats["duplicate_conflicts"]
+    )
+    stats.setdefault("conflict_fields", []).extend(local_stats["conflict_fields"])
     out = {}
     for row in reconciled:
         out[(row["call_ticker"], row["put_ticker"], row["strike"])] = row
@@ -313,6 +334,28 @@ def _enrich_record(row, session_date, max_rel_spread):
     return row
 
 
+def discover_session_files(session, data_dir=None):
+    """Lista os CSVs principais (fechamento ou volume-layout) de uma sessão."""
+    session_date = _as_date(session)
+    data_dir = data_dir or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "data"
+    )
+    found = []
+    try:
+        names = sorted(os.listdir(data_dir))
+    except OSError:
+        return found
+    for name in names:
+        if not name.lower().endswith(".csv") or "volume" in name.lower():
+            continue
+        label, tag = parse_close_filename(name)
+        if not label or not tag:
+            continue
+        if tag_to_iso_nearest(tag, session_date) == session_date.isoformat():
+            found.append(name)
+    return found
+
+
 def ingest_session(session, fnames, data_dir=None, max_rel_spread=MAX_REL_SPREAD):
     """Lê uma sessão e devolve vencimentos validados, reconciliados e separados.
 
@@ -339,6 +382,11 @@ def ingest_session(session, fnames, data_dir=None, max_rel_spread=MAX_REL_SPREAD
         "volume_rows_rejected": 0,
         "volume_duplicates_removed": 0,
         "files_used": [],
+        "empty_files": [],
+        "missing_greeks_files": [],
+        "missing_greeks_expiries": [],
+        "warnings": [],
+        "layout_counts": {"11": 0, "21": 0, "23": 0, "unknown": 0},
     }
     expiries = []
     seen_paths = set()
@@ -388,10 +436,55 @@ def ingest_session(session, fnames, data_dir=None, max_rel_spread=MAX_REL_SPREAD
             "call": expected_ticker_family(exp_iso, exp_type, "call"),
             "put": expected_ticker_family(exp_iso, exp_type, "put"),
         }
-        raw_rows = parse_b3_close_csv(
-            path, merge_volume=False, ref_date=session_date.isoformat()
-        )
-        diagnostics["rows_read"] += len(raw_rows)
+        with open(path, "r", encoding="latin-1") as source_file:
+            file_lines = source_file.readlines()
+        if len(file_lines) < 2 or not any(
+            line.strip() for line in file_lines[1:]
+        ):
+            diagnostics["empty_files"].append(os.path.basename(path))
+            diagnostics["warnings"].append(
+                f"Arquivo vazio ignorado: {os.path.basename(path)}"
+            )
+            continue
+        schema = detect_b3_schema(file_lines[0])
+        layout = b3_layout_kind(schema)
+        layout_key = str(schema) if schema in (11, 21, 23) else "unknown"
+        diagnostics["layout_counts"][layout_key] += 1
+        expiry_warnings = []
+        has_greeks = layout == "greeks"
+        exp_label = label
+        if layout == "volume":
+            main_stats = {
+                "volume_rows_rejected": diagnostics["volume_rows_rejected"],
+                "volume_duplicates_removed": diagnostics["volume_duplicates_removed"],
+                "duplicates_removed": 0,
+                "duplicate_conflicts": 0,
+                "conflict_fields": [],
+            }
+            vol_map_main = read_volume_records(
+                path, exp_iso, exp_type, stats=main_stats
+            )
+            diagnostics["volume_rows_rejected"] = main_stats["volume_rows_rejected"]
+            diagnostics["volume_duplicates_removed"] = main_stats["volume_duplicates_removed"]
+            diagnostics["duplicates_removed"] += main_stats.get("duplicates_removed", 0) + main_stats.get("volume_duplicates_removed", 0)
+            diagnostics["duplicate_conflicts"] += main_stats.get("duplicate_conflicts", 0)
+            diagnostics["rows_read"] += sum(
+                1 for line in file_lines[1:] if line.strip()
+            )
+            raw_rows = list(vol_map_main.values())
+            diagnostics["missing_greeks_files"].append(os.path.basename(path))
+            diagnostics["missing_greeks_expiries"].append(exp_label)
+            warning = (
+                f"Arquivo de gregas ausente para {exp_label}: usando layout de "
+                f"volume ({os.path.basename(path)}); gregas e IV ficam indisponíveis."
+            )
+            expiry_warnings.append(warning)
+            diagnostics["warnings"].append(warning)
+        else:
+            raw_rows = parse_b3_close_csv(
+                path, merge_volume=False, ref_date=session_date.isoformat()
+            )
+            diagnostics["rows_read"] += len(raw_rows)
         valid_rows = []
         for row in raw_rows:
             strike = finite_number(row.get("strike"))
@@ -403,13 +496,13 @@ def ingest_session(session, fnames, data_dir=None, max_rel_spread=MAX_REL_SPREAD
                 continue
             call_t = str(row.get("call_ticker") or "").strip().upper()
             put_t = str(row.get("put_ticker") or "").strip().upper()
-            if call_t and parse_ticker_family(call_t) != expected["call"]:
-                diagnostics["rows_rejected"] += 1
-                diagnostics["reject_reasons"]["ticker_side"] = (
-                    diagnostics["reject_reasons"].get("ticker_side", 0) + 1
-                )
-                continue
-            if put_t and parse_ticker_family(put_t) != expected["put"]:
+            call_family = parse_ticker_family(call_t)
+            put_family = parse_ticker_family(put_t)
+            if (
+                not call_t or not put_t
+                or call_family != expected["call"]
+                or put_family != expected["put"]
+            ):
                 diagnostics["rows_rejected"] += 1
                 diagnostics["reject_reasons"]["ticker_side"] = (
                     diagnostics["reject_reasons"].get("ticker_side", 0) + 1
@@ -419,17 +512,22 @@ def ingest_session(session, fnames, data_dir=None, max_rel_spread=MAX_REL_SPREAD
             normalized["strike"] = strike
             normalized["call_ticker"] = call_t
             normalized["put_ticker"] = put_t
+            normalized["session"] = session_date.isoformat()
+            normalized["exp_date"] = exp_iso
+            normalized["expiry"] = label
             for side in ("call", "put"):
                 for field in (
                     "oi", "delta", "gamma", "theta", "vega", "iv",
-                    "bid", "ask", "last", "trades",
+                    "bid", "ask", "last", "trades", "volume", "rho",
                 ):
                     key = f"{side}_{field}"
                     if key in normalized:
                         value = finite_number(normalized.get(key))
-                        if field == "oi" and value is not None and value < 0:
+                        if field in ("oi", "volume", "bid", "ask") and value is not None and value < 0:
                             value = None
                         normalized[key] = value
+                    else:
+                        normalized[key] = None
             valid_rows.append(normalized)
 
         vol_path = volume_path_for(path)
@@ -447,33 +545,40 @@ def ingest_session(session, fnames, data_dir=None, max_rel_spread=MAX_REL_SPREAD
             diagnostics["volume_rows_rejected"] = vol_stats["volume_rows_rejected"]
             diagnostics["volume_duplicates_removed"] = vol_stats["volume_duplicates_removed"]
 
-        for row in valid_rows:
-            key = (
-                row["call_ticker"],
-                row["put_ticker"],
-                row["strike"],
-            ) if row["call_ticker"] and row["put_ticker"] else None
-            vol = vol_map.get(key) if key else None
-            for side in ("call", "put"):
-                row[f"{side}_volume"] = vol.get(f"{side}_volume") if vol else None
-                if vol and row.get(f"{side}_oi") is None and vol.get(f"{side}_oi") is not None:
-                    row[f"{side}_oi"] = vol[f"{side}_oi"]
-                elif (
-                    vol
-                    and row.get(f"{side}_oi") is not None
-                    and vol.get(f"{side}_oi") is not None
-                    and not _same_value(row.get(f"{side}_oi"), vol.get(f"{side}_oi"))
-                ):
-                    diagnostics["oi_conflicts"] += 1
+        if layout != "volume":
+            for row in valid_rows:
+                key = (
+                    row["call_ticker"],
+                    row["put_ticker"],
+                    row["strike"],
+                ) if row["call_ticker"] and row["put_ticker"] else None
+                vol = vol_map.get(key) if key else None
+                for side in ("call", "put"):
+                    row[f"{side}_volume"] = vol.get(f"{side}_volume") if vol else row.get(f"{side}_volume")
+                    if vol:
+                        for field in ("bid", "ask"):
+                            if row.get(f"{side}_{field}") is None and vol.get(f"{side}_{field}") is not None:
+                                row[f"{side}_{field}"] = vol[f"{side}_{field}"]
+                    if vol and row.get(f"{side}_oi") is None and vol.get(f"{side}_oi") is not None:
+                        row[f"{side}_oi"] = vol[f"{side}_oi"]
+                    elif (
+                        vol
+                        and row.get(f"{side}_oi") is not None
+                        and vol.get(f"{side}_oi") is not None
+                        and not _same_value(row.get(f"{side}_oi"), vol.get(f"{side}_oi"))
+                    ):
+                        diagnostics["oi_conflicts"] += 1
 
         local_stats = {
             "duplicates_removed": 0,
             "duplicate_conflicts": 0,
             "conflict_fields": [],
         }
+        local_stats["conflict_fields"] = []
         records = reconcile_records(valid_rows, local_stats)
         diagnostics["duplicates_removed"] += local_stats["duplicates_removed"]
         diagnostics["duplicate_conflicts"] += local_stats["duplicate_conflicts"]
+        diagnostics.setdefault("conflict_fields", []).extend(local_stats["conflict_fields"])
         records = [
             _enrich_record(row, session_date, max_rel_spread)
             for row in records
@@ -498,6 +603,9 @@ def ingest_session(session, fnames, data_dir=None, max_rel_spread=MAX_REL_SPREAD
             "records": records,
             "source_path": path,
             "volume_path": vol_path if vol_path and os.path.exists(vol_path) else None,
+            "layout": layout,
+            "has_greeks": has_greeks,
+            "warnings": expiry_warnings,
             "diagnostics": {
                 "rows_read": len(raw_rows),
                 "rows_valid": len(records),
@@ -507,6 +615,8 @@ def ingest_session(session, fnames, data_dir=None, max_rel_spread=MAX_REL_SPREAD
             },
         })
 
+    diagnostics["missing_greeks"] = len(diagnostics["missing_greeks_expiries"])
+    diagnostics["missing_greeks_count"] = len(diagnostics["missing_greeks_files"])
     expiries.sort(key=lambda item: (item["exp_date"], item["label"]))
     return {
         "session": session_date.isoformat(),

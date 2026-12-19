@@ -38,6 +38,13 @@ from bova11_shared import (
     find_profile_roots,
     parse_b3_close_csv,
 )
+from bova11_ingest import discover_session_files, ingest_session
+from bova11_shared import tag_to_iso_nearest
+from bova11_exposure_scenarios import static_gex_scenario
+from bova11_attribution import attribute_daily, attribution_summary_lines
+from bova11_exposures import aggregate_exposure
+from bova11_iv_surface import build_iv_surface, bs_greeks, stress_estimated_iv
+from bova11_inventory import build_flow_scenario, simulate_inventory_uncertainty
 from bova11_expiry_family import matches_expiry_label
 from bova11_market_gamma import greek_is_valid, summarize_gamma_profiles, missing_previous_expiries
 import bova11_tex_dex_vex as gamma_model
@@ -1224,6 +1231,176 @@ def _matrix_badge(kind: str, value: str) -> str:
     return f'<span class="badge-sm {cls}">{text}</span>'
 
 
+def observed_detail(chains, spot, incomplete):
+    """Atribuição estática, mantendo spot e gregas informadas fixos."""
+    data = static_gex_scenario(chains, spot)
+    entries = data["per_expiry"].values()
+    if incomplete or data["partial"]:
+        known = sum(e["n_legs"] - e["n_missing"] for e in entries)
+        partial = sum(e["partial_net"] if e["partial"] else e["net"] for e in entries)
+        return ('<p class="method-note">GEX observado parcial · contribuição conhecida '
+                f'{_fmt_exposure_br(partial / 1e6) if known else "N/A"}. '
+                'Compensação e impacto dos vencimentos indisponíveis por cobertura incompleta.</p>')
+    net, gross = data["net"], data["gross"]
+    compensation = _fmt_br(data["compensation_pct"]) + "%" if gross else "N/A"
+    parts = [(e["label"], e["net"], e["gross"]) for e in entries]
+    items = "".join(
+        f'<div class="coverage-item"><div class="coverage-label">Sem {escape(label)}</div>'
+        f'<div class="coverage-value">{_fmt_exposure_br((net - value) / 1e6)}</div>'
+        f'<div class="sub">{_fmt_pct_br(amount / gross if gross else None)} do bruto removido</div></div>'
+        for label, value, amount in parts
+    )
+    return f"""
+    <section class="coverage-card">
+      <div class="card-title">GEX sem cada vencimento · R$ por 1% de movimento</div>
+      <p>GEX bruto {_fmt_exposure_br(gross / 1e6)} · Compensação {compensation}</p>
+      <div class="coverage-grid">{items}</div>
+      <p class="method-note">Cada cenário retira apenas o vencimento indicado, mantendo
+      spot e gregas fixos. O bruto soma magnitudes antes de compensar calls e puts.</p>
+    </section>"""
+
+
+def partial_attribution(previous, current, args, previous_day, rate):
+    """Decompõe somente séries pareadas com os 16 estados calculáveis."""
+    def eligible(rows):
+        return {(r["ticker"], r["exp_date"], r["side"], r["strike"]): r
+                for r in rows if r["ticker"] and r["oi"] is not None
+                and r["iv"] and r["gamma"] is not None}
+
+    before, after = eligible(previous), eligible(current)
+    keys = sorted(before.keys() & after.keys())
+    if not keys:
+        return None
+    result = attribute_daily([before[k] for k in keys], [after[k] for k in keys],
+                             spot_d1=args.spot_d1, spot_d=args.spot_d,
+                             session_d1=previous_day, session_d=args.ref_date,
+                             r=rate, iv_unit="decimal")
+    if not result["complete"] or not result["reconciliation"]["reconciled"]:
+        return None
+    parts = result["common"]["contributions"]
+    labels = {"spot": "spot", "oi": "OI", "iv": "IV", "time": "tempo"}
+    detail = " · ".join(f"{labels[k]} {_fmt_exposure_br(parts[k] / 1e6)}" for k in labels)
+    return (f"Variação parcial do GEX modelado · {len(keys)} séries comuns de {len(current)} "
+            f"em D · R$ por 1% · {detail}. Exclui entradas, saídas e séries incompletas.")
+
+
+def research_detail(session, args, warning):
+    """Cenário separado dos totais observados e da matriz histórica."""
+    previous_tag = warning.get("previous_tag")
+    previous_day = tag_to_iso_nearest(previous_tag, args.ref_date) if previous_tag else None
+    rate = gamma_model.DEFAULT_RATE
+    prior = None
+    if previous_day and previous_day < args.ref_date:
+        files = discover_session_files(previous_day, args.data_dir)
+        previous = ingest_session(previous_day, files, args.data_dir)
+        prior = build_iv_surface(previous, session_date=previous_day, spot=args.spot_d1,
+                                 rate=rate, allow_approximate=True)
+    surface = build_iv_surface(session, session_date=args.ref_date, spot=args.spot_d,
+                               rate=rate, allow_approximate=True, previous_records=prior,
+                               previous_session_date=previous_day, previous_spot=args.spot_d1)
+    records = surface["records"]
+    incomplete = bool(warning["empty_expiries"] or warning["missing_expiries"])
+    modeled = []
+    simulation_rows = {}
+    for row in records:
+        # Reprecificação uniforme evita misturar Vega e Theta do fornecedor
+        # com gregas de escalas diferentes.
+        greeks = bs_greeks(args.spot_d, row["strike"], row["iv"], row["T"], row["side"], rate) or {}
+        modeled.append(dict(row, **{key: greeks.get(key) for key in
+                                    ("gamma", "delta", "vega", "theta", "vanna")}, greeks=greeks,
+                            source_by_field={k: "BSM" for k in greeks}))
+        side = row["side"][0]
+        pair = simulation_rows.setdefault(row["expiry"], {}).setdefault(row["strike"], {"strike": row["strike"]})
+        pair[side + "_oi"] = row["oi"]
+        pair[side + "_iv"] = row["iv_percent"]
+    weights = [1 if row["side"] == "call" else -1 for row in records]
+    cards = []
+    for metric, label in (("gex_brl_per_pct", "GEX · R$/1%"), ("dex_brl", "DEX · R$"),
+                          ("vanna_per_pp", "Vanna · cotas/p.p."), ("vega_brl_per_pp", "Vega · R$/p.p."),
+                          ("tex_brl_per_day", "TEX · R$/dia")):
+        result = aggregate_exposure(modeled, metric, args.spot_d, weights=weights)
+        partial = incomplete or not result["complete"]
+        value = result["partial"]
+        text = _fmt_exposure_br(value / 1e6) if value is not None and result["covered_oi"] else "N/A"
+        coverage = _fmt_pct_br(result["coverage"]) if not incomplete else "N/A"
+        cards.append(f'<div class="coverage-item"><div class="coverage-label">{label}</div>'
+                     f'<div class="coverage-value">{text}</div>'
+                     f'{"Parcial" if partial else "Total"} · OI {coverage}</div>')
+    combined = aggregate_exposure(records, "gex", args.spot_d, weights=weights)
+    joined = _fmt_exposure_br(combined["partial"] / 1e6) if combined["covered_oi"] else "N/A"
+    status = "parcial" if incomplete or not combined["complete"] else "completo"
+    notes = [f'GEX combinado {status} · {joined} por 1% · prioridade para Gamma informado.']
+    sources = surface["coverage"]
+    notes.append(f'IV por série · {sources["observed"]} informadas, {sources["recalculated"]} '
+                 f'recalculadas, {sources["imputed"]} imputadas e {sources["missing"]} ausentes.')
+    if sources["imputed"] and combined["covered_oi"]:
+        shocks = stress_estimated_iv(surface, relative=0.20)
+        sensitivity = []
+        for key in ("low", "high"):
+            stressed = aggregate_exposure(shocks[key]["records"], "gex", args.spot_d, weights=weights)
+            sensitivity.append(_fmt_exposure_br(stressed["partial"] / 1e6))
+        notes.append(f'GEX combinado {status} com IV imputada −20% e +20% relativos · '
+                     f'{sensitivity[0]} e {sensitivity[1]} por 1%. Gamma informado preservado.')
+    if prior:
+        earlier = {e["exp_date"]: e["records"] for e in previous["expiries"]}
+        flow_weights = {}
+        for expiry in session["expiries"]:
+            label = expiry["label"]
+            forward = args.spot_d * math.exp(rate * expiry["T"])
+            flow = build_flow_scenario(expiry["records"], earlier.get(expiry["exp_date"]), forward)
+            for leg in flow.get("legs", []):
+                if leg["weight"] is not None:
+                    flow_weights[label, leg["strike"], leg["side"]] = leg["weight"]
+        selected = [r for r in records if (r["expiry"], r["strike"], r["side"]) in flow_weights]
+        if selected:
+            scores = [flow_weights[r["expiry"], r["strike"], r["side"]] for r in selected]
+            flow_gex = aggregate_exposure(selected, "gex", args.spot_d, weights=scores)
+            if flow_gex["covered_oi"]:
+                notes.append(f'Fluxo exploratório · GEX parcial {_fmt_exposure_br(flow_gex["partial"] / 1e6)} '
+                             f'por 1% em {flow_gex["covered_legs"]} de {len(records)} séries. '
+                             'Pesos heurísticos de OI, volume, IV, prêmio e distância ao forward.')
+        else:
+            notes.append("Fluxo indisponível por falta de pares com evidência suficiente.")
+        change = attribute_daily(prior["records"], records, spot_d1=args.spot_d1,
+                                 spot_d=args.spot_d, session_d1=previous_day, session_d=args.ref_date,
+                                 previous_complete=len(previous["expiries"]) == len(files),
+                                 current_complete=not incomplete, r=rate, iv_unit="decimal")
+        if change["complete"]:
+            notes.append("Atribuição do GEX combinado, com estimativas quando disponíveis.")
+            notes.extend(attribution_summary_lines(change))
+        else:
+            notes.extend(attribution_summary_lines(change))
+            partial_note = partial_attribution(prior["records"], records, args, previous_day, rate)
+            if partial_note:
+                notes.append(partial_note)
+    else:
+        notes.append("Atribuição diária indisponível sem sessão anterior.")
+    if not incomplete and modeled and all(r["oi"] is not None and (not r["oi"] or r["iv"])
+                                         for r in modeled):
+        sim = simulate_inventory_uncertainty(
+            {k: list(v.values()) for k, v in simulation_rows.items()}, args.ref_tag,
+            args.spot_d, session_iso=args.ref_date, rate=rate)
+        if sim.get("available") and sim["complete_inputs"]:
+            group = sim["by_source"]["combined"]
+            roots = group["roots"]
+            notes.append(f'Estresse de IV ±2 p.p. e pesos de 80% a 100% · {sim["n_simulations"]} simulações '
+                         f'· {roots["valid_simulations"]} válidas · GEX positivo {_fmt_pct_br(group["gex"]["signals"]["Long Gamma"])} '
+                         f'· sem raiz {_fmt_pct_br(roots["no_root"])} · múltiplas {_fmt_pct_br(roots["multiple_roots"])}.')
+            if roots["flip_percentiles"]:
+                notes.append("Flip quando há raiz · " + " · ".join(
+                    f"{k.upper()} R$ {_fmt_br(v)}" for k, v in roots["flip_percentiles"].items()))
+    else:
+        notes.append("Simulação de inventário indisponível sem IV e OI completos.")
+    return f"""
+    <section class="coverage-card">
+      <div class="card-title">Carteira modelada · calls compradas e puts vendidas</div>
+      <p class="method-note">Aproximação europeia, taxa anual {_fmt_pct_br(rate)}, carregamento q = 0,
+      multiplicador 1. Pesos iguais em módulo para todas as gregas. Cenário experimental separado da matriz histórica.</p>
+      <div class="coverage-grid">{''.join(cards)}</div>
+      <ul class="coverage-notes">{''.join('<li>' + escape(note) + '</li>' for note in notes)}</ul>
+    </section>"""
+
+
 def build_html(
     ref_date: str,
     ref_tag: str,
@@ -1299,7 +1476,9 @@ def build_html(
             gf_sub += f" · cobertura de IV {_fmt_pct_br(iv_cov)}"
     else:
         gfstr = "N/A"
-        if iv_cov is not None and float(iv_cov) < 1.0:
+        if missing or empty or iv_cov is None:
+            gf_sub = "Indisponível por cobertura desconhecida ou vencimentos ausentes."
+        elif float(iv_cov) < 1.0:
             gf_sub = (
                 f"Indisponível: cobertura de IV {_fmt_pct_br(iv_cov)} (requer 100%); "
                 "não preencher com o GEX estático."
@@ -1336,7 +1515,7 @@ def build_html(
     )
     tex_sub = (
         "Indisponível" if total_tex is None
-        else f"Σ theta × OI (base diária) · cobertura OI {_fmt_pct_br(coverage.get('theta'))}"
+        else f"Σ theta × OI (unidade bruta) · cobertura OI {_fmt_pct_br(coverage.get('theta'))}"
     )
 
     pct_change = ((spot_d - spot_d1) / spot_d1 * 100) if spot_d1 else 0.0
@@ -1359,8 +1538,8 @@ def build_html(
 
     gex_summary = _series_summary(strikes, gex_vals_m, "R$ mi por movimento de 1% no spot")
     dex_summary = _series_summary(strikes, dex_vals_m, "R$ mi em delta financeiro (Δ × OI × spot)")
-    vex_summary = _series_summary(strikes, vex_vals_m, "R$ mi em vega × OI (escala do provedor não confirmada)")
-    tex_summary = _series_summary(strikes, tex_cum_m, "R$ mi acumulado em theta × OI (base diária do arquivo)")
+    vex_summary = _series_summary(strikes, vex_vals_m, "mi em vega × OI (escala do provedor não confirmada)")
+    tex_summary = _series_summary(strikes, tex_cum_m, "mi acumulado em theta × OI (unidade bruta)")
 
     table_rows = ""
     for key, (num, name, reading, _note) in sorted(SCENARIOS.items(), key=lambda item: item[1][0]):
@@ -1398,6 +1577,8 @@ def build_html(
     )
 
     coverage_notes = []
+    if collection_warning.get("no_gamma"):
+        coverage_notes.append("Sem Gamma informado: " + _join_labels(collection_warning["no_gamma"]))
     if empty:
         coverage_notes.append("Vencimentos sem OI válido: " + _join_labels(empty))
     if missing:
@@ -1962,7 +2143,7 @@ def build_html(
     buildChart('chartVex', {
       type: 'bar',
       data: { labels: labels, datasets: [{
-        label: 'VEX (vega × OI, R$ mi; escala não confirmada)',
+        label: 'VEX (vega × OI, mi; escala não confirmada)',
         data: vexNet,
         backgroundColor: vexNet.map(function(v) { return v === null ? 'rgba(140,140,140,0.3)' : (v >= 0 ? 'rgba(46,107,191,0.55)' : 'rgba(184,114,10,0.55)'); }),
         borderColor: vexNet.map(function(v) { return v === null ? p.tick : (v >= 0 ? p.blue : p.amber); }),
@@ -1980,7 +2161,7 @@ def build_html(
     buildChart('chartTex', {
       type: 'line',
       data: { labels: labels, datasets: [{
-        label: 'TEX acumulado (R$ mi; theta × OI, base diária)',
+        label: 'TEX acumulado (mi; theta × OI, unidade bruta)',
         data: texCum,
         borderColor: p.gold,
         backgroundColor: 'rgba(184,114,10,0.12)',
@@ -2028,7 +2209,7 @@ def build_html(
 
 <main class="container">
 
-  <p class="method-note">Leitura descritiva e condicional dos sinais agregados, não previsão de direção, força ou probabilidade. Convenção modelada call+/put− (não representa posição observada de participantes); valores em R$ com multiplicador 1. GEX: R$ mi por movimento de 1% no spot. DEX: R$ em delta financeiro. VEX: Σ vega × OI, escala do provedor não confirmada. TEX: Σ theta × OI sob base diária do arquivo.</p>
+  <p class="method-note">Leitura descritiva e condicional dos sinais agregados, não previsão de direção, força ou probabilidade. Convenção modelada call+/put− (não representa posição observada de participantes); valores em R$ com multiplicador 1. GEX: R$ mi por movimento de 1% no spot. DEX: R$ em delta financeiro. VEX: Σ vega × OI, escala do provedor não confirmada. TEX legado: Σ theta × OI na unidade do arquivo. Base diária não confirmada.</p>
 
   <div class="stats-strip">
     <div class="stat-card">
@@ -2062,6 +2243,8 @@ def build_html(
       <div class="sub">{tex_sub}</div>
     </div>
   </div>
+
+  {per_strike.get("observed_detail", "")}
 
   <div class="main-row">
 
@@ -2110,7 +2293,7 @@ def build_html(
         </div>
         <div>
           <dt>TEX</dt>
-          <dd>Σ(theta × OI) em R$ mi sob a base diária do arquivo, multiplicador 1. O corte fixo de {_fmt_br(TEX_HIGH_THRESHOLD_M, 2)} mi é descritivo e não tem probabilidade validada.</dd>
+          <dd>Σ(theta × OI) em milhões de unidades brutas. A base diária do arquivo não foi confirmada. Multiplicador 1. O corte fixo de {_fmt_br(TEX_HIGH_THRESHOLD_M, 2)} mi é descritivo e não tem probabilidade validada.</dd>
         </div>
         <div>
           <dt>Gamma flip</dt>
@@ -2139,12 +2322,12 @@ def build_html(
       <div class="chart-fallback"><div class="fallback-title">Resumo textual</div><p>{escape(dex_summary)}</p></div>
     </div>
     <div class="chart-card">
-      <div class="chart-title">VEX por strike — R$ mi em vega × OI (escala não confirmada)</div>
+      <div class="chart-title">VEX por strike — mi em vega × OI (escala não confirmada)</div>
       <div class="chart-wrap"><canvas id="chartVex" role="img" aria-label="Gráfico de VEX por strike"></canvas></div>
       <div class="chart-fallback"><div class="fallback-title">Resumo textual</div><p>{escape(vex_summary)}</p></div>
     </div>
     <div class="chart-card">
-      <div class="chart-title">TEX acumulado por strike — R$ mi (theta × OI, base diária)</div>
+      <div class="chart-title">TEX acumulado por strike — mi (theta × OI, unidade bruta)</div>
       <div class="chart-wrap"><canvas id="chartTex" role="img" aria-label="Gráfico de TEX acumulado por strike"></canvas></div>
       <div class="chart-fallback"><div class="fallback-title">Resumo textual</div><p>{escape(tex_summary)}</p></div>
     </div>
@@ -2213,44 +2396,53 @@ def main():
 
     print(f"  Vencimentos encontrados: {list(expirations.keys())}")
 
-    # 2. Load all rows from all expirations
-    all_rows = []
+    files = [os.path.abspath(item["close"]) for item in expirations.values() if item.get("close")]
+    session = ingest_session(args.ref_date, files, data_dir=args.data_dir)
+    chains = {item["label"]: item["records"] for item in session["expiries"]}
+    expired = [label for label in expirations
+               if gamma_model._resolve_session_and_expiry_t(label, args.ref_tag, args.ref_date) == 0]
+    empty = [label for label in expirations if label not in chains and label not in expired]
     market_expiries = []
     model_expiries = []
-    expired_expiries = []
-    for venc, files in expirations.items():
-        if gamma_model._resolve_session_and_expiry_t(venc, args.ref_tag) == 0:
-            expired_expiries.append(venc)
-            print(f"    AVISO: {venc} vencido (T=0). Pulando.")
-            continue
-        try:
-            close_fp = files.get("close")
-            if not close_fp:
-                print(f"    AVISO: {venc} sem arquivo de fechamento. Pulando.")
-                continue
-
-            rows = load_b3(close_fp, venc, ref_date=args.ref_date)
-            vol_rows = load_volume_csv(files.get("volume"), venc)
-            all_rows.extend(rows)
-            model_expiries.append((venc, gamma_model.parse_csv(close_fp, ref_date=args.ref_date)))
-            print(f"    {venc}: {len(rows)} strikes carregados")
-            market_expiries.append(_build_expiry_market(venc, rows, vol_rows, args.ref_date))
-        except Exception as e:
-            print(f"    AVISO: erro ao ler {venc}: {e}")
+    all_rows = []
+    for label, rows in chains.items():
+        for row in rows:
+            for side in ("call", "put"):
+                for greek in ("gamma", "delta", "vega", "theta"):
+                    key = f"{side}_{greek}"
+                    row.setdefault(key, None)
+                    row[key + "_valid"] = greek_is_valid(row[key], greek)
+        all_rows.extend(rows)
+        profile_rows = [
+            {"strike": row["strike"], **{
+                f"{side[0]}_{field}": row.get(f"{side}_{field}")
+                for side in ("call", "put") for field in ("ticker", "oi", "iv", "bid", "ask")
+            }} for row in rows
+        ]
+        model_expiries.append((label, profile_rows))
+        volumes = load_volume_csv(expirations[label].get("volume"), label)
+        market_expiries.append(_build_expiry_market(label, rows, volumes, args.ref_date))
+        print(f"    {label}: {len(rows)} strikes carregados")
 
     if not all_rows:
-        print("  ERRO: Nenhum dado carregado dos CSVs.")
-        sys.exit(1)
+        sys.exit("Nenhum contrato válido nos arquivos da sessão.")
 
-    # 3. Aggregate exposures directly; retain raw Greek validity for coverage.
     per_strike = calc_greeks(all_rows, args.spot_d)
-    model = summarize_gamma_profiles(model_expiries, args.ref_tag, args.spot_d)
-    collection_warning = missing_previous_expiries(args.data_dir, args.ref_tag)
-    collection_warning["empty_expiries"] = model["empty_expiries"]
-    collection_warning["expired_expiries"] = expired_expiries
+    model = summarize_gamma_profiles(model_expiries, args.ref_tag, args.spot_d, session_iso=args.ref_date)
+    collection_warning = missing_previous_expiries(args.data_dir, args.ref_tag, args.ref_date)
+    collection_warning["empty_expiries"] = sorted(set(empty + model["empty_expiries"]))
+    collection_warning["expired_expiries"] = expired
     per_strike["collection_warning"] = collection_warning
-    if collection_warning["missing_expiries"]:
-        print("  AVISO: Vencimentos ativos ausentes versus D-1: " + ", ".join(collection_warning["missing_expiries"]))
+    incomplete = bool(collection_warning["missing_expiries"] or collection_warning["empty_expiries"])
+    if incomplete or any(row[side + "_oi"] is None for row in all_rows for side in ("call", "put")):
+        per_strike["coverage"] = dict.fromkeys(per_strike["coverage"])
+        model.update(flip=None, iv_coverage=None)
+    uncovered = [label for label, rows in chains.items()
+                 if not any(row[side + "_gamma_valid"] for row in rows for side in ("call", "put"))]
+    collection_warning["no_gamma"] = uncovered
+    per_strike["observed_detail"] = observed_detail(chains, args.spot_d, incomplete)
+
+    per_strike["observed_detail"] += research_detail(session, args, collection_warning)
 
     # 5. Aggregate totals (in millions)
     total_gex = sum(per_strike["gex_net"]) / 1e6 if per_strike["coverage"]["gamma"] == 1 else None

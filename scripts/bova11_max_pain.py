@@ -10,6 +10,10 @@ Dependência: pandas
 from __future__ import annotations
 
 from bova11_shared import parse_br_number, parse_b3_close_csv, tag_to_iso
+from bova11_position_changes import (
+    aggregate_walls, build_oi_surprises, history_oi_changes, liquidity_summary,
+    load_wall_history, pin_risk, wall_persistence,
+)
 from bova11_expiry_family import (
     finite_number, deduplicate_option_rows, raw_exposures_by_strike,
     weighted_atm_iv, week_from_label, expiration_inventory,
@@ -173,6 +177,11 @@ class ExpirationAnalysis:
     net_gex: float = 0
     exposure_coverage: dict = field(default_factory=dict)
     warnings: list = field(default_factory=list)
+    walls: dict = field(default_factory=dict)
+    pin_risk: dict = field(default_factory=dict)
+    liquidity: dict = field(default_factory=dict)
+    wall_persistence: dict = field(default_factory=dict)
+    oi_surprise: dict = field(default_factory=dict)
 
     @property
     def total_score(self) -> int:
@@ -478,6 +487,32 @@ def analyze_expiration(data_dir: Path, exp_cfg: dict, ref_date: date, spot: floa
     mp_curve_data = curve.to_dict("records")
     gex_chart = gex_df[["strike", "call_gex", "put_gex", "net_gex"]].astype(object).where(gex_df.notna(), None).to_dict("records")
 
+    position_rows = [dict(row, expiry_date=exp_cfg["exp_date"]) for row in df.to_dict("records")]
+    walls = aggregate_walls(position_rows, spot=spot, session_date=ref_date.isoformat())
+    pin = pin_risk(position_rows, spot=spot, session_date=ref_date.isoformat())
+    liquidity = liquidity_summary(position_rows, session_date=ref_date.isoformat())["summary"]
+    history_prev = load_wall_history(
+        data_dir, exp_cfg.get("raw_label") or exp_cfg["label"], ref_date.isoformat(), spot=spot,
+        exp_date=exp_cfg.get("exp_date"), exp_type=exp_cfg.get("exp_type"), max_sessions=20,
+    )
+    current_snapshot = {"date": ref_date.isoformat(), "spot": spot, "records": position_rows}
+    full_history = history_prev + [current_snapshot]
+    persist = {
+        f"{side}_{kind}": wall_persistence(full_history, side=side, wall_type=kind)
+        for side in ("call", "put") for kind in ("oi", "exposure")
+    }
+    history_changes = history_oi_changes(full_history)
+    current_changes = history_changes.get(ref_date.isoformat(), [])
+    prior_changes = {d: rows for d, rows in history_changes.items() if d < ref_date.isoformat()}
+    surprises = build_oi_surprises(
+        current_changes, prior_changes, forward=spot, session_date=ref_date.isoformat(),
+    )
+    valid_surprises = [item for item in surprises if item.get("status") == "ok"]
+    surprise_summary = {
+        "available": len(valid_surprises), "total": len(surprises),
+        "status": "ok" if valid_surprises else "N/D",
+        "top": sorted(valid_surprises, key=lambda item: abs(item.get("score") or 0.0), reverse=True)[:3],
+    }
     return ExpirationAnalysis(
         label=exp_cfg["label"],
         exp_date=exp_cfg["exp_date"],
@@ -496,6 +531,11 @@ def analyze_expiration(data_dir: Path, exp_cfg: dict, ref_date: date, spot: floa
         total_put_vol=total_put_vol,
         net_gex=net_gex,
         exposure_coverage=dict(gex_df.attrs),
+        walls=walls,
+        pin_risk=pin,
+        liquidity=liquidity,
+        wall_persistence=persist,
+        oi_surprise=surprise_summary,
     )
 
 
@@ -521,6 +561,81 @@ def _fmt_oi_total(a: ExpirationAnalysis) -> str:
     if a.total_call_oi is None or a.total_put_oi is None:
         return "N/A"
     return _fmt_k(a.total_call_oi + a.total_put_oi)
+
+
+def _fmt_pos(value, digits=2):
+    number = finite_number(value)
+    if number is None:
+        return "N/D"
+    return f"{number:,.{digits}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _fmt_pos_pct(value, digits=1):
+    number = finite_number(value)
+    if number is None:
+        return "N/D"
+    return f"{number * 100:.{digits}f}%".replace(".", ",")
+
+
+def _position_section_html(a: ExpirationAnalysis) -> str:
+    walls = a.walls or {}
+    pin = a.pin_risk or {}
+    liq = a.liquidity or {}
+    if not walls and not pin and not liq:
+        return ""
+    by_side = walls.get("by_side") or {}
+    def wall_line(side, kind):
+        wall = (by_side.get(side) or {}).get(f"by_{kind}")
+        if not wall:
+            return "N/D"
+        strike = _fmt_pos(wall.get("strike"), 2)
+        if kind == "oi":
+            return f"K{strike} · OI {_fmt_k(wall.get('value'))} · {_fmt_pos(wall.get('distance_pct'), 2)}% do spot"
+        return f"K{strike} · {_fmt_pos(wall.get('value'), 0)}/1% · {_fmt_pos(wall.get('distance_pct'), 2)}% do spot"
+    band = "N/D"
+    if finite_number(pin.get("band_lower")) is not None and finite_number(pin.get("band_upper")) is not None:
+        band = f"R$ {_fmt_pos(pin.get('band_lower'), 2)}–{_fmt_pos(pin.get('band_upper'), 2)}"
+    status = pin.get("status_label") or "Indicador descritivo — não é probabilidade"
+    km = "".join([
+        f'<div class="km"><span class="km-l">Parede OI calls</span><span class="km-v">{wall_line("call", "oi")}</span><span class="km-s">Sem identidade de participante</span></div>',
+        f'<div class="km"><span class="km-l">Parede exposição calls</span><span class="km-v">{wall_line("call", "exposure")}</span><span class="km-s">GEX bruto por strike</span></div>',
+        f'<div class="km"><span class="km-l">Parede OI puts</span><span class="km-v">{wall_line("put", "oi")}</span><span class="km-s">Sem identidade de participante</span></div>',
+        f'<div class="km"><span class="km-l">Parede exposição puts</span><span class="km-v">{wall_line("put", "exposure")}</span><span class="km-s">GEX bruto por strike</span></div>',
+        f'<div class="km"><span class="km-l">Pin risk — OI ±1 strike</span><span class="km-v">{_fmt_pos_pct(pin.get("oi_fraction"))}</span><span class="km-s">Banda {band} · descritivo</span></div>',
+        f'<div class="km"><span class="km-l">Pin risk — gamma bruto</span><span class="km-v">{_fmt_pos_pct(pin.get("gross_gamma_share"))}</span><span class="km-s">Dominante K{_fmt_pos(pin.get("dominant_strike"), 2)} · dist. {_fmt_pos(pin.get("distance_to_dominant_strike"), 2)}</span></div>',
+        f'<div class="km"><span class="km-l">Spread mediano</span><span class="km-v">{("N/D" if finite_number(liq.get("spread_pct_median")) is None else _fmt_pos(liq.get("spread_pct_median"), 2) + "%")}</span><span class="km-s">OI cotado bilateral {_fmt_pos_pct(liq.get("quoted_oi_fraction"))} · unilaterais {liq.get("unilateral_count", 0)}</span></div>',
+    ])
+    persist = a.wall_persistence or {}
+    def persist_line(key):
+        item = persist.get(key) or {}
+        if item.get("status") != "ok":
+            return "N/D — " + str(item.get("reason") or "histórico insuficiente")
+        speed = finite_number(item.get("speed_brl_per_session"))
+        speed_txt = "N/D" if speed is None else f"{_fmt_pos(speed, 0)}/pregão"
+        return (f"K{_fmt_pos(item.get('top_strike'), 2)} · {item.get('consecutive_sessions')} sessões · "
+                f"velocidade {speed_txt} · dist. {_fmt_pos(item.get('distance_pct'), 2)}%")
+    surprise = a.oi_surprise or {}
+    if surprise.get("status") == "ok" and surprise.get("top"):
+        sur_txt = "; ".join(
+            f"{item.get('ticker')} ΔOI {_fmt_pos(item.get('delta_oi'), 0)} · score {_fmt_pos(item.get('score'), 2)}"
+            for item in (surprise.get("top") or [])
+        )
+        sur_note = f"{surprise.get('available')}/{surprise.get('total')} contratos com surpresa disponível"
+    else:
+        sur_txt = "N/D — janela curta de sessões comparáveis"
+        sur_note = "MAD zero ou histórico insuficiente mantém N/D"
+    km += "".join([
+        f'<div class="km"><span class="km-l">Persistência OI calls</span><span class="km-v">{persist_line("call_oi")}</span><span class="km-s">Sessões no topo; reinicia em lacuna</span></div>',
+        f'<div class="km"><span class="km-l">Persistência OI puts</span><span class="km-v">{persist_line("put_oi")}</span><span class="km-s">Sessões no topo; reinicia em lacuna</span></div>',
+        f'<div class="km"><span class="km-l">Persistência exposição calls</span><span class="km-v">{persist_line("call_exposure")}</span><span class="km-s">Velocidade em R$/pregão</span></div>',
+        f'<div class="km"><span class="km-l">Persistência exposição puts</span><span class="km-v">{persist_line("put_exposure")}</span><span class="km-s">Velocidade em R$/pregão</span></div>',
+        f'<div class="km"><span class="km-l">Surpresa de ΔOI</span><span class="km-v">{sur_txt}</span><span class="km-s">{sur_note}</span></div>',
+    ])
+    return (
+        '<div class="criteria-box"><h3>Paredes, persistência, pin risk e liquidez</h3>'
+        f'<div class="key-metrics">{km}</div>'
+        f'<p class="note">{status}. Paredes e surpresa não identificam participante; o indicador de pin risk não é probabilidade sem validação histórica.</p></div>'
+    )
 
 
 def build_exp_card_html(a: ExpirationAnalysis, idx: int) -> str:
@@ -610,6 +725,8 @@ def build_exp_card_html(a: ExpirationAnalysis, idx: int) -> str:
         <h3>Critérios descritivos — {score_pts} pontos (não é probabilidade)</h3>
         {criteria_rows}
       </div>
+
+      {_position_section_html(a)}
 
       <div class="charts-row">
         <div class="mini-chart">
