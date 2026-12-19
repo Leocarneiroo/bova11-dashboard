@@ -349,6 +349,9 @@ def to_curve_payload(curve: Dict[float, dict], spot: float, model=None, strike_m
         "call": [calls[i] for i in visible],
         "put": [puts[i] for i in visible],
         "net": [nets[i] for i in visible],
+        "chart_net": [nets[i] if nets[i] is not None else (
+            curve[strikes[i]].get("net_available") if curve[strikes[i]].get("oi_with_gamma") else None
+        ) for i in visible],
         "spot": spot,
         "flip": model_flip,
         "spot_profile": model.get("profile", []) if model else [],
@@ -691,15 +694,16 @@ function makeLineChart(canvasId, labels, datasets, yTitle, plugins=[]){
         tooltip: {callbacks:{label: ctx => `${ctx.dataset.label}: ${fmtNum(ctx.parsed.y)} R$/1%`}}
       },
       scales: {
-        x: {ticks:{color:muted, maxRotation:45, autoSkip:true}, grid:{color:line}, title:{display:true, text:'Strike (R$)', color:muted}},
+        x: {ticks:{color:muted, maxRotation:45, autoSkip:true}, grid:{color:line}, title:{display:true, text:canvasId === 'gamma' ? 'Strike (R$)' : 'Spot simulado (R$)', color:muted}},
         y: {ticks:{color:muted, callback: v => fmtNum(v)}, grid:{color:line}, title:{display:true, text:yTitle, color:muted}}
       }
     }
   });
 }
 function drawStatic(c){
-  const pos = c.net.map(v => v != null && v > 0 ? v : null);
-  const neg = c.net.map(v => v != null && v < 0 ? v : null);
+  const net = c.chart_net || c.net;
+  const pos = net.map(v => v != null && v > 0 ? v : null);
+  const neg = net.map(v => v != null && v < 0 ? v : null);
   const spotIdx = c.strikes.length ? c.strikes.reduce((best, s, i) => Math.abs(s-c.spot) < Math.abs(c.strikes[best]-c.spot) ? i : best, 0) : 0;
   const vlinePlugin = {id:'vline', afterDatasetsDraw(ch){
     const {ctx, chartArea:{top,bottom}, scales:{x}} = ch; if (!c.strikes.length) return;
@@ -710,14 +714,14 @@ function drawStatic(c){
   chartStatic = makeLineChart('gamma', c.strikes.map(s => nf(s)), [
     {label:'Positivo', data:pos, borderColor:cssVar('--green'), backgroundColor:'rgba(34,197,94,.20)', fill:true, pointRadius:0, tension:.25},
     {label:'Negativo', data:neg, borderColor:cssVar('--red'), backgroundColor:'rgba(239,68,68,.20)', fill:true, pointRadius:0, tension:.25},
-    {label:'GEX líquido por strike', data:c.net, borderColor:cssVar('--gold'), pointRadius:0, tension:.25, fill:false},
+    {label:'GEX líquido por strike', data:net, borderColor:cssVar('--gold'), pointRadius:2, tension:.25, fill:false},
   ], 'GEX estático · R$ por 1%', [vlinePlugin]);
 }
 function drawModeled(c){
-  const profile = c.spot_profile || [];
+  const profile = c.estimated_profile || c.spot_profile || [];
   if (chartModeled) chartModeled.destroy();
   chartModeled = makeLineChart('gammaModeled', profile.map(r => nf(r.spot)),
-    [{label:'GEX modelado por spot', data:profile.map(r => r.gex_net), borderColor:cssVar('--blue'), backgroundColor:'rgba(37,99,235,.16)', fill:true, pointRadius:0, tension:.25}],
+    [{label:'GEX modelado por spot', data:profile.map(r => r.gex_net ?? (r.oi_with_iv > 0 ? r.partial_gex_net : null)), borderColor:cssVar('--blue'), backgroundColor:'rgba(37,99,235,.16)', fill:true, pointRadius:0, tension:.25}],
     'GEX modelado · R$ por 1%');
 }
 function showFallback(message){
@@ -734,14 +738,19 @@ function setView(mode){
   document.getElementById('btnModeled').setAttribute('aria-pressed', String(mode === 'modeled'));
   document.getElementById('staticChartBox').style.display = mode === 'static' ? '' : 'none';
   document.getElementById('modeledChartBox').style.display = mode === 'modeled' ? '' : 'none';
-  document.getElementById('methodNote').textContent = mode === 'static'
-    ? 'Visão estática: GEX por strike com gamma do CSV B3; não é o flip modelado.'
-    : 'Visão modelada: GEX(spot) por Merton/Black-Scholes; flip exige cobertura completa de IV.';
+
   draw();
 }
 function draw(){
   const c = DATA.curves[document.getElementById('mode').value];
   if (!c) return;
+  const isStatic = viewMode === 'static';
+  const estimated = c.estimated_profile && (!isStatic || !c.gamma_coverage);
+  const coverage = estimated ? c.estimated_coverage : isStatic ? c.gamma_coverage : c.iv_coverage;
+  const source = estimated ? 'Estimativa com IV reconstruída' : isStatic ? 'Gamma informado' : 'Modelo com IV observada';
+  document.getElementById('methodNote').textContent = source + (coverage < 1 ? ' · parcial' : '') +
+    ' · cobertura por OI ' + (coverage == null ? 'desconhecida' : nf(100*coverage)+'%') +
+    (coverage > 0 ? '. Cartões e tabelas preservam os totais completos.' : '. Sem dados suficientes para a curva.');
   updateCards(c);
   updateTextDetails(c);
   document.getElementById('staticChartBox').style.display = viewMode === 'static' ? '' : 'none';
@@ -829,6 +838,32 @@ def main() -> None:
     model = summarize_gamma_profiles(model_expiries, args.ref_tag, float(spot), session_iso=ref_iso)
     model_rows_by_expiry = dict(model_expiries)
     previous = previous_session_context(args.data_dir, args.ref_tag, ref_iso, args.spot_history_file)
+    if any(not c["iv_coverage"] for c in curves.values()):
+        reconstructed = gamma_model.reconstruct_chart_rows(
+            args.data_dir, ref_iso, float(spot), previous.get("previous_iso"),
+            previous.get("previous_spot"), model_rows_by_expiry)
+        for label, rows in reconstructed.items():
+            if label not in curves:
+                continue
+            curve = curves[label]
+            estimate = gamma_model.gamma_profile_summary(rows, label, args.ref_tag, float(spot), session_iso=ref_iso)
+            curve["estimated_profile"] = estimate["profile"]
+            curve["estimated_coverage"] = estimate["iv_coverage"]
+            if not curve["gamma_coverage"]:
+                context = gamma_model.resolve_pricing_context(rows, label, args.ref_tag, spot, session_iso=ref_iso)
+                by_strike = {}
+                for row in rows:
+                    strike = row["strike"]
+                    for side, sign in (("c", 1), ("p", -1)):
+                        oi = row.get(side + "_oi")
+                        sigma = gamma_model._sigma_from_iv(row.get(side + "_iv"))
+                        if not oi or not sigma:
+                            continue
+                        gamma = gamma_model.bs_gamma(spot=spot, strike=strike, sigma=sigma,
+                            t=context["t_years"], r=context["rate"], q=context["q"])
+                        if gamma is not None:
+                            by_strike[strike] = by_strike.get(strike, 0) + sign * gamma * oi * spot ** 2 * 0.01
+                curve["chart_net"] = [by_strike.get(k) for k in curve["strikes"]]
     stability = exposure_scenarios.model_flip_stability(
         model_rows_by_expiry, args.ref_tag, float(spot), session_iso=ref_iso,
         prev_per_exp_rows=previous.get("rows") if previous.get("available") else None,

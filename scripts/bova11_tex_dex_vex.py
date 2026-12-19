@@ -481,6 +481,8 @@ def build_unified_spot_profile(rows, venc_name, tag_d, spot_range, spot_ref=None
     oi_known = all(finite_number(r.get(f'{side}_oi')) is not None and r[f'{side}_oi'] >= 0 for r in rows for side in ('c', 'p'))
     oi_total = sum(float(r[f'{side}_oi']) for r in rows for side in ('c', 'p')) if oi_known else None
     oi_with_iv = sum(float(r.get(f'{side}_oi') or 0) for r in rows for side in ('c', 'p') if finite_number(r.get(f'{side}_oi')) is not None and r[f'{side}_oi'] >= 0 and _sigma_from_iv(r.get(f'{side}_iv')))
+    covered_sides = {side for side in ('call', 'put') if any(
+        (r.get(side[0] + '_oi') or 0) > 0 and _sigma_from_iv(r.get(side[0] + '_iv')) for r in rows)}
     if not t_years or t_years <= 0:
         oi_with_iv = 0.0
     profile = []
@@ -537,6 +539,8 @@ def build_unified_spot_profile(rows, venc_name, tag_d, spot_range, spot_ref=None
                     row['cex_put'] += (p_charm / 365.0) * p_oi
 
         for prefix in ('gex', 'dex_retail', 'dex_fm', 'vex', 'vega', 'tex', 'cex'):
+            for side in ('call', 'put'):
+                row[f'partial_{prefix}_{side}'] = row[f'{prefix}_{side}'] if side in covered_sides else None
             row[f'partial_{prefix}_net'] = row[f'{prefix}_call'] + row[f'{prefix}_put']
         for short, side in (('c', 'call'), ('p', 'put')):
             if any(finite_number(r.get(f'{short}_oi')) is None or r[f'{short}_oi'] < 0 or (r[f'{short}_oi'] > 0 and not _sigma_from_iv(r.get(f'{short}_iv'))) for r in rows):
@@ -616,6 +620,40 @@ def build_vega_profile(rows, venc_name, tag_d, spot_range, spot_ref=None, rate=D
     return _metric_profile(build_unified_spot_profile(rows, venc_name, tag_d, spot_range, spot_ref=spot_ref, rate=rate), 'vega')
 
 
+def reconstruct_chart_rows(data_dir, day, spot, previous_day, previous_spot, chains):
+    """Recupera somente IV para exibição de vencimentos sem curva observada."""
+    from bova11_ingest import discover_session_files, ingest_session
+    from bova11_iv_surface import build_iv_surface
+
+    def load(date):
+        return ingest_session(date, discover_session_files(date, data_dir), data_dir)
+
+    prior = None
+    if previous_day and previous_day < day and previous_spot:
+        prior = build_iv_surface(load(previous_day), session_date=previous_day,
+                                 spot=previous_spot, rate=DEFAULT_RATE, allow_approximate=True)
+    surface = build_iv_surface(load(day), session_date=day, spot=spot, rate=DEFAULT_RATE,
+                               previous_records=prior, previous_session_date=previous_day,
+                               previous_spot=previous_spot, allow_approximate=True)
+    lookup = {(r["expiry"], r["strike"], r["side"][0], r["ticker"]): r["iv_percent"]
+              for r in surface["records"] if r["iv_percent"] is not None}
+    result = {}
+    for label, rows in chains.items():
+        if any(r.get(side + "_oi") and _sigma_from_iv(r.get(side + "_iv"))
+               for r in rows for side in ("c", "p")):
+            continue
+        copies = [r.copy() for r in rows]
+        for row in copies:
+            for side in ("c", "p"):
+                key = (label, row["strike"], side, row.get(side + "_ticker"))
+                if key in lookup:
+                    row[side + "_iv"] = lookup[key]
+        if any(r.get(side + "_oi") and _sigma_from_iv(r.get(side + "_iv"))
+               for r in copies for side in ("c", "p")):
+            result[label] = copies
+    return result
+
+
 def aggregate_spot_profiles(per_exp_profiles):
     """Agrega perfis por spot entre múltiplos vencimentos."""
     agg = {}
@@ -628,7 +666,8 @@ def aggregate_spot_profiles(per_exp_profiles):
             agg[spot]['collection_complete'] &= row.get('oi_total') is not None and bool(row.get('oi_total') or row.get('iv_coverage') == 1)
             for key in row:
                 if key.startswith('partial_'):
-                    agg[spot][key] = agg[spot].get(key, 0.0) + (row[key] or 0.0)
+                    if row[key] is not None:
+                        agg[spot][key] = agg[spot].get(key, 0.0) + row[key]
             for key in PROFILE_VALUE_KEYS:
                 value = row.get(key)
                 agg[spot][key] = agg[spot][key] + float(value) if agg[spot][key] is not None and value is not None else None
@@ -831,7 +870,7 @@ def fmt_num(v):
         return f"{sign}{abs_v/1e3:.0f}k"
     return f"{sign}{abs_v:.0f}"
 
-def generate_html(agg, iv_ctx, tag_d1, tag_d, label_d1, label_d, spot_d1, spot_d, per_exp_data, exp_keys, missing_expiries=(), estimated=None, *, output_file=None, hedge=None):
+def generate_html(agg, iv_ctx, tag_d1, tag_d, label_d1, label_d, spot_d1, spot_d, per_exp_data, exp_keys, missing_expiries=(), estimated=None, *, output_file=None, hedge=None, chart_estimates=None):
     # Gera o HTML e, com output_file, grava um script de dados por vencimento.
     PALETTE = ["#f85149", "#58a6ff", "#3fb950", "#d29922", "#bc8cff", "#ffa657", "#79c0ff"]
 
@@ -861,7 +900,8 @@ def generate_html(agg, iv_ctx, tag_d1, tag_d, label_d1, label_d, spot_d1, spot_d
     estimated = estimated or {}
     per_exp_serialized = serialize_profile_data(per_exp_data)
     expiry_profiles = {
-        name: {'observed': per_exp_serialized.get(name, []), 'estimated': estimated.get(name)}
+        name: {'observed': per_exp_serialized.get(name, []), 'estimated': estimated.get(name),
+               'reconstructed': (chart_estimates or {}).get(name)}
         for name in ordered_exp_keys
     }
     expiry_files = {}
@@ -1143,6 +1183,16 @@ function expiryLabel(k) {
     const [y, m, d] = iso.split('-');
     return `${k} · ${d}/${m}/${y}`;
 }
+function displayRows(profile) {
+    return (profile.reconstructed || profile.observed || []).map(row => {
+        if (row.gex_net != null || !(row.oi_with_iv > 0)) return row;
+        const displayed = {...row};
+        for (const [key, value] of Object.entries(row)) {
+            if (key.startsWith('partial_') && row[key.slice(8)] == null) displayed[key.slice(8)] = value;
+        }
+        return displayed;
+    });
+}
 function unpack(data) {
     const rows = Array.isArray(data) ? data : [];
     const val = (r, key, scale=1) => r[key] == null ? null : r[key] / scale;
@@ -1195,7 +1245,7 @@ function createChart(id, profile) {
     const def = CHART_DEFS[id];
     const canvas = document.getElementById(def.canvas);
     if (!canvas) return null;
-    const p = unpack(profile.observed);
+    const p = unpack(displayRows(profile));
     const baseSets = makeAreaDatasets(p[def.datasets[0]], p[def.datasets[1]], p[def.datasets[2]], ...def.labels);
     const datasets = def.datasets.map((key, i) => {
         const item = baseSets[i];
@@ -1210,7 +1260,7 @@ function createChart(id, profile) {
 }
 function updateChartInstance(chart, id, profile) {
     const def = CHART_DEFS[id];
-    const p = unpack(profile.observed);
+    const p = unpack(displayRows(profile));
     chart.data.labels = p.spots;
     def.datasets.forEach((key, i) => { chart.data.datasets[i].data = p[key]; });
     chart.update();
@@ -1233,7 +1283,7 @@ function enableFallback(message) {
 }
 function metricPrefix(greek) { return greek === 'dex' ? {prefix:'dex_fm', title:'DEX formador'} : greek === 'vega' ? {prefix:'vega', title:'Vega'} : {prefix:greek, title:greek.toUpperCase()}; }
 function fallbackText(profile, greek) {
-    const rows = profile.observed || [];
+    const rows = displayRows(profile);
     const p = metricPrefix(greek);
     const closest = rows.reduce((a,b) => Math.abs(a.spot - SPOT_CURRENT) <= Math.abs(b.spot - SPOT_CURRENT) ? a : b, rows[0] || {});
     const val = closest ? closest[p.prefix + '_net'] : null;
@@ -1241,7 +1291,7 @@ function fallbackText(profile, greek) {
     return `${greek.toUpperCase()}: valor no spot ${nfShort(val)} (${unit}). Cobertura de IV: ${closest && closest.iv_coverage != null ? (100*closest.iv_coverage).toFixed(1)+'%' : 'N/A'}.`;
 }
 function renderCards(greek, profile) {
-    const rows = profile.observed || [];
+    const rows = displayRows(profile);
     const el = document.getElementById('cards-' + greek);
     if (!el) return;
     const spec = {
@@ -1252,6 +1302,8 @@ function renderCards(greek, profile) {
         tex: {key:'tex_net', label:'TEX líquido'},
         cex: {key:'cex_net', label:'CEX líquido'},
     }[greek];
+    const partial = (profile.reconstructed || profile.observed || []).some(r => r[spec.key] == null);
+    const scope = (profile.reconstructed ? 'Estimativa com IV reconstruída' : 'IV observada') + (partial ? ' · parcial' : '');
     const valid = rows.filter(r => r[spec.key] !== null && r[spec.key] !== undefined && Number.isFinite(r[spec.key]));
     const closest = rows.reduce((best, row) => Math.abs(row.spot - SPOT_CURRENT) < Math.abs(best.spot - SPOT_CURRENT) ? row : best, rows[0] || {});
     const maxRow = valid.length ? valid.reduce((a,b) => a[spec.key] > b[spec.key] ? a : b) : null;
@@ -1259,15 +1311,17 @@ function renderCards(greek, profile) {
     const current = closest ? closest[spec.key] : null;
     const card = (label, value, sign) => `<div class="card"><div class="card-label">${escapeHtml(label)}</div><div class="card-value ${signClass(value)}">${nfShort(value)}</div><div class="card-sign">${sign === undefined ? signText(value) : escapeHtml(sign)}</div></div>`;
     let html = '';
-    html += card(`${spec.label} no spot`, current);
+    html += card(`${spec.label} no spot · ${scope}`, current);
     html += card('Spot máximo (+)', maxRow ? maxRow.spot : null, maxRow ? `R$ ${nf(maxRow.spot,1)}` : undefined);
     html += card('Spot mínimo (−)', minRow ? minRow.spot : null, minRow ? `R$ ${nf(minRow.spot,1)}` : undefined);
     if (spec.altKey) html += card(`${spec.altLabel} no spot`, closest ? closest[spec.altKey] : null);
-    const coverage = closest && closest.iv_coverage != null ? (100 * closest.iv_coverage).toLocaleString('pt-BR', {maximumFractionDigits:1}) + '%' : 'N/A';
-    html += `<div class="card"><div class="card-label">Cobertura de IV do selecionado</div><div class="card-value neutral">${escapeHtml(coverage)}</div><div class="card-sign">OI com IV observada</div></div>`;
+    const coverage = closest && closest.oi_total > 0 && closest.iv_coverage != null ? (100 * closest.iv_coverage).toLocaleString('pt-BR', {maximumFractionDigits:1}) + '%' : 'N/A';
+    html += `<div class="card"><div class="card-label">Cobertura de IV do selecionado</div><div class="card-value neutral">${escapeHtml(coverage)}</div><div class="card-sign">${scope}</div></div>`;
     el.innerHTML = html;
     const crit = document.getElementById('profileCoverage');
-    if (crit) crit.textContent = `Cobertura de IV do vencimento selecionado: ${coverage}. Dados ausentes: N/A (nunca zero).`;
+    if (crit) crit.textContent = valid.length
+        ? `${scope} · cobertura de IV por OI ${coverage}. Curvas e cartões incluem apenas as séries disponíveis.`
+        : 'Sem OI com IV utilizável neste vencimento. Curvas indisponíveis.';
     const fb = document.getElementById('fallback-' + greek);
     if (fb) fb.textContent = fallbackText(profile, greek);
 }
@@ -1629,12 +1683,19 @@ def main():
         {**per_exp_rows_d, **dict.fromkeys(missing_expiries)}, tag_d, spot_d, session_iso=session_iso_d, rate=DEFAULT_RATE,
         expiry_dates={name: expiry_label_to_iso_nearest(name, session_iso_d) for name in exp_keys},
     )
+    chart_estimates = {}
+    if session_iso_d and any(not profile or not profile[0]['oi_with_iv'] for profile in per_exp_data.values()):
+        reconstructed = reconstruct_chart_rows(DATA_DIR, session_iso_d, spot_d, session_iso_d1,
+                                               spot_d1, per_exp_rows_d)
+        for label, rows in reconstructed.items():
+            chart_estimates[label] = build_unified_spot_profile(
+                rows, label, tag_d, spot_grid, spot_ref=spot_d, session_iso=session_iso_d)
     with TemporaryDirectory(dir=OUTPUT_DIR) as directory:
         staged_report = Path(directory) / output_file.name
         html_content = generate_html(
             agg, iv_ctx_final, tag_d1, tag_d, label_d1, label_d, spot_d1, spot_d,
             per_exp_data, exp_keys, missing_expiries=missing_expiries,
-            estimated=estimated, output_file=staged_report, hedge=hedge_payload,
+            estimated=estimated, output_file=staged_report, hedge=hedge_payload, chart_estimates=chart_estimates,
         )
         staged_report.write_text(html_content, encoding='utf-8')
         for script in staged_report.parent.glob('*.js'):

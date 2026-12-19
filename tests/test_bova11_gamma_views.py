@@ -104,6 +104,8 @@ class GammaViewsTests(unittest.TestCase):
             path = write_csv(folder, gamma_missing=True)
             curve = market.parse_gamma_curve(path, "16 out Mensal", 190)
             payload = market.to_curve_payload(curve, 190)
+        self.assertEqual(payload["net"], [None, None])
+        self.assertAlmostEqual(sum(payload["chart_net"]), -.02 * 110 * 190**2 * .01)
         self.assertAlmostEqual(payload.get("gamma_coverage", -1), 110 / 420)
         self.assertIsNone(payload.get("regime"))
 
@@ -115,6 +117,9 @@ class GammaViewsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             rows = diagnostic.load_b3(write_csv(folder, gamma_missing=True))
         result = diagnostic.calc_greeks(rows, 190)
+        self.assertEqual(result["oi_total"], 420)
+        self.assertEqual(result["gex_net"], [None, None])
+        self.assertAlmostEqual(sum(result["contributions"]["gex"]), -.02 * 110 * 190**2 * .01)
         self.assertAlmostEqual(result.get("coverage", {}).get("gamma", -1), 110 / 420)
 
     def test_visual_strike_limits_preserve_total_and_model_flip(self):

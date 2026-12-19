@@ -255,6 +255,7 @@ def calc_greeks(rows: list, spot: float) -> dict:
     tex_net_list = []
     gex_call_list = []
     gex_put_list = []
+    contributions = {k: {} for k in ("gex", "dex", "vex", "tex")}
 
     oi_known = all(r[f"{side}_oi"] is not None for r in rows for side in ("call", "put"))
     oi_total = sum(r["call_oi"] + r["put_oi"] for r in rows) if oi_known else None
@@ -294,6 +295,16 @@ def calc_greeks(rows: list, spot: float) -> dict:
             put_oi=p_oi,
         )
 
+        for prefix, greek, call, put in (
+            ("gex", "gamma", gex_call, gex_put), ("dex", "delta", dex_call, dex_put),
+            ("vex", "vega", vex_call, vex_put), ("tex", "theta", tex_call, tex_put),
+        ):
+            for side, value in (("call", call), ("put", put)):
+                key = f"{side}_{greek}"
+                if (r[f"{side}_oi"] or 0) > 0 and r.get(key + "_valid", r.get(key) is not None):
+                    series = contributions[prefix]
+                    series[s] = series.get(s, 0) + value
+
         strikes.append(s)
         gex_net_list.append(gex_net)
         dex_net_list.append(dex_net)
@@ -319,7 +330,9 @@ def calc_greeks(rows: list, spot: float) -> dict:
                     if prefix == "gex":
                         values[f"gex_{side}"] = None
     sorted_strikes = sorted(by_strike)
-    return {"strikes": sorted_strikes, "coverage": coverage,
+    return {"strikes": sorted_strikes, "coverage": coverage, "oi_total": oi_total,
+            "contributions": {key: [series.get(k) for k in sorted_strikes]
+                              for key, series in contributions.items()},
             **{key: [by_strike[strike][key] for strike in sorted_strikes] for key in result if key != "strikes"}}
 
 
@@ -1524,17 +1537,36 @@ def build_html(
     pct_str = f"{pct_sign}{_fmt_br(pct_change, 2)}%"
 
     strikes = list(per_strike.get("strikes") or [])
-    gex_vals_m = [None if v is None else round(v / 1e6, 4) for v in (per_strike.get("gex_net") or [])]
-    dex_vals_m = [None if v is None else round(v / 1e6, 4) for v in (per_strike.get("dex_net") or [])]
-    vex_vals_m = [None if v is None else round(v / 1e6, 4) for v in (per_strike.get("vex_net") or [])]
-    tex_vals_m = [None if v is None else round(v / 1e6, 4) for v in (per_strike.get("tex_net") or [])]
+    def display_series(key, total, text, subtitle, greek):
+        values = per_strike.get(key + "_net") or []
+        if total is None and key in per_strike.get("contributions", {}):
+            values = per_strike["contributions"][key]
+            known = [v for v in values if v is not None]
+            if known:
+                text = _fmt_exposure_br(sum(known) / 1e6)
+                subtitle = f"Parcial · cobertura OI {_fmt_pct_br(coverage.get(greek))}"
+        return [None if v is None else round(v / 1e6, 4) for v in values], text, subtitle
+
+    gex_vals_m, gex_str, gex_sub = display_series("gex", total_gex, gex_str, gex_sub, "gamma")
+    dex_vals_m, dex_str, dex_sub = display_series("dex", total_dex, dex_str, dex_sub, "delta")
+    vex_vals_m, vex_str, vex_sub = display_series("vex", total_vex, vex_str, vex_sub, "vega")
+    tex_vals_m, tex_str, tex_sub = display_series("tex", total_tex, tex_str, tex_sub, "theta")
+    partial_charts = any(x is None for x in (total_gex, total_dex, total_vex, total_tex))
+    oi = per_strike.get("oi_total")
+    oi_text = f"{oi:,.0f}".replace(",", ".") if oi is not None else "N/A"
     tex_cum_m = _cumulative_values(tex_vals_m)
+    if total_tex is None:
+        acc = 0
+        for i, value in enumerate(tex_vals_m):
+            if value is not None:
+                acc += value
+                tex_cum_m[i] = round(acc, 4)
 
     chart_strikes = json.dumps(strikes)
     chart_gex_net = json.dumps(gex_vals_m)
     chart_dex_net = json.dumps(dex_vals_m)
     chart_vex_net = json.dumps(vex_vals_m)
-    chart_tex_net = json.dumps(tex_vals_m)
+    chart_tex_net = json.dumps(tex_cum_m)
 
     gex_summary = _series_summary(strikes, gex_vals_m, "R$ mi por movimento de 1% no spot")
     dex_summary = _series_summary(strikes, dex_vals_m, "R$ mi em delta financeiro (Δ × OI × spot)")
@@ -2152,12 +2184,7 @@ def build_html(
       options: makeOpts()
     });
 
-    var acc = 0;
-    var texCum = texNet.map(function(v) {
-      if (acc === null || v === null) { acc = null; return null; }
-      acc = acc + v;
-      return Math.round(acc * 100) / 100;
-    });
+    var texCum = texNet;
     buildChart('chartTex', {
       type: 'line',
       data: { labels: labels, datasets: [{
@@ -2305,11 +2332,13 @@ def build_html(
 
   <section class="coverage-card" aria-labelledby="coverage-heading">
     <div class="card-title" id="coverage-heading">Cobertura e ressalvas</div>
+    <p class="method-note">OI informado nos vencimentos carregados · {oi_text} contratos. A cobertura indica a parcela desse OI com cada grega disponível.</p>
     <div class="coverage-grid">{coverage_items}</div>
     <ul class="coverage-notes">{coverage_notes_html}</ul>
   </section>
 
   <div class="section-title">Séries por strike</div>
+  {'<p class="method-note">Séries parciais · somente contribuições observadas. O TEX acumula as parcelas disponíveis. Lacunas indicam ausência de dados.</p>' if partial_charts else ''}
   <div class="charts-grid">
     <div class="chart-card">
       <div class="chart-title">GEX estático por strike — R$ mi por 1% no spot</div>

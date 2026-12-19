@@ -266,6 +266,16 @@ class TexDexVexCharmTests(unittest.TestCase):
         self.assertAlmostEqual(row["cex_put"], expected_put, places=12)
         self.assertAlmostEqual(row["cex_net"], expected_call + expected_put, places=12)
 
+    def test_partial_charts_preserve_observed_side_without_inventing_a_total(self):
+        rows = [{"strike": 100, "c_oi": 1200, "p_oi": 800, "c_iv": 22, "p_iv": None}]
+        profile = mod.build_unified_spot_profile(rows, "8 mai W2", "29abr", [100], rate=0)
+        agg = mod.aggregate_spot_profiles([profile])[0]
+        for key in ("gex", "dex_fm", "tex", "vex"):
+            self.assertIsNone(agg[key + "_net"])
+            self.assertIsNone(agg.get("partial_" + key + "_put"))
+            self.assertEqual(agg["partial_" + key + "_net"], agg[key + "_call"])
+        self.assertAlmostEqual(agg["iv_coverage"], .6)
+
     def test_build_cex_profile_preserves_unknown_when_iv_is_missing(self):
         rows = [
             {"strike": 100.0, "c_oi": 1200.0, "p_oi": 800.0, "c_iv": None, "p_iv": None},
