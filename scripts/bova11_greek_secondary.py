@@ -332,6 +332,42 @@ def build_report(a1, a2, path, d1=None, d2=None, spots=None):
           100 * a1['n_noiv_all'] / a1['n_legs'], d1.strftime('%d/%m/%Y'),
           100 * a2['n_noiv_all'] / a2['n_legs'], d2.strftime('%d/%m/%Y')))
     w('')
+    if not a2['by_exp'] or a2['oi_iv'] == 0:
+        w('## 3. Disponibilidade das gregas secundárias em %s' % d2.strftime('%d/%m/%Y'))
+        w('')
+        w('Em **%s** nenhum contrato com OI tem IV observada (cobertura %.0f%%; %.0fM de %.0fM). '
+          'Sem IV, as gregas secundárias não podem ser calculadas: os valores ficam '
+          '**indisponíveis** e não são preenchidos com zero.' % (
+              d2.strftime('%d/%m/%Y'),
+              100 * a2['oi_iv'] / a2['oi_all'] if a2['oi_all'] else 0,
+              a2['oi_iv'] / 1e6, a2['oi_all'] / 1e6))
+        w('')
+        w('Referência histórica de **%s** (não é %s):' % (
+            d1.strftime('%d/%m/%Y'), d2.strftime('%d/%m/%Y')))
+        w('')
+        w('| Grega (unidade) | %s |' % d1.strftime('%d/%m'))
+        w('|---|---:|')
+        for key, name, fmt in (
+            ('cex', 'CEX — charm/dia × OI (cotas/dia)', mil),
+            ('vanna', 'Vanna × OI (cotas por 1,00 de σ)', _fmt_big),
+            ('vega', 'Vega × OI (R$ por 1,00 de σ)', _fmt_money),
+            ('vomma', 'Vomma × OI (R$ por 1,00 de σ²)', sci),
+            ('color', 'Color × OI (gamma/dia)', sci),
+            ('speed', 'Speed × OI (gamma/R$)', sci),
+        ):
+            v1 = a1['total'].get(key, 0.0)
+            w('| %s | %s |' % (name, fmt(v1) if key in a1['total'] else 'N/D'))
+        w('')
+        w('## 4. Limitações e pendências')
+        w('')
+        w('- Sem IV observada em %s, não há gregas secundárias de %s para reportar.' % (
+            d2.strftime('%d/%m/%Y'), d2.strftime('%d/%m/%Y')))
+        w('- Modelo **europeu**; opções da B3 são americanas e podem carregar prêmio de exercício antecipado.')
+        w('- `r = q = 0`; juros e dividendos do período são ignorados.')
+        w('- Valores ausentes não são preenchidos com zero.')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(lines))
+        return
     w('## 3. Resumo por sessão (agregado modelado ponderado por OI)')
     w('')
     w('| Grega (unidade) | %s | %s | Variação |' % (d1.strftime('%d/%m'), d2.strftime('%d/%m')))
@@ -481,11 +517,17 @@ def main():
     a2 = analyse(load(d2), spots[d2])
     path = os.path.join(DOCS, 'relatorio_grex_secundarias_%s.md' % d2.isoformat())
     build_report(a1, a2, path, d1=d1, d2=d2, spots=spots)
-    print('CEX %s: %s -> %s' % ('charm/dia', mil(a1['total']['cex']), mil(a2['total']['cex'])))
+    def total_text(a, key, fmt):
+        if not a['oi_iv'] or key not in a['total']:
+            return 'N/D'
+        return fmt(a['total'][key])
+
+    print('CEX %s: %s -> %s' % (
+        'charm/dia', total_text(a1, 'cex', mil), total_text(a2, 'cex', mil)))
     print('vomma: %s -> %s | color: %s -> %s | speed: %s -> %s' % (
-        sci(a1['total']['vomma']), sci(a2['total']['vomma']),
-        sci(a1['total']['color']), sci(a2['total']['color']),
-        sci(a1['total']['speed']), sci(a2['total']['speed'])))
+        total_text(a1, 'vomma', sci), total_text(a2, 'vomma', sci),
+        total_text(a1, 'color', sci), total_text(a2, 'color', sci),
+        total_text(a1, 'speed', sci), total_text(a2, 'speed', sci)))
     print('Relatório: %s' % path)
     return 0
 

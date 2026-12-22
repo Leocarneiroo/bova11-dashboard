@@ -258,6 +258,26 @@ class ExposureUnitsAndSeparationTests(unittest.TestCase):
         self.assertIn('não identifica posição de dealer', report)
         self.assertIn('nem prevê direção do spot', report)
 
+    def test_secondary_report_reports_unavailable_without_iv(self):
+        row = {'label': '18 dez Mensal', 'T': 2, 'strike': 100.0,
+               'call_oi': 100.0, 'call_iv': 20.0, 'put_oi': 50.0, 'put_iv': 22.0}
+        no_iv = {'label': '21 dez Mensal', 'T': 2, 'strike': 100.0,
+                 'call_oi': 100.0, 'call_iv': None, 'put_oi': 50.0, 'put_iv': None}
+        a1 = secondary.analyse([row], 100.0)
+        a2 = secondary.analyse([no_iv], 101.0)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'report.md'
+            secondary.build_report(
+                a1, a2, str(path),
+                d1=date(2026, 12, 18), d2=date(2026, 12, 21),
+                spots={date(2026, 12, 18): 100.0, date(2026, 12, 21): 101.0},
+            )
+            report = path.read_text(encoding='utf-8')
+        self.assertIn('indisponíveis', report)
+        self.assertIn('não são preenchidos com zero', report)
+        self.assertIn('Referência histórica de **18/12/2026** (não é 21/12/2026)', report)
+        self.assertIn('Sem IV observada em 21/12/2026', report)
+
 
 if __name__ == '__main__':
     unittest.main()
