@@ -278,6 +278,27 @@ class ExposureUnitsAndSeparationTests(unittest.TestCase):
         self.assertIn('Referência histórica de **18/12/2026** (não é 21/12/2026)', report)
         self.assertIn('Sem IV observada em 21/12/2026', report)
 
+    def test_secondary_report_marks_previous_session_unavailable_without_iv(self):
+        row = {'label': '18 dez Mensal', 'T': 2, 'strike': 100.0,
+               'call_oi': 100.0, 'call_iv': 20.0, 'put_oi': 50.0, 'put_iv': 22.0}
+        no_iv = {'label': '21 dez Mensal', 'T': 2, 'strike': 100.0,
+                 'call_oi': 100.0, 'call_iv': None, 'put_oi': 50.0, 'put_iv': None}
+        a1 = secondary.analyse([no_iv], 101.0)
+        a2 = secondary.analyse([row], 100.0)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'report.md'
+            secondary.build_report(
+                a1, a2, str(path),
+                d1=date(2026, 12, 21), d2=date(2026, 12, 22),
+                spots={date(2026, 12, 21): 101.0, date(2026, 12, 22): 100.0},
+            )
+            report = path.read_text(encoding='utf-8')
+        self.assertIn('Em **21/12/2026** nenhum contrato com OI tem IV observada', report)
+        self.assertIn('| CEX — charm/dia × OI (cotas/dia) | N/D |', report)
+        self.assertIn('estava indisponível em 21/12/2026 (sem IV observada)', report)
+        self.assertIn('| 22/12/2026 |', report)
+        self.assertNotIn('| CEX — charm/dia × OI (cotas/dia) | +0.000M |', report)
+
 
 if __name__ == '__main__':
     unittest.main()

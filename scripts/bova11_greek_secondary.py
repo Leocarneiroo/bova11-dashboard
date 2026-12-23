@@ -332,7 +332,9 @@ def build_report(a1, a2, path, d1=None, d2=None, spots=None):
           100 * a1['n_noiv_all'] / a1['n_legs'], d1.strftime('%d/%m/%Y'),
           100 * a2['n_noiv_all'] / a2['n_legs'], d2.strftime('%d/%m/%Y')))
     w('')
-    if not a2['by_exp'] or a2['oi_iv'] == 0:
+    a1_ok = bool(a1['by_exp']) and a1['oi_iv'] != 0
+    a2_ok = bool(a2['by_exp']) and a2['oi_iv'] != 0
+    if not a2_ok:
         w('## 3. Disponibilidade das gregas secundárias em %s' % d2.strftime('%d/%m/%Y'))
         w('')
         w('Em **%s** nenhum contrato com OI tem IV observada (cobertura %.0f%%; %.0fM de %.0fM). '
@@ -356,7 +358,7 @@ def build_report(a1, a2, path, d1=None, d2=None, spots=None):
             ('speed', 'Speed × OI (gamma/R$)', sci),
         ):
             v1 = a1['total'].get(key, 0.0)
-            w('| %s | %s |' % (name, fmt(v1) if key in a1['total'] else 'N/D'))
+            w('| %s | %s |' % (name, fmt(v1) if a1_ok and key in a1['total'] else 'N/D'))
         w('')
         w('## 4. Limitações e pendências')
         w('')
@@ -368,6 +370,14 @@ def build_report(a1, a2, path, d1=None, d2=None, spots=None):
         with open(path, 'w', encoding='utf-8') as f:
             f.write('\n'.join(lines))
         return
+    if not a1_ok:
+        w('Em **%s** nenhum contrato com OI tem IV observada (cobertura %.0f%%; %.0fM de %.0fM). '
+          'Sem IV, as gregas secundárias dessa sessão ficam **indisponíveis** e não são '
+          'preenchidas com zero; o resumo abaixo usa apenas %s e não calcula variação.' % (
+              d1.strftime('%d/%m/%Y'),
+              100 * a1['oi_iv'] / a1['oi_all'] if a1['oi_all'] else 0,
+              a1['oi_iv'] / 1e6, a1['oi_all'] / 1e6, d2.strftime('%d/%m/%Y')))
+        w('')
     w('## 3. Resumo por sessão (agregado modelado ponderado por OI)')
     w('')
     w('| Grega (unidade) | %s | %s | Variação |' % (d1.strftime('%d/%m'), d2.strftime('%d/%m')))
@@ -382,8 +392,9 @@ def build_report(a1, a2, path, d1=None, d2=None, spots=None):
     ]
     for key, name, fmt in labels:
         v1, v2 = a1['total'].get(key, 0.0), a2['total'].get(key, 0.0)
-        var = ('%+.0f%%' % (100 * (v2 / v1 - 1))) if v1 else '—'
-        w('| %s | %s | %s | %s |' % (name, fmt(v1), fmt(v2), var))
+        cell1 = fmt(v1) if a1_ok and key in a1['total'] else 'N/D'
+        var = ('%+.0f%%' % (100 * (v2 / v1 - 1))) if a1_ok and v1 else '—'
+        w('| %s | %s | %s | %s |' % (name, cell1, fmt(v2), var))
     w('')
     w('Vega modelado em R$ por 1,00 de volatilidade (100 p.p.); para 1 p.p. multiplicar por 0,01. '
       'Vanna não é Vega. Como ler o sinal, condicionado ao modelo e mantidos os demais parâmetros: '
@@ -445,7 +456,10 @@ def build_report(a1, a2, path, d1=None, d2=None, spots=None):
     w('## 7. Leitura condicionada ao modelo')
     w('')
     cex1, cex2 = a1['total'].get('cex', 0.0), a2['total'].get('cex', 0.0)
-    if cex1 and cex2 and cex1 * cex2 > 0:
+    if not a1_ok:
+        cex_change = 'estava indisponível em %s (sem IV observada) e é %s em %s' % (
+            d1.strftime('%d/%m/%Y'), mil(cex2), d2.strftime('%d/%m/%Y'))
+    elif cex1 and cex2 and cex1 * cex2 > 0:
         if abs(cex2) > abs(cex1):
             cex_change = 'ficou %.1f× maior em módulo' % (abs(cex2 / cex1))
         else:
@@ -467,10 +481,10 @@ def build_report(a1, a2, path, d1=None, d2=None, spots=None):
           ', '.join('K%g (%s)' % (k, sci(v)) for k, v in top_color),
           ', '.join('K%g (%s)' % (k, mil(v)) for k, v in top_charm),
           spots[d2]))
-    w('- O CEX %s entre as sessões (de %s para %s); o maior módulo por vencimento é **%s** '
+    w('- O CEX %s; o maior módulo por vencimento é **%s** '
       '(%.0f%% da soma dos módulos). Charm é o decaimento de delta do livro por dia no modelo e '
       'é ponderado pelo OI com IV, não apenas pelo prazo.' % (
-          cex_change, mil(cex1), mil(cex2), expiry_display(front, d2) if front != '—' else '—', front_share))
+          cex_change, expiry_display(front, d2) if front != '—' else '—', front_share))
     color2 = a2['total'].get('color', 0.0)
     if color2 < 0:
         w('- Color agregado negativo: sob o modelo, o gamma cresceria com a aproximação do '
