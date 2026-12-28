@@ -571,17 +571,26 @@ def build_exp_data(vinfo, rows_d, rows_d1, volmap_d, volmap_d1, spot,
 # ═══════════════════════════════════════
 # RANKINGS AGREGADOS (cross-expiration)
 # ═══════════════════════════════════════
+def _partial_sum(values):
+    """Sum observed values only; returns None when nothing was observed."""
+    observed = [value for value in values if value is not None]
+    return sum(observed) if observed else None
+
+
 def build_agg_ranks(all_data, vencimentos):
     strike_agg = {}
+    d1_fields = ('cv1', 'pv1', 'co1', 'po1')
+    delta_fields = ('dcv', 'dpv', 'dtv', 'dco', 'dpo')
     for v in vencimentos:
         k = v['key']
+        exp_name = all_data[k].get('name') or v.get('name') or k
         for st in all_data[k]['strikes']:
             s = st['s']
             if s not in strike_agg:
                 strike_agg[s] = {
-                    's': s, 'cv': 0, 'pv': 0, 'cv1': 0, 'pv1': 0,
-                    'co2': 0, 'po2': 0, 'co1': 0, 'po1': 0,
-                    'dcv': 0, 'dpv': 0, 'dtv': 0, 'dco': 0, 'dpo': 0,
+                    's': s,
+                    'parts': {fld: [] for fld in ('cv', 'pv', 'co2', 'po2') + d1_fields + delta_fields + ('tv1',)},
+                    'd1_missing': set(), 'delta_missing': set(),
                     'c_ivs': [], 'c_ivs1': [], 'p_ivs': [], 'p_ivs1': [],
                     'dc_gamma': 0.0, 'dp_gamma': 0.0,
                     'dc_delta': 0.0, 'dp_delta': 0.0,
@@ -590,8 +599,15 @@ def build_agg_ranks(all_data, vencimentos):
                     'n_venc': 0,
                 }
             a = strike_agg[s]
-            for fld in ('cv','pv','cv1','pv1','co2','po2','co1','po1','dcv','dpv','dtv','dco','dpo'):
-                a[fld] = nullable_sum([a[fld], st.get(fld)])
+            parts = a['parts']
+            for fld in ('cv', 'pv', 'co2', 'po2'):
+                parts[fld].append(st.get(fld))
+            for fld in d1_fields + delta_fields + ('tv1',):
+                parts[fld].append(st.get(fld))
+            if any(st.get(fld) is None for fld in d1_fields):
+                a['d1_missing'].add(exp_name)
+            if any(st.get(fld) is None for fld in delta_fields):
+                a['delta_missing'].add(exp_name)
             for fld in ('dc_gamma','dp_gamma','dc_delta','dp_delta','dc_vega','dp_vega','dc_theta','dp_theta'):
                 value = st.get(fld)
                 a[fld] = a[fld] + value if a[fld] is not None and value is not None else None
@@ -601,18 +617,33 @@ def build_agg_ranks(all_data, vencimentos):
             if st['p_iv1'] is not None: a['p_ivs1'].append(st['p_iv1'])
             a['n_venc'] += 1
 
+    rows = []
     for a in strike_agg.values():
-        a['c_iv_avg']  = round(sum(a['c_ivs'])/len(a['c_ivs']), 2) if a['c_ivs'] else None
-        a['c_iv_avg1'] = round(sum(a['c_ivs1'])/len(a['c_ivs1']), 2) if a['c_ivs1'] else None
-        a['p_iv_avg']  = round(sum(a['p_ivs'])/len(a['p_ivs']), 2) if a['p_ivs'] else None
-        a['p_iv_avg1'] = round(sum(a['p_ivs1'])/len(a['p_ivs1']), 2) if a['p_ivs1'] else None
-        a['div_c'] = round(a['c_iv_avg'] - a['c_iv_avg1'], 2) if (a['c_iv_avg'] is not None and a['c_iv_avg1'] is not None) else None
-        a['div_p'] = round(a['p_iv_avg'] - a['p_iv_avg1'], 2) if (a['p_iv_avg'] is not None and a['p_iv_avg1'] is not None) else None
-        a['tv'] = nullable_sum([a['cv'], a['pv']]); a['tv1'] = nullable_sum([a['cv1'], a['pv1']])
-        for k_del in ('c_ivs', 'c_ivs1', 'p_ivs', 'p_ivs1'):
-            del a[k_del]
+        parts = a['parts']
+        row = {'s': a['s']}
+        for fld in ('cv', 'pv', 'co2', 'po2'):
+            row[fld] = nullable_sum(parts[fld])
+        for fld in d1_fields + delta_fields:
+            row[fld] = _partial_sum(parts[fld])
+        row['c_iv_avg']  = round(sum(a['c_ivs'])/len(a['c_ivs']), 2) if a['c_ivs'] else None
+        row['c_iv_avg1'] = round(sum(a['c_ivs1'])/len(a['c_ivs1']), 2) if a['c_ivs1'] else None
+        row['p_iv_avg']  = round(sum(a['p_ivs'])/len(a['p_ivs']), 2) if a['p_ivs'] else None
+        row['p_iv_avg1'] = round(sum(a['p_ivs1'])/len(a['p_ivs1']), 2) if a['p_ivs1'] else None
+        row['div_c'] = round(row['c_iv_avg'] - row['c_iv_avg1'], 2) if (row['c_iv_avg'] is not None and row['c_iv_avg1'] is not None) else None
+        row['div_p'] = round(row['p_iv_avg'] - row['p_iv_avg1'], 2) if (row['p_iv_avg'] is not None and row['p_iv_avg1'] is not None) else None
+        row['tv'] = nullable_sum([row['cv'], row['pv']])
+        row['tv1'] = _partial_sum(parts['tv1'])
+        row['d1_partial'] = bool(a['d1_missing'])
+        row['delta_partial'] = bool(a['delta_missing'])
+        row['partial'] = row['d1_partial'] or row['delta_partial']
+        row['d1_missing'] = sorted(a['d1_missing'])
+        row['delta_missing'] = sorted(a['delta_missing'])
+        for fld in ('dc_gamma','dp_gamma','dc_delta','dp_delta','dc_vega','dp_vega','dc_theta','dp_theta'):
+            row[fld] = a[fld]
+        row['n_venc'] = a['n_venc']
+        rows.append(row)
 
-    return sorted(strike_agg.values(), key=lambda x: x['s'])
+    return sorted(rows, key=lambda x: x['s'])
 
 # ═══════════════════════════════════════
 # MAIN
@@ -1301,9 +1332,9 @@ function renderSummary() {
         </div>
         <div class="signal-list">
           ${topVolume ? signalRow('Maior volume total', `K${topVolume.s} · ${fI(topVolume.tv)}`, `Call ${fI(topVolume.cv)} · Put ${fI(topVolume.pv)}`) : ''}
-          ${topDeltaVol ? signalRow('Maior delta de volume', `K${topDeltaVol.s} · ${topDeltaVol.dtv >= 0 ? '+' : ''}${fI(topDeltaVol.dtv)}`, `ΔCall ${topDeltaVol.dcv >= 0 ? '+' : ''}${fI(topDeltaVol.dcv)} · ΔPut ${topDeltaVol.dpv >= 0 ? '+' : ''}${fI(topDeltaVol.dpv)}`, pc(topDeltaVol.dtv)) : ''}
-          ${topDeltaCall ? signalRow('Maior delta de OI call', `K${topDeltaCall.s} · ${topDeltaCall.dco >= 0 ? '+' : ''}${fI(topDeltaCall.dco)}`, `OI D ${fI(topDeltaCall.co2)} · OI D-1 ${fI(topDeltaCall.co1)}`, pc(topDeltaCall.dco)) : ''}
-          ${topDeltaPut ? signalRow('Maior delta de OI put', `K${topDeltaPut.s} · ${topDeltaPut.dpo >= 0 ? '+' : ''}${fI(topDeltaPut.dpo)}`, `OI D ${fI(topDeltaPut.po2)} · OI D-1 ${fI(topDeltaPut.po1)}`, pc(topDeltaPut.dpo)) : ''}
+          ${topDeltaVol ? signalRow('Maior delta de volume', `K${topDeltaVol.s} · ${topDeltaVol.dtv >= 0 ? '+' : ''}${fI(topDeltaVol.dtv)}`, `ΔCall ${topDeltaVol.dcv >= 0 ? '+' : ''}${fI(topDeltaVol.dcv)} · ΔPut ${topDeltaVol.dpv >= 0 ? '+' : ''}${fI(topDeltaVol.dpv)}${cur === 'AGG' && topDeltaVol.partial ? ' · parcial' : ''}`, pc(topDeltaVol.dtv)) : ''}
+          ${topDeltaCall ? signalRow('Maior delta de OI call', `K${topDeltaCall.s} · ${topDeltaCall.dco >= 0 ? '+' : ''}${fI(topDeltaCall.dco)}`, `OI D ${fI(topDeltaCall.co2)} · OI D-1 ${fI(topDeltaCall.co1)}${cur === 'AGG' && topDeltaCall.partial ? ' · parcial' : ''}`, pc(topDeltaCall.dco)) : ''}
+          ${topDeltaPut ? signalRow('Maior delta de OI put', `K${topDeltaPut.s} · ${topDeltaPut.dpo >= 0 ? '+' : ''}${fI(topDeltaPut.dpo)}`, `OI D ${fI(topDeltaPut.po2)} · OI D-1 ${fI(topDeltaPut.po1)}${cur === 'AGG' && topDeltaPut.partial ? ' · parcial' : ''}`, pc(topDeltaPut.dpo)) : ''}
           ${topIvCall ? signalRow('Maior variação de IV call', `K${topIvCall.s} · ${fP(cur === 'AGG' ? topIvCall.div_c : topIvCall.c_ivd)}`, `Leitura de compressão ou expansão implícita`, pc(cur === 'AGG' ? topIvCall.div_c : topIvCall.c_ivd)) : ''}
           ${topIvPut ? signalRow('Maior variação de IV put', `K${topIvPut.s} · ${fP(cur === 'AGG' ? topIvPut.div_p : topIvPut.p_ivd)}`, `Útil para localizar assimetria de hedge`, pc(cur === 'AGG' ? topIvPut.div_p : topIvPut.p_ivd)) : ''}
         </div>
@@ -1373,6 +1404,7 @@ function renderTable() {
   const rows = [...rowsForScope()].sort((a, b) => a.s - b.s);
   let head = '';
   let body = '';
+  let note = '';
   if (cur === 'AGG') {
     head = '<tr><th>Strike</th><th>OI Call D-1</th><th>OI Call D</th><th>ΔOI Call</th><th>OI Put D-1</th><th>OI Put D</th><th>ΔOI Put</th><th>Vol Call</th><th>Vol Put</th><th>ΔVol Total</th><th>ΔIV Call</th><th>ΔIV Put</th></tr>';
     body = rows.map(row => `
@@ -1384,6 +1416,11 @@ function renderTable() {
         <td class="${pc(row.div_c)}">${row.div_c == null ? '–' : fP(row.div_c)}</td>
         <td class="${pc(row.div_p)}">${row.div_p == null ? '–' : fP(row.div_p)}</td>
       </tr>`).join('');
+    const partialRows = rows.filter(row => row.d1_partial || row.delta_partial);
+    const partialNames = [...new Set(partialRows.flatMap(row => [...(row.d1_missing || []), ...(row.delta_missing || [])]))];
+    if (partialRows.length) {
+      note = `<div class="method-note">Base D-1 / Δ parcial em ${partialRows.length} de ${rows.length} strikes${partialNames.length ? `: sem base D-1 em ${partialNames.join(', ')}` : ''}. D-1 e variações somam apenas os vencimentos com dado observado; ausência não é zero.</div>`;
+    }
   } else {
     head = '<tr><th>Strike</th><th>Call D-1</th><th>Call D</th><th>ΔPreço Call</th><th>Put D-1</th><th>Put D</th><th>ΔPreço Put</th><th>ΔOI Call</th><th>ΔOI Put</th><th>ΔVol Total</th><th>ΔIV Call</th><th>ΔIV Put</th></tr>';
     body = rows.map(row => `
@@ -1411,6 +1448,7 @@ function renderTable() {
           <tbody>${body}</tbody>
         </table>
       </div>
+      ${note}
     </section>`;
 }
 
