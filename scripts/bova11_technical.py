@@ -86,7 +86,7 @@ def daily_chart(ref_date, spot):
         import yfinance as yf
         frame = yf.Ticker("BOVA11.SA").history(
             start="2008-01-01", end=date.fromisoformat(ref_date) + timedelta(days=1),
-            auto_adjust=False, timeout=15, raise_errors=True)
+            auto_adjust=False, timeout=60, repair=True, raise_errors=True)
         return render_chart(frame, ref_date, spot)
     except Exception as exc:
         print(f"  ⚠️ Análise técnica indisponível: {exc}")

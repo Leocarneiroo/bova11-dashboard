@@ -1,12 +1,13 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from bova11_technical import candles, indicators, render_chart
+from bova11_technical import candles, daily_chart, indicators, render_chart
 
 
 class TechnicalTests(unittest.TestCase):
@@ -50,3 +51,27 @@ class TechnicalTests(unittest.TestCase):
         self.assertIn('"ema200":null', html)
         self.assertNotIn("NaN", html)
         self.assertNotIn("2026-01-08", html)
+
+    def test_daily_chart_requests_repair_for_partial_yahoo_bar(self):
+        close = np.arange(1., 241.)
+        base = pd.DataFrame(dict(Open=close, Low=close-.5, High=close+.5,
+                                 Close=close, Volume=100), index=pd.bdate_range("2026-01-05", periods=240))
+        faulty = base.copy()
+        faulty.iloc[-1, :4] = 0.0  # barra parcial do Yahoo com OHLC zerado e fechamento válido
+        faulty.iloc[-1, 3] = 240.0
+        seen = {}
+
+        def history(**kwargs):
+            seen.update(kwargs)
+            if kwargs.get("repair"):
+                return base
+            return faulty
+
+        fake = mock.Mock()
+        fake.Ticker.return_value.history.side_effect = history
+        with mock.patch.dict(sys.modules, {"yfinance": fake}):
+            html = daily_chart(base.index[-1].strftime("%Y-%m-%d"), 240)
+        self.assertTrue(seen.get("repair"))
+        self.assertGreaterEqual(seen.get("timeout", 0), 60)
+        self.assertNotIn("Gráfico indisponível", html)
+        self.assertIn('"Close":240', html)
